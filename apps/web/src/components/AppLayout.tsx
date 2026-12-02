@@ -25,7 +25,7 @@ export function AppLayout() {
     : undefined;
   const routeThread = threads.find((thread) => thread.id === routeThreadId);
   const appName = "Kloud Coding Agent";
-  const mobileTitle = routeThread?.title ?? appName;
+  const headerTitle = routeThread?.title ?? appName;
   const canManageThread = routeThread?.access === "owner";
   const onNewChat = location.pathname === "/";
   const canOpenWorkspacePanel = Boolean(routeThreadId && canManageThread) || (onNewChat && projects.length > 0);
@@ -75,7 +75,7 @@ export function AppLayout() {
             </Button>
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <BrandLogo className="h-5 w-5" />
-              <span className="truncate text-sm font-medium">{mobileTitle}</span>
+              <span className="truncate text-sm font-medium">{headerTitle}</span>
             </div>
             {routeThreadId && canManageThread && (
               <Button
