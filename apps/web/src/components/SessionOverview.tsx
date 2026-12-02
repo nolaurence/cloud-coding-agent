@@ -119,8 +119,8 @@ function ResourceCard({ threadId }: { threadId: string }) {
   </OverviewSection>;
 }
 
-export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inline = false }: {
-  threadId: string; onClose?: () => void; onJump: (turnId: string) => void; onOpenChanges: () => void; inline?: boolean;
+export function SessionOverview({ threadId, onClose, onJump, onOpenChanges }: {
+  threadId: string; onClose?: () => void; onJump: (turnId: string) => void; onOpenChanges: () => void;
 }) {
   const state = useThreadState(threadId);
   const thread = useApp((app) => app.threads.find((candidate) => candidate.id === threadId));
@@ -163,8 +163,8 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
     catch (cause) { setError(cause instanceof Error ? cause.message : "授权失败"); }
     finally { setResponding(false); }
   };
-  return <aside aria-label="会话概览" className={`flex min-h-0 flex-col ${inline ? "max-h-full" : "h-full bg-background"}`}>
-    <div className={`min-h-0 overflow-y-auto [scrollbar-width:thin] ${inline ? "" : "flex-1 p-3"}`}>
+  return <aside aria-label="会话概览" className="flex h-full min-h-0 flex-col bg-background">
+    <div className="min-h-0 flex-1 overflow-y-auto p-3 [scrollbar-width:thin]">
       {error && <p role="alert" className="mb-2 rounded-lg border border-destructive/20 p-2 text-[12px] text-destructive">{error}</p>}
       <div data-slot="overview-surface" className="divide-y divide-line-2 overflow-hidden rounded-xl border border-line-2 bg-background shadow-[0_1px_4px_rgb(0_0_0/0.06)] dark:shadow-none">
       <OverviewSection title="当前概况" actions={

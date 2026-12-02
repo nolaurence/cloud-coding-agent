@@ -1,5 +1,5 @@
-import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Folder, FolderPlus, Loader2, PanelRightOpen } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Folder, FolderPlus, Loader2, PanelRightOpen } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
   DEFAULT_AGENT_RUNTIME,
@@ -18,8 +18,6 @@ import { ComposerModelPicker } from "../components/ComposerModelPicker";
 import { ComposerPermissionPicker } from "../components/ComposerPermissionPicker";
 import { ComposerRuntimePicker } from "../components/ComposerRuntimePicker";
 import { RightPanel } from "../components/RightPanel";
-import { RightPanelResizeHandle } from "../components/RightPanelResizeHandle";
-import { useResizableWidth } from "../hooks/useResizableWidth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import {
@@ -29,14 +27,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
-
-const RIGHT_PANEL_WIDTH_STORAGE_KEY = "cloud-coding-agent:right-panel-width";
-const RIGHT_PANEL_DEFAULT_WIDTH = 540;
-const RIGHT_PANEL_MIN_WIDTH = 320;
-const RIGHT_PANEL_MAX_WIDTH = 1400;
-const RIGHT_PANEL_MAX_FRACTION = 0.7;
-const CHAT_COLUMN_MIN_WIDTH = 400;
-const RESIZE_HANDLE_WIDTH = 8;
 
 export function NewChatPage() {
   const projects = useApp((s) => s.projects);
@@ -62,39 +52,6 @@ export function NewChatPage() {
   const hasWorkspace = Boolean(effectiveProjectId);
   const panelOpen = useApp((s) => s.workspacePanelOpen);
   const setPanelOpen = useApp((s) => s.setWorkspacePanelOpen);
-  const panelPlacement = useApp((s) => s.panelPlacement);
-  const setPanelPlacement = useApp((s) => s.setPanelPlacement);
-  const [layoutWidth, setLayoutWidth] = useState(0);
-  const layoutRef = useRef<HTMLDivElement>(null);
-  const panelMaxWidth = useMemo(() => {
-    if (layoutWidth === 0) return RIGHT_PANEL_DEFAULT_WIDTH;
-    return Math.max(
-      RIGHT_PANEL_MIN_WIDTH,
-      Math.min(
-        RIGHT_PANEL_MAX_WIDTH,
-        Math.floor(layoutWidth * RIGHT_PANEL_MAX_FRACTION),
-        layoutWidth - CHAT_COLUMN_MIN_WIDTH - RESIZE_HANDLE_WIDTH,
-      ),
-    );
-  }, [layoutWidth]);
-  const { width: panelWidth, resizing, handlers: resizeHandlers } = useResizableWidth({
-    storageKey: RIGHT_PANEL_WIDTH_STORAGE_KEY,
-    defaultWidth: RIGHT_PANEL_DEFAULT_WIDTH,
-    minWidth: RIGHT_PANEL_MIN_WIDTH,
-    maxWidth: panelMaxWidth,
-    edge: panelPlacement === "right" ? "left" : "right",
-  });
-
-  useEffect(() => {
-    const element = layoutRef.current;
-    if (!element) return;
-    const measure = () => setLayoutWidth(Math.floor(element.getBoundingClientRect().width));
-    measure();
-    if (typeof ResizeObserver === "undefined") return;
-    const observer = new ResizeObserver(measure);
-    observer.observe(element);
-    return () => observer.disconnect();
-  }, []);
 
   useEffect(() => {
     if (!hasWorkspace && panelOpen) setPanelOpen(false);
@@ -186,10 +143,10 @@ export function NewChatPage() {
   };
 
   return (
-    <div ref={layoutRef} className="flex h-full min-h-0 min-w-0 overflow-hidden">
-      <div className={`flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden ${hasWorkspace && panelPlacement === "left" ? "lg:order-last" : ""}`}>
+    <div className="flex h-full min-h-0 min-w-0 overflow-hidden">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
         {hasWorkspace && (
-          <header className="hidden shrink-0 bg-background md:block">
+          <header className="shrink-0 bg-background">
             <div className="flex min-h-[56px] items-center justify-end gap-2 px-5 pb-2.5 pt-2.5">
               <Button
                 type="button"
@@ -203,17 +160,6 @@ export function NewChatPage() {
                 onClick={() => setPanelOpen(true)}
               >
                 <PanelRightOpen className="h-4 w-4" />
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon"
-                aria-label="互换对话区与工作区位置"
-                title={panelPlacement === "right" ? "将工作区移到左侧" : "将工作区移到右侧"}
-                className="text-muted-foreground"
-                onClick={() => setPanelPlacement(panelPlacement === "right" ? "left" : "right")}
-              >
-                <ArrowLeftRight className="h-4 w-4" />
               </Button>
             </div>
           </header>
@@ -258,28 +204,6 @@ export function NewChatPage() {
               </form>
             ) : (
               <>
-                <div className="mb-2 flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
-                  <Folder className="h-4 w-4 shrink-0 text-zinc-500" />
-                  <Select
-                    disabled={creating}
-                    value={effectiveProjectId}
-                    onValueChange={setProjectId}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-full min-w-0 border-0 bg-transparent p-0 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
-                      aria-label="选择工作区"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {projects.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
                 <Composer
                   draftKey={NEW_CHAT_DRAFT_KEY}
                   projectId={effectiveProjectId}
@@ -288,6 +212,30 @@ export function NewChatPage() {
                   autoFocus
                   placeholder="描述你的编码任务，@ 引用文件，/ 使用技能"
                   footerError={runtimeError || undefined}
+                  headerControls={
+                    <div className="flex h-11 items-center gap-2 rounded-xl bg-zinc-50 px-3 dark:bg-zinc-900">
+                      <Folder className="h-4 w-4 shrink-0 text-zinc-500" />
+                      <Select
+                        disabled={creating}
+                        value={effectiveProjectId}
+                        onValueChange={setProjectId}
+                      >
+                        <SelectTrigger
+                          className="h-8 w-full min-w-0 border-0 bg-transparent px-0 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
+                          aria-label="选择工作区"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {projects.map((p) => (
+                            <SelectItem key={p.id} value={p.id}>
+                              {p.name}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  }
                   leadingControls={
                     <>
                       <ComposerRuntimePicker
@@ -318,34 +266,21 @@ export function NewChatPage() {
         </div>
       </div>
       {hasWorkspace && (
-        <>
-          {panelOpen && (
-            <RightPanelResizeHandle
-              handlers={resizeHandlers}
-              width={panelWidth}
-              minWidth={RIGHT_PANEL_MIN_WIDTH}
-              maxWidth={panelMaxWidth}
-              resizing={resizing}
-              placement={panelPlacement}
-            />
-          )}
-          <div
-            id="thread-workspace-panel"
-            aria-hidden={!panelOpen}
-            className={panelOpen
-              ? `fixed inset-0 z-40 w-full min-w-0 overflow-hidden bg-white lg:static lg:z-auto ${panelPlacement === "right" ? "lg:order-last lg:border-l" : "lg:order-first lg:border-r"} lg:w-[var(--right-panel-width)] lg:shrink-0 lg:border-zinc-200 dark:bg-zinc-950 lg:dark:border-zinc-800 ${resizing ? "[&_iframe]:pointer-events-none" : ""}`
-              : "hidden"}
-            style={{ "--right-panel-width": `${panelWidth}px` } as CSSProperties}
-          >
-            <RightPanel
-              key={effectiveProjectId}
-              threadId={`workspace-${effectiveProjectId}`}
-              projectId={effectiveProjectId}
-              panelVisible={panelOpen}
-              onClose={() => setPanelOpen(false)}
-            />
-          </div>
-        </>
+        <div
+          id="thread-workspace-panel"
+          aria-hidden={!panelOpen}
+          className={panelOpen
+            ? "fixed inset-0 z-40 w-full min-w-0 overflow-hidden bg-white dark:bg-zinc-950"
+            : "hidden"}
+        >
+          <RightPanel
+            key={effectiveProjectId}
+            threadId={`workspace-${effectiveProjectId}`}
+            projectId={effectiveProjectId}
+            panelVisible={panelOpen}
+            onClose={() => setPanelOpen(false)}
+          />
+        </div>
       )}
     </div>
   );

@@ -66,15 +66,6 @@ import {
 
 const TOKEN_KEY = "cca-token";
 const SHARE_TOKENS_KEY = "cca-thread-share-tokens";
-const PANEL_PLACEMENT_KEY = "cloud-coding-agent:panel-placement";
-
-function readPanelPlacement(): "left" | "right" {
-  try {
-    return window.localStorage.getItem(PANEL_PLACEMENT_KEY) === "left" ? "left" : "right";
-  } catch {
-    return "right";
-  }
-}
 
 async function apiFetch<T>(
   path: string,
@@ -235,7 +226,6 @@ interface AppState {
   composerDrafts: ComposerDrafts;
   activeThreadId: string | null;
   workspacePanelOpen: boolean;
-  panelPlacement: "left" | "right";
   shareDialogOpen: boolean;
 
   init: () => void;
@@ -304,7 +294,6 @@ interface AppState {
   setComposerDraft: (key: string, text: string) => void;
   clearComposerDraft: (key: string, expectedText: string) => void;
   setWorkspacePanelOpen: (open: boolean) => void;
-  setPanelPlacement: (placement: "left" | "right") => void;
   setShareDialogOpen: (open: boolean) => void;
 }
 
@@ -645,7 +634,6 @@ export const useApp = create<AppState>((set, get) => {
       composerDrafts: {},
       activeThreadId: null,
       workspacePanelOpen: false,
-      panelPlacement: "right",
       shareDialogOpen: false,
     });
   }
@@ -676,7 +664,6 @@ export const useApp = create<AppState>((set, get) => {
     composerDrafts: {},
     activeThreadId: null,
     workspacePanelOpen: false,
-    panelPlacement: readPanelPlacement(),
     shareDialogOpen: false,
 
     init: () => {
@@ -756,14 +743,6 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     setWorkspacePanelOpen: (open) => set({ workspacePanelOpen: open }),
-    setPanelPlacement: (placement) => {
-      try {
-        window.localStorage.setItem(PANEL_PLACEMENT_KEY, placement);
-      } catch {
-        // Layout preference is optional when storage is unavailable.
-      }
-      set({ panelPlacement: placement });
-    },
     setShareDialogOpen: (open) => set({ shareDialogOpen: open }),
     setComposerDraft: (key, text) =>
       set((state) => ({

@@ -1,4 +1,4 @@
-import { House, Package, PanelLeftClose, PanelLeftOpen, Settings, Sparkles } from "lucide-react";
+import { House, Package, Settings, Sparkles } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApp } from "../lib/store";
 import { cn } from "../lib/utils";
@@ -19,12 +19,8 @@ function railItemClass(active: boolean) {
 
 export function NavRail({
   onNavigate,
-  sidebarCollapsed,
-  onToggleSidebar,
 }: {
   onNavigate?: () => void;
-  sidebarCollapsed?: boolean;
-  onToggleSidebar?: () => void;
 }) {
   const user = useApp((s) => s.user);
   const navigate = useNavigate();
@@ -59,27 +55,12 @@ export function NavRail({
     navigate(to);
     onNavigate?.();
   };
-  const SidebarIcon = sidebarCollapsed ? PanelLeftOpen : PanelLeftClose;
-  const sidebarToggleLabel = sidebarCollapsed ? "显示会话侧边栏" : "隐藏会话侧边栏";
-
   return (
     <nav
-      className="flex h-full w-11 shrink-0 flex-col items-center gap-1 bg-panel px-1 pt-1.5 pb-2 max-md:border-r max-md:border-line-1 md:w-[52px] md:px-2"
+      className="flex h-full w-11 shrink-0 flex-col items-center gap-1 border-r border-line-1 bg-panel px-1 pt-1.5 pb-2"
       aria-label="主导航"
     >
       <div className="flex w-full shrink-0 items-center justify-center pb-1" />
-      {onToggleSidebar && (
-        <button
-          type="button"
-          className={railItemClass(false)}
-          aria-label={sidebarToggleLabel}
-          aria-expanded={!sidebarCollapsed}
-          title={`${sidebarToggleLabel} (⌘B)`}
-          onClick={onToggleSidebar}
-        >
-          <SidebarIcon className="size-[18px]" strokeWidth={1.8} />
-        </button>
-      )}
       {items.map((item) => (
         <Link
           key={item.to}

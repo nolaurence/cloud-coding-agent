@@ -201,8 +201,8 @@ export function Sidebar({
   );
 
   return (
-    <aside className="flex h-full w-full min-w-0 shrink-0 flex-col border-r-[0.5px] border-line-3 bg-panel px-3 py-1.5 md:w-[280px]">
-      <div className="window-drag-region -mx-1 flex h-[60px] shrink-0 items-center gap-2 pl-1 pr-0">
+    <aside className="flex h-full w-full min-w-0 shrink-0 flex-col border-r-[0.5px] border-line-3 bg-panel px-3 py-1.5">
+      <div className="-mx-1 flex h-[60px] shrink-0 items-center gap-2 pl-1 pr-0">
         <BrandLogo className="size-6 shrink-0" />
         <span className="min-w-0 flex-1 truncate text-[17px] leading-6 tracking-[0.02em] text-label-1">{appName}</span>
         {!connected && (
@@ -212,7 +212,7 @@ export function Sidebar({
           <button
             type="button"
             aria-label="关闭侧栏"
-            className="window-no-drag flex size-7 shrink-0 items-center justify-center rounded-[8px] text-label-2 transition-colors hover:bg-hover hover:text-label-1"
+            className="flex size-7 shrink-0 items-center justify-center rounded-[8px] text-label-2 transition-colors hover:bg-hover hover:text-label-1"
             onClick={onClose}
           >
             <X className="size-4" strokeWidth={1.8} />
