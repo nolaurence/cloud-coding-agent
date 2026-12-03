@@ -5,7 +5,7 @@ import { createRequire } from "node:module";
 import os from "node:os";
 import path from "node:path";
 import test from "node:test";
-import { CodexRpc, codexCommand } from "./codexRpc.js";
+import { CodexRpc, codexAppServerArgs, codexCommand } from "./codexRpc.js";
 
 test("pinned Codex app-server is the latest stable 0.167.0 binary", () => {
   const require = createRequire(import.meta.url);
@@ -15,6 +15,13 @@ test("pinned Codex app-server is the latest stable 0.167.0 binary", () => {
   const result = spawnSync(binary.command, [...binary.prefix, "--version"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /codex-cli 0\.167\.0\b/);
+  assert.deepEqual(codexAppServerArgs(), [
+    "app-server",
+    "--disable", "plugins",
+    "--disable", "remote_plugin",
+    "--disable", "plugin_sharing",
+    "--listen", "stdio://",
+  ]);
 });
 
 test("Codex startup failures classify storage errors without exposing stderr", async (t) => {

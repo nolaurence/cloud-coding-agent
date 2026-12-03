@@ -42,6 +42,89 @@ function envLimit(name: string, fallback: number): number {
   return Number.isSafeInteger(value) && value > 0 ? value : fallback;
 }
 
+export const SANDBOX_RECOVERY_DIR = path.join(DATA_DIR, "sandbox-recovery");
+const DEFAULT_RECOVERY_MAX_FILE_BYTES = 64 * 1024 * 1024;
+const DEFAULT_RECOVERY_MAX_BYTES = 256 * 1024 * 1024;
+const DEFAULT_RECOVERY_MAX_FILES = 10;
+const DEFAULT_RECOVERY_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
+
+export function sandboxRecoveryLimits() {
+  return {
+    maxFileBytes: envLimit("CCA_SANDBOX_RECOVERY_MAX_FILE_BYTES", DEFAULT_RECOVERY_MAX_FILE_BYTES),
+    maxBytes: envLimit("CCA_SANDBOX_RECOVERY_MAX_BYTES", DEFAULT_RECOVERY_MAX_BYTES),
+    maxFiles: envLimit("CCA_SANDBOX_RECOVERY_MAX_FILES", DEFAULT_RECOVERY_MAX_FILES),
+    maxAgeMs: envLimit("CCA_SANDBOX_RECOVERY_MAX_AGE_MS", DEFAULT_RECOVERY_MAX_AGE_MS),
+  };
+}
+
+function estimateRecoveryPayloadBytes(result: SandboxResult): number {
+  let total = Buffer.byteLength(result.stdout ?? "") + Buffer.byteLength(result.stderr ?? "");
+  for (const [name, entry] of Object.entries(result.files ?? {})) {
+    total += Buffer.byteLength(name) + (typeof entry?.data === "string" ? entry.data.length : 0) + 64;
+  }
+  return total;
+}
+
+/**
+ * 裁剪沙箱同步失败恢复目录：删除超过保留期、超出数量或超出总容量上限的旧文件，
+ * 避免失败快照无限累积占满宿主机磁盘。
+ */
+export async function pruneSandboxRecoveryDir(
+  directory = SANDBOX_RECOVERY_DIR,
+  options: {
+    now?: number;
+    maxBytes?: number;
+    maxFiles?: number;
+    maxAgeMs?: number;
+  } = {},
+): Promise<{ removedFiles: number; reclaimedBytes: number }> {
+  const limits = sandboxRecoveryLimits();
+  const now = options.now ?? Date.now();
+  const maxBytes = options.maxBytes ?? limits.maxBytes;
+  const maxFiles = options.maxFiles ?? limits.maxFiles;
+  const maxAgeMs = options.maxAgeMs ?? limits.maxAgeMs;
+  let entries;
+  try {
+    entries = await fs.readdir(directory, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return { removedFiles: 0, reclaimedBytes: 0 };
+    throw error;
+  }
+  const files: Array<{ fullPath: string; size: number; mtimeMs: number }> = [];
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const fullPath = path.join(directory, entry.name);
+    try {
+      const stat = await fs.stat(fullPath);
+      files.push({ fullPath, size: stat.size, mtimeMs: stat.mtimeMs });
+    } catch {
+      // 并发删除时跳过
+    }
+  }
+  files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  let keptBytes = 0;
+  let keptFiles = 0;
+  let removedFiles = 0;
+  let reclaimedBytes = 0;
+  for (const file of files) {
+    const expired = now - file.mtimeMs > maxAgeMs;
+    const exceedsQuota = keptFiles >= maxFiles || keptBytes + file.size > maxBytes;
+    if (expired || exceedsQuota) {
+      try {
+        await fs.rm(file.fullPath, { force: true });
+        removedFiles += 1;
+        reclaimedBytes += file.size;
+      } catch {
+        // 忽略偶发删除失败
+      }
+      continue;
+    }
+    keptFiles += 1;
+    keptBytes += file.size;
+  }
+  return { removedFiles, reclaimedBytes };
+}
+
 export function sandboxSyncLimits() {
   return {
     maxFileBytes: envLimit("CCA_SANDBOX_MAX_FILE_BYTES", SANDBOX_SYNC_MAX_FILE_BYTES),
@@ -353,10 +436,16 @@ export class DockerSandbox {
       let appliedSkipped = 0;
       try { appliedSkipped = (await applySandboxChanges(this.cwd, before, result)).skipped; }
       catch (error) {
-        const recovery = path.join(DATA_DIR, "sandbox-recovery", id + ".json");
+        const message = error instanceof Error ? error.message : "沙箱同步失败";
+        const recoveryLimits = sandboxRecoveryLimits();
+        if (estimateRecoveryPayloadBytes(result) > recoveryLimits.maxFileBytes) {
+          throw new Error(`${message}；返回文件体积超过恢复快照上限（${formatLimit(recoveryLimits.maxFileBytes)}），未写入服务端磁盘，请检查工作区冲突后重试`);
+        }
+        const recovery = path.join(SANDBOX_RECOVERY_DIR, id + ".json");
         await fs.mkdir(path.dirname(recovery), { recursive: true, mode: 0o700 });
         await writeJsonFile(recovery, result);
-        throw new Error(`${error instanceof Error ? error.message : "沙箱同步失败"}；结果已保存在服务端 ${recovery}`);
+        await pruneSandboxRecoveryDir().catch(() => {});
+        throw new Error(`${message}；结果已保存在服务端 ${recovery}`);
       }
       const { files, deleted, ...output } = result;
       const skipped = collected.skipped + appliedSkipped;

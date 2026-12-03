@@ -44,8 +44,16 @@ test("copies an isolated Codex home without rewriting the native thread id", () 
       `${JSON.stringify({ id: "evt-1", type: "user.message", data: { content: "hi" } })}\n`,
     );
     fs.writeFileSync(path.join(source, "sessions", "2026", "01", `${nativeId}.jsonl`), "{\"thread\":\"ok\"}\n");
+    fs.mkdirSync(path.join(source, ".tmp", "plugins"), { recursive: true });
+    fs.writeFileSync(path.join(source, ".tmp", "plugins", "huge.bin"), "plugin-cache");
+    fs.mkdirSync(path.join(source, ".cargo"), { recursive: true });
+    fs.writeFileSync(path.join(source, ".cargo", "registry.bin"), "cargo-cache");
+    fs.writeFileSync(path.join(source, "logs_1.sqlite-wal"), "log-wal");
     copySessionHome(source, path.join(root, destId));
     const dest = path.join(root, destId);
+    assert.equal(fs.existsSync(path.join(dest, ".tmp")), false);
+    assert.equal(fs.existsSync(path.join(dest, ".cargo")), false);
+    assert.equal(fs.existsSync(path.join(dest, "logs_1.sqlite-wal")), false);
     assert.deepEqual(
       JSON.parse(fs.readFileSync(path.join(dest, "cca-thread.json"), "utf8")),
       { threadId: nativeId, cwd: "/workspace" },

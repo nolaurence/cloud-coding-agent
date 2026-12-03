@@ -11,6 +11,17 @@ export function codexCommand(): { command: string; prefix: string[] } {
   return { command: process.execPath, prefix: [loader] };
 }
 
+export const CODEX_DISABLED_FEATURES = ["plugins", "remote_plugin", "plugin_sharing"] as const;
+
+export function codexAppServerArgs(): string[] {
+  return [
+    "app-server",
+    ...CODEX_DISABLED_FEATURES.flatMap((feature) => ["--disable", feature]),
+    "--listen",
+    "stdio://",
+  ];
+}
+
 export class CodexRpc {
   private process: ChildProcessWithoutNullStreams | undefined;
   private nextId = 0;
@@ -27,7 +38,7 @@ export class CodexRpc {
   }
   async start(cwd: string, env: NodeJS.ProcessEnv): Promise<void> {
     const binary = codexCommand();
-    this.process = spawn(binary.command, [...binary.prefix, "app-server", "--listen", "stdio://"], { cwd, env, stdio: "pipe" });
+    this.process = spawn(binary.command, [...binary.prefix, ...codexAppServerArgs()], { cwd, env, stdio: "pipe" });
     const child = this.process;
     this.exit = new Promise((resolve) => child.once("close", () => resolve()));
     child.once("error", (error) => this.fail(error));

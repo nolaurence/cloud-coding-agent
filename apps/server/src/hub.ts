@@ -1,4 +1,5 @@
 import { browserPool } from "./browser.js";
+import { hasStorageMaintenanceWork, runStorageMaintenance } from "./storageMaintenance.js";
 import { randomUUID } from "node:crypto";
 import type { WebSocket } from "ws";
 import type {
@@ -142,10 +143,10 @@ export class Hub {
       console.error("[cca] 连接器启动失败", error);
     });
     this.archiveSweepTimer = setInterval(() => {
-      void this.purgeExpiredArchivedThreads();
+      void this.runPeriodicMaintenance();
     }, 60 * 60 * 1000);
     this.archiveSweepTimer.unref();
-    void this.purgeExpiredArchivedThreads();
+    void this.runPeriodicMaintenance();
   }
 
   handleConnection(socket: WebSocket, token: string | undefined) {
@@ -280,7 +281,7 @@ export class Hub {
         recordFailure("关闭终端", error);
       }
       try {
-        await browserPool.stopThread(thread.id);
+        await browserPool.deleteThread(thread.id);
       } catch (error) {
         recordFailure("关闭浏览器", error);
       }
@@ -464,12 +465,36 @@ export class Hub {
   /** 彻底删除会话及其运行时、附件和分享。 */
   private async deleteThreadCompletely(thread: ThreadMeta): Promise<void> {
     this.terminals.closeThread(thread.id);
-    await browserPool.stopThread(thread.id);
+    await browserPool.deleteThread(thread.id);
     await this.manager.deleteThread(thread.id);
     removeThreadUploads(thread, store.threads.filter((item) => item.id !== thread.id));
     await deleteThreadShare(thread.id);
     store.deleteThread(thread.id);
     this.reconcileThreadClients(thread.id);
+  }
+
+  /** 启动时和每小时执行一次：清理过期归档会话并回收可重建缓存与孤儿目录。 */
+  private async runPeriodicMaintenance(now = Date.now()): Promise<void> {
+    await this.purgeExpiredArchivedThreads(now);
+    try {
+      const report = await runStorageMaintenance({
+        knownThreadIds: new Set(store.threads.map((thread) => thread.id)),
+        activeRuntimeThreadIds: new Set([
+          ...this.manager.attachedThreadIds(),
+          ...this.provisionalThreads.keys(),
+        ]),
+        activeBrowserThreadIds: new Set([
+          ...browserPool.activeThreadIds(),
+          ...this.provisionalThreads.keys(),
+        ]),
+        now,
+      });
+      if (hasStorageMaintenanceWork(report)) {
+        console.log("[cca] storage maintenance completed", report);
+      }
+    } catch (error) {
+      console.error("[cca] storage maintenance failed", error);
+    }
   }
 
   /** 删除归档超过 30 天的会话。启动时和每小时各检查一次。 */

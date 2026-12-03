@@ -2323,6 +2323,13 @@ export class CopilotManager {
     return [...this.threads.values()].filter((t) => t.running).map((t) => t.threadId);
   }
 
+  /** 返回当前仍附着或处于活动状态的会话 id，磁盘维护任务会跳过这些目录。 */
+  attachedThreadIds(): string[] {
+    return [...this.threads.values()]
+      .filter((t) => t.session || t.attaching || t.running || t.compacting || t.reconfiguring)
+      .map((t) => t.threadId);
+  }
+
   private async reloadResourceConfiguration(scope: ResourceScope, projectId: string): Promise<void> {
     for (const [threadId, rt] of this.threads) {
       const thread = store.getThread(threadId);

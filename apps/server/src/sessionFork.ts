@@ -42,9 +42,16 @@ function rewriteIdentityValue(value: unknown, sourceId: string, destId: string):
   return value;
 }
 
-function shouldCopyEntry(src: string): boolean {
+const SKIPPED_ROOT_DIRS = new Set([".tmp", ".cargo", ".rustup", ".npm", ".cache", ".local"]);
+const SKIPPED_LOG_DB = /^logs_[^/\\]*\.sqlite(?:-(?:wal|shm|journal))?$/i;
+
+function shouldCopyEntry(src: string, sourceRoot: string): boolean {
   const name = path.basename(src);
   if (name.endsWith(".sock") || name.endsWith(".lock") || name === "lock") return false;
+  const relative = path.relative(sourceRoot, src);
+  if (relative && !relative.includes(path.sep)) {
+    if (SKIPPED_ROOT_DIRS.has(name) || SKIPPED_LOG_DB.test(name)) return false;
+  }
   try {
     const stat = fs.lstatSync(src);
     if (stat.isSocket() || stat.isFIFO()) return false;
@@ -57,7 +64,8 @@ function shouldCopyEntry(src: string): boolean {
 /** 复制引擎会话目录；源目录不存在时视为空会话，不创建目标。 */
 export function copySessionHome(sourceHome: string, destHome: string) {
   if (!fs.existsSync(sourceHome)) return;
-  if (path.resolve(sourceHome) === path.resolve(destHome)) {
+  const resolvedSource = path.resolve(sourceHome);
+  if (resolvedSource === path.resolve(destHome)) {
     throw new Error("不能分叉到同一会话目录");
   }
   if (fs.existsSync(destHome)) throw new Error("目标会话已存在");
@@ -65,7 +73,7 @@ export function copySessionHome(sourceHome: string, destHome: string) {
   fs.cpSync(sourceHome, destHome, {
     recursive: true,
     errorOnExist: true,
-    filter: shouldCopyEntry,
+    filter: (src) => shouldCopyEntry(src, resolvedSource),
   });
 }
 

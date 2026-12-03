@@ -61,6 +61,11 @@ test("DSH runtime environment isolates its home and only injects route credentia
   assert.equal(env.DSH_PERMISSION_MODE, "workspace-write");
   assert.equal(env.CCA_DSH_PATH, "/opt/dsh");
   assert.equal(env.DSH_HOME, "/data/dsh-home/thread-1");
+  assert.ok(env.CARGO_HOME && !env.CARGO_HOME.startsWith("/data/dsh-home/thread-1"));
+  assert.ok(env.RUSTUP_HOME && !env.RUSTUP_HOME.startsWith("/data/dsh-home/thread-1"));
+  assert.ok(env.NPM_CONFIG_CACHE && !env.NPM_CONFIG_CACHE.startsWith("/data/dsh-home/thread-1"));
+  assert.ok(env.PIP_CACHE_DIR && !env.PIP_CACHE_DIR.startsWith("/data/dsh-home/thread-1"));
+  assert.ok(env.XDG_CACHE_HOME && !env.XDG_CACHE_HOME.startsWith("/data/dsh-home/thread-1"));
   assert.equal(env.CCA_DSH_KEY_PROVIDER, "sk-secret");
   assert.equal(env.DEEPSEEK_API_KEY, "sk-secret");
   assert.equal(env.DSH_WEB_FETCH_PROVIDER, "cca-http");

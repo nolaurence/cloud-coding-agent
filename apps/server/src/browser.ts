@@ -11,9 +11,106 @@ import { blockedResolvedAddress } from "./networkPolicy.js";
 
 const SCREEN = process.env.BROWSER_SCREEN?.trim() || "1280x900x24";
 const START_TIMEOUT_MS = 20_000;
+const STOP_WAIT_MS = 2_000;
 const VNC_TICKET_TTL_MS = 60_000;
 const ALLOW_PRIVATE_NETWORK = process.env.BROWSER_ALLOW_PRIVATE_NETWORK === "true";
+const BROWSER_THREAD_ID = /^[A-Za-z0-9-]{1,100}$/;
 export const NOVNC_ROOT = process.env.NOVNC_ROOT?.trim() || "/usr/share/novnc";
+export const BROWSERS_DIR = path.join(DATA_DIR, "browsers");
+
+const BROWSER_CACHE_RELATIVE_PATHS = [
+  "BrowserMetrics",
+  "BrowserMetrics-spare.pma",
+  "component_crx_cache",
+  "extensions_crx_cache",
+  "Crashpad",
+  "GrShaderCache",
+  "GraphiteDawnCache",
+  "ShaderCache",
+  "OnDeviceHeadSuggestModel",
+  "OptGuideOnDeviceModel",
+  "OptimizationGuidePredictionModels",
+  "Subresource Filter",
+  "SafetyTips",
+  "Safe Browsing",
+  "ZxcvbnData",
+  "screen_ai",
+  "WasmTtsEngine",
+  "soda",
+  "soda_libs",
+  "WidevineCdm",
+  "MEIPreload",
+  "PKIMetadata",
+  "hyphen-data",
+  "OriginTrials",
+  "PrivacySandboxAttestationsPreloaded",
+  "FirstPartySetsPreloaded",
+  path.join("Default", "Cache"),
+  path.join("Default", "Code Cache"),
+  path.join("Default", "GPUCache"),
+  path.join("Default", "DawnCache"),
+  path.join("Default", "DawnGraphiteCache"),
+  path.join("Default", "DawnWebGPUCache"),
+  path.join("Default", "Service Worker", "CacheStorage"),
+  path.join("Default", "Service Worker", "ScriptCache"),
+] as const;
+
+export function browserProfileDir(threadId: string, root = BROWSERS_DIR): string {
+  if (!BROWSER_THREAD_ID.test(threadId)) throw new Error("无效的浏览器会话标识");
+  return path.join(root, threadId);
+}
+
+export function chromiumLaunchArgs(display: string, cdpPort: number, profileDir: string): string[] {
+  return [
+    `--display=${display}`,
+    `--remote-debugging-port=${cdpPort}`,
+    "--remote-debugging-address=127.0.0.1",
+    `--user-data-dir=${profileDir}`,
+    "--window-size=1280,900",
+    "--window-position=0,0",
+    "--no-sandbox",
+    "--disable-dev-shm-usage",
+    "--disable-gpu",
+    "--no-first-run",
+    "--no-default-browser-check",
+    "--disable-component-update",
+    "--disable-background-networking",
+    "--disable-breakpad",
+    "--disable-crash-reporter",
+    "--metrics-recording-only",
+    "--disable-features=OptimizationHints,MediaRouter,DialMediaRouteProvider,Translate",
+    "--disk-cache-size=20971520",
+    "--media-cache-size=10485760",
+    "about:blank",
+  ];
+}
+
+/**
+ * 清理 Chromium 用户目录中的指标、组件下载缓存与网页缓存，保留 Cookies/LocalStorage 等登录态。
+ * 调用方需确保对应浏览器进程已停止。
+ */
+export function pruneBrowserProfileCaches(profileDir: string): { removedPaths: number } {
+  let removedPaths = 0;
+  if (!fs.existsSync(profileDir)) return { removedPaths };
+  for (const relative of BROWSER_CACHE_RELATIVE_PATHS) {
+    const target = path.join(profileDir, relative);
+    if (!fs.existsSync(target)) continue;
+    try {
+      fs.rmSync(target, { recursive: true, force: true });
+      removedPaths += 1;
+    } catch {
+      // 忽略偶发文件占用，下次维护周期继续清理
+    }
+  }
+  return { removedPaths };
+}
+
+export function removeBrowserProfile(threadId: string, root = BROWSERS_DIR): boolean {
+  const profileDir = browserProfileDir(threadId, root);
+  if (!fs.existsSync(profileDir)) return false;
+  fs.rmSync(profileDir, { recursive: true, force: true });
+  return true;
+}
 
 export type BrowserAction = "navigate" | "inspect" | "click" | "type" | "press" | "scroll" | "back" | "forward" | "reload";
 
@@ -201,15 +298,11 @@ export class BrowserManager implements BrowserController {
 
     const display = `:${100 + this.slot}`;
     const [cdpPort, vncPort, webSocketPort] = await Promise.all([freePort(), freePort(), freePort()]);
-    const profileDir = path.join(DATA_DIR, "browsers", this.threadId);
+    const profileDir = browserProfileDir(this.threadId);
     fs.mkdirSync(profileDir, { recursive: true });
     this.launch(xvfb!, [display, "-screen", "0", SCREEN, "-ac", "-nolisten", "tcp"]);
     await delay(500);
-    this.launch(chrome!, [
-      `--display=${display}`, `--remote-debugging-port=${cdpPort}`, "--remote-debugging-address=127.0.0.1",
-      `--user-data-dir=${profileDir}`, "--window-size=1280,900", "--window-position=0,0", "--no-sandbox", "--disable-dev-shm-usage",
-      "--disable-gpu", "--no-first-run", "--no-default-browser-check", "about:blank",
-    ], { ...process.env, DISPLAY: display });
+    this.launch(chrome!, chromiumLaunchArgs(display, cdpPort, profileDir), { ...process.env, DISPLAY: display });
     this.launch(x11vnc!, ["-display", display, "-nopw", "-shared", "-forever", "-localhost", "-rfbport", String(vncPort)]);
     this.launch(websockify!, [`127.0.0.1:${webSocketPort}`, `127.0.0.1:${vncPort}`]);
 
@@ -250,10 +343,26 @@ export class BrowserManager implements BrowserController {
     this.page = null;
     this.webSocketPort = null;
     if (browser) await browser.close().catch(() => undefined);
-    for (const child of [...this.processes.keys()].reverse()) {
+    const children = [...this.processes.keys()].reverse();
+    const exits: Promise<void>[] = [];
+    for (const child of children) {
       this.expectedStops.add(child);
-      if (child.pid && child.exitCode === null) child.kill("SIGTERM");
+      if (child.pid && child.exitCode === null) {
+        exits.push(new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (child.exitCode === null) child.kill("SIGKILL");
+            resolve();
+          }, STOP_WAIT_MS);
+          timer.unref();
+          child.once("exit", () => {
+            clearTimeout(timer);
+            resolve();
+          });
+        }));
+        child.kill("SIGTERM");
+      }
     }
+    if (exits.length) await Promise.all(exits);
     this.processes.clear();
     this.stopping = false;
   }
@@ -264,6 +373,11 @@ export class BrowserManager implements BrowserController {
 
   async stop() {
     await this.stopProcesses();
+    try {
+      pruneBrowserProfileCaches(browserProfileDir(this.threadId));
+    } catch {
+      // 忽略测试中非标准 threadId 或清理异常
+    }
   }
 }
 
@@ -293,11 +407,29 @@ export class BrowserPool {
     return value && value.expiresAt >= Date.now() ? value : null;
   }
 
+  activeThreadIds(): string[] {
+    const active: string[] = [];
+    for (const [threadId, manager] of this.managers) {
+      const state = manager.status();
+      if (state.ready || state.starting) active.push(threadId);
+    }
+    return active;
+  }
+
   async stopThread(threadId: string) {
     const manager = this.managers.get(threadId);
     this.managers.delete(threadId);
     if (manager) await manager.stop();
     for (const [ticket, value] of this.tickets) if (value.threadId === threadId) this.tickets.delete(ticket);
+  }
+
+  async deleteThread(threadId: string) {
+    await this.stopThread(threadId);
+    try {
+      removeBrowserProfile(threadId);
+    } catch (error) {
+      console.warn(`[cca] remove browser profile failed thread=${threadId}`, error);
+    }
   }
 
   async stop() {

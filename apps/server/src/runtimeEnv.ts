@@ -1,4 +1,35 @@
+import os from "node:os";
+import path from "node:path";
 import { COPILOT_HOME } from "./env.js";
+
+/**
+ * 共享工具链/包管理器缓存目录（默认落到系统临时目录，避免在每个会话 home 或工作区里重复堆积 .cargo/.rustup/.npm）。
+ */
+export function sharedToolCacheRoot(source: NodeJS.ProcessEnv = process.env): string {
+  const configured = source.CCA_TOOL_CACHE_DIR?.trim();
+  return configured ? path.resolve(configured) : path.join(os.tmpdir(), "cca-tool-cache");
+}
+
+export function sharedToolCacheEnv(
+  source: NodeJS.ProcessEnv = process.env,
+  cacheRoot = sharedToolCacheRoot(source),
+): Record<string, string> {
+  const defaults: Record<string, string> = {
+    XDG_CACHE_HOME: path.join(cacheRoot, "xdg"),
+    NPM_CONFIG_CACHE: path.join(cacheRoot, "npm"),
+    PIP_CACHE_DIR: path.join(cacheRoot, "pip"),
+    CARGO_HOME: path.join(cacheRoot, "cargo"),
+    RUSTUP_HOME: path.join(cacheRoot, "rustup"),
+    GOMODCACHE: path.join(cacheRoot, "gomod"),
+    GOCACHE: path.join(cacheRoot, "gocache"),
+  };
+  const resolved: Record<string, string> = {};
+  for (const [key, fallback] of Object.entries(defaults)) {
+    const current = source[key]?.trim();
+    resolved[key] = current || fallback;
+  }
+  return resolved;
+}
 
 const SYSTEM_KEYS = [
   "PATH", "Path", "PATHEXT", "SystemRoot", "SYSTEMROOT", "WINDIR", "COMSPEC",
@@ -60,6 +91,10 @@ export function sanitizedDshRuntimeEnv(
   // 与 Codex 会话一致：运行时的 HOME 指向会话私有目录，避免 agent 通过文件工具读到服务端用户主目录。
   target.HOME = dshHome;
   target.USERPROFILE = dshHome;
+  // 把 Rust/Node/Python/Go 等包管理器与工具链缓存重定向到共享临时目录，防止单个会话目录膨胀数 GiB。
+  for (const [key, value] of Object.entries(sharedToolCacheEnv(source))) {
+    target[key] = value;
+  }
   for (const [key, value] of Object.entries(credentials)) target[key] = value;
   return target;
 }

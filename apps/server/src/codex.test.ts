@@ -505,10 +505,42 @@ test("writes Codex 0.167 session config.toml so the process provider matches cca
     http_headers: { "x-openai-actor-authorization": "cca-image-extension" },
   });
   assert.match(toml, /^model_provider = "cca"$/m);
+  assert.match(toml, /^\[features\]$/m);
+  assert.match(toml, /^plugins = false$/m);
+  assert.match(toml, /^remote_plugin = false$/m);
+  assert.match(toml, /^plugin_sharing = false$/m);
   assert.match(toml, /^\[model_providers\.cca\]$/m);
   assert.match(toml, /^base_url = "http:\/\/127\.0\.0\.1:9\/v1"$/m);
   assert.match(toml, /^\[model_providers\.cca\.http_headers\]$/m);
   assert.match(toml, /^"x-openai-actor-authorization" = "cca-image-extension"$/m);
+});
+
+test("prunes Codex plugin caches and log databases while keeping native session state", async (t) => {
+  const { codexSessionConfigToml, pruneCodexSessionArtifacts } = await import("./codex.js");
+  assert.match(codexSessionConfigToml(undefined), /^\[features\]\nplugins = false\nremote_plugin = false\nplugin_sharing = false\n$/);
+  const home = fs.mkdtempSync(path.join(os.tmpdir(), "cca-codex-prune-"));
+  t.after(() => fs.rmSync(home, { recursive: true, force: true }));
+  fs.mkdirSync(path.join(home, ".tmp", "plugins", ".git"), { recursive: true });
+  fs.writeFileSync(path.join(home, ".tmp", "plugins", "manifest.json"), "{}");
+  fs.writeFileSync(path.join(home, "logs_1.sqlite"), "log");
+  fs.writeFileSync(path.join(home, "logs_1.sqlite-wal"), "wal");
+  fs.writeFileSync(path.join(home, "logs_1.sqlite-shm"), "shm");
+  fs.writeFileSync(path.join(home, "state_5.sqlite"), "state");
+  fs.writeFileSync(path.join(home, "cca-thread.json"), "{}");
+  fs.writeFileSync(path.join(home, "cca-events.jsonl"), "{}\n");
+  fs.mkdirSync(path.join(home, "sessions"), { recursive: true });
+  fs.writeFileSync(path.join(home, "sessions", "rollout.jsonl"), "{}\n");
+
+  const result = pruneCodexSessionArtifacts(home);
+  assert.equal(result.removedPaths, 4);
+  assert.equal(fs.existsSync(path.join(home, ".tmp")), false);
+  assert.equal(fs.existsSync(path.join(home, "logs_1.sqlite")), false);
+  assert.equal(fs.existsSync(path.join(home, "logs_1.sqlite-wal")), false);
+  assert.equal(fs.existsSync(path.join(home, "logs_1.sqlite-shm")), false);
+  assert.equal(fs.existsSync(path.join(home, "state_5.sqlite")), true);
+  assert.equal(fs.existsSync(path.join(home, "cca-thread.json")), true);
+  assert.equal(fs.existsSync(path.join(home, "cca-events.jsonl")), true);
+  assert.equal(fs.existsSync(path.join(home, "sessions", "rollout.jsonl")), true);
 });
 
 test("maps permission modes to Codex app-server settings", async () => {

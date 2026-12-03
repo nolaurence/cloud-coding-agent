@@ -33,10 +33,10 @@ import { COPILOT_HOME, DATA_DIR } from "./env.js";
 import { usingDatabase } from "./db.js";
 import { ThreadEventStore, copyThreadEvents, deleteThreadEvents } from "./threadEvents.js";
 import { copySessionHome } from "./sessionFork.js";
-import { CodexRpc } from "./codexRpc.js";
+import { CODEX_DISABLED_FEATURES, CodexRpc } from "./codexRpc.js";
 import { retryCodexReconnect } from "./codexReconnect.js";
 import { array, object, startLlmGateway, text, type GatewayProvider, type JsonObject } from "./llmGateway.js";
-import { sanitizedCopilotRuntimeEnv } from "./runtimeEnv.js";
+import { sanitizedCopilotRuntimeEnv, sharedToolCacheEnv } from "./runtimeEnv.js";
 import { IMAGE_EXTENSIONS, MAX_IMAGE_SIZE, hasImageSignature, storeUploadedImage } from "./uploads.js";
 import { CODEX_IMAGE_ACTOR_HEADER, CODEX_IMAGE_ACTOR_VALUE, type ImageGenerationProvider } from "./imageGeneration.js";
 import { attachmentReferenceText } from "./attachmentPrompt.js";
@@ -145,9 +145,54 @@ function tomlValue(value: unknown): string {
   throw new Error("Unsupported Codex config value");
 }
 
+const CODEX_LOG_DB_PATTERN = /^logs_[^/\\]*\.sqlite(?:-(?:wal|shm|journal))?$/i;
+
+/**
+ * 清理单个 Codex 会话目录下可安全重建的缓存与调试日志：
+ * - `.tmp/`（历史残留的官方插件市场克隆副本）
+ * - `logs_*.sqlite*`（Codex 追踪日志库及其 WAL/SHM，不含会话历史或状态库）
+ * 调用方需确保该会话的 Codex 进程已退出。
+ */
+export function pruneCodexSessionArtifacts(home: string): { removedPaths: number } {
+  let removedPaths = 0;
+  if (!fs.existsSync(home)) return { removedPaths };
+  const tmpDir = path.join(home, ".tmp");
+  if (fs.existsSync(tmpDir)) {
+    try {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+      removedPaths += 1;
+    } catch {
+      // 忽略偶发文件占用，下次维护周期会重试
+    }
+  }
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(home, { withFileTypes: true });
+  } catch {
+    return { removedPaths };
+  }
+  for (const entry of entries) {
+    if (!entry.isFile() || !CODEX_LOG_DB_PATTERN.test(entry.name)) continue;
+    try {
+      fs.rmSync(path.join(home, entry.name), { force: true });
+      removedPaths += 1;
+    } catch {
+      // 忽略偶发文件占用
+    }
+  }
+  return { removedPaths };
+}
+
+function codexDisabledFeaturesToml(): string[] {
+  return [
+    "[features]",
+    ...CODEX_DISABLED_FEATURES.map((feature) => `${tomlKey(feature)} = false`),
+  ];
+}
+
 /** Codex 0.167 compares a thread's saved provider with the process config, not thread/start overrides. */
 export function codexProviderConfigToml(provider: JsonObject): string {
-  const lines = ['model_provider = "cca"', "", "[model_providers.cca]"];
+  const lines = ['model_provider = "cca"', "", ...codexDisabledFeaturesToml(), "", "[model_providers.cca]"];
   const nested: Array<[string, JsonObject]> = [];
   for (const [key, value] of Object.entries(provider)) {
     if (value && typeof value === "object" && !Array.isArray(value)) nested.push([key, object(value)]);
@@ -160,6 +205,11 @@ export function codexProviderConfigToml(provider: JsonObject): string {
     }
   }
   return lines.join("\n") + "\n";
+}
+
+export function codexSessionConfigToml(provider: JsonObject | undefined): string {
+  if (provider) return codexProviderConfigToml(provider);
+  return codexDisabledFeaturesToml().join("\n") + "\n";
 }
 
 /** Link CCA skills into $CODEX_HOME/skills without wiping Codex's bundled `.system` cache. */
@@ -188,11 +238,7 @@ export function prepareCodexSkillHome(home: string, skillDirectories: string[] =
 
 function writeProviderConfig(home: string, provider: JsonObject | undefined) {
   const file = path.join(home, "config.toml");
-  if (!provider) {
-    fs.rmSync(file, { force: true });
-    return;
-  }
-  fs.writeFileSync(file, codexProviderConfigToml(provider), { mode: 0o600 });
+  fs.writeFileSync(file, codexSessionConfigToml(provider), { mode: 0o600 });
 }
 function readEvents(file: string): SessionEvent[] {
   if (!fs.existsSync(file)) return [];
@@ -413,9 +459,23 @@ export class CodexSession implements AgentSession {
       sandbox_mode: permission.sandbox,
       approvals_reviewer: permission.approvalsReviewer,
       web_search: "disabled",
-      features: { multi_agent: false, image_generation: Boolean(this.config.imageGenerationOwnerId) },
+      features: {
+        multi_agent: false,
+        image_generation: Boolean(this.config.imageGenerationOwnerId),
+        plugins: false,
+        remote_plugin: false,
+        plugin_sharing: false,
+      },
       projects: { [this.cwd]: { trust_level: "untrusted" } },
-      shell_environment_policy: { inherit: "none", set: { PATH: process.env.PATH ?? "/usr/bin:/bin", HOME: this.cwd, LANG: "C.UTF-8" } },
+      shell_environment_policy: {
+        inherit: "none",
+        set: {
+          PATH: process.env.PATH ?? "/usr/bin:/bin",
+          HOME: this.cwd,
+          LANG: "C.UTF-8",
+          ...sharedToolCacheEnv(),
+        },
+      },
       mcp_servers: {},
     };
     const mcp: JsonObject = {};
@@ -943,7 +1003,10 @@ export class CodexSession implements AgentSession {
           try { await this.gateway?.close(); }
           finally {
             try { await this.eventStore.flush(); }
-            finally { this.release(); }
+            finally {
+              pruneCodexSessionArtifacts(this.home);
+              this.release();
+            }
           }
         }
       }
@@ -1008,6 +1071,7 @@ export class CodexClient implements AgentClient {
     if (!hasNativeCodexAuth()) return [];
     const home = path.join(CODEX_HOME, "model-discovery");
     prepareHome(home);
+    writeProviderConfig(home, undefined);
     const connection = new CodexRpc();
     try {
       await connection.start(home, runtimeEnv(home));
@@ -1019,7 +1083,10 @@ export class CodexClient implements AgentClient {
           ...(isReasoningEffort(model.defaultReasoningEffort) ? { defaultReasoningEffort: model.defaultReasoningEffort } : {}),
           capabilities: { supports: { vision: array(model.inputModalities).includes("image"), reasoningEffort: efforts.length > 0 }, limits: { max_context_window_tokens: 0 } } };
       });
-    } finally { await connection.close(); }
+    } finally {
+      await connection.close();
+      pruneCodexSessionArtifacts(home);
+    }
   }
   async stop() {
     const results = await Promise.allSettled([...this.sessions].map((session) => session.disconnect()));
