@@ -1,0 +1,604 @@
+import {
+  MCP_APP_DOCUMENT_MESSAGE,
+  MCP_APP_PROTOCOL_VERSION,
+  type McpAppCallToolResult,
+  type McpAppDisplayMode,
+  type McpAppReference,
+} from "@cca/protocol";
+
+const MAX_MESSAGE_BYTES = 256 * 1024;
+const MAX_PENDING_REQUESTS = 16;
+const MAX_UNCONFIRMED_MESSAGES = 256;
+const TEARDOWN_TIMEOUT_MS = 2_000;
+const encoder = new TextEncoder();
+
+type JsonRpcId = string | number;
+
+function isObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+export class McpAppHostRefusal extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "McpAppHostRefusal";
+  }
+}
+
+export interface McpAppHostContext {
+  readonly theme: "light" | "dark";
+  readonly styles: { readonly variables: Readonly<Record<string, string>> };
+  readonly displayMode: McpAppDisplayMode;
+  readonly availableDisplayModes: ReadonlyArray<McpAppDisplayMode>;
+  readonly containerDimensions:
+    | { readonly width: number; readonly maxHeight: number }
+    | { readonly width: number; readonly height: number };
+  readonly platform: "web" | "desktop" | "mobile";
+  readonly locale?: string;
+  readonly timeZone?: string;
+  readonly userAgent?: string;
+  readonly deviceCapabilities?: { readonly touch?: boolean; readonly hover?: boolean };
+  readonly safeAreaInsets?: {
+    readonly top: number;
+    readonly right: number;
+    readonly bottom: number;
+    readonly left: number;
+  };
+  readonly toolInfo?: { readonly tool: unknown };
+}
+
+export type McpAppDownload =
+  | {
+      readonly kind: "embedded";
+      readonly name: string;
+      readonly mimeType: string;
+      readonly bytes: Uint8Array;
+    }
+  | {
+      readonly kind: "link";
+      readonly name: string;
+      readonly uri: string;
+      readonly mimeType?: string;
+    };
+
+export interface McpAppHostOptions {
+  readonly app: McpAppReference;
+  readonly hostVersion: string;
+  readonly post: (message: unknown) => void;
+  readonly hostContext: () => McpAppHostContext;
+  readonly callTool: (input: {
+    readonly name: string;
+    readonly arguments: Record<string, unknown>;
+  }) => Promise<McpAppCallToolResult>;
+  readonly readResource: (input: { readonly uri: string }) => Promise<unknown>;
+  readonly openLink: (url: string) => Promise<void>;
+  readonly sendMessage: (text: string) => Promise<void>;
+  readonly updateModelContext: (context: {
+    readonly content?: unknown[];
+    readonly structuredContent?: Record<string, unknown>;
+  }) => Promise<void>;
+  readonly requestDisplayMode: (mode: McpAppDisplayMode) => Promise<McpAppDisplayMode>;
+  readonly downloadFile: (files: ReadonlyArray<McpAppDownload>) => Promise<void>;
+  readonly onRequestTeardown: () => void;
+  readonly onSizeChanged: (size: { readonly width?: number; readonly height?: number }) => void;
+}
+
+export interface McpAppHost {
+  readonly receive: (data: unknown) => void;
+  readonly setToolCall: (call: {
+    readonly arguments: unknown;
+    readonly result: McpAppCallToolResult | undefined;
+  }) => void;
+  readonly updateHostContext: () => void;
+  readonly teardown: () => Promise<void>;
+  readonly dispose: () => void;
+}
+
+export function mcpResourceBytes(content: unknown): Uint8Array | undefined {
+  if (!isObject(content)) return undefined;
+  if (typeof content.text === "string") return encoder.encode(content.text);
+  if (typeof content.blob === "string") {
+    try {
+      const binary = atob(content.blob);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+      return bytes;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
+
+function isId(value: unknown): value is JsonRpcId {
+  return typeof value === "string" || (typeof value === "number" && Number.isFinite(value));
+}
+
+function stringifyJson(value: unknown): string | undefined {
+  try {
+    return JSON.stringify(value);
+  } catch {
+    return undefined;
+  }
+}
+
+const MCP_CONTENT_BLOCK_STRING_FIELDS: ReadonlyMap<string, ReadonlyArray<string>> = new Map([
+  ["text", ["text"]],
+  ["image", ["data", "mimeType"]],
+  ["audio", ["data", "mimeType"]],
+  ["resource_link", ["uri", "name"]],
+]);
+
+function isMcpContentBlock(block: unknown): boolean {
+  if (!isObject(block) || typeof block.type !== "string") return false;
+  if (block.type === "resource") {
+    const resource = block.resource;
+    return (
+      isObject(resource) &&
+      typeof resource.uri === "string" &&
+      (typeof resource.text === "string" || typeof resource.blob === "string")
+    );
+  }
+  const fields = MCP_CONTENT_BLOCK_STRING_FIELDS.get(block.type);
+  return fields !== undefined && fields.every((field) => typeof block[field] === "string");
+}
+
+function normalizeMcpAppToolResult(result: McpAppCallToolResult): McpAppCallToolResult {
+  return {
+    content: Array.isArray(result.content) ? result.content.filter(isMcpContentBlock) : [],
+    ...(isObject(result.structuredContent) ? { structuredContent: result.structuredContent } : {}),
+    ...(result.isError === true ? { isError: true } : {}),
+    ...(isObject(result._meta) ? { _meta: result._meta } : {}),
+  };
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error && error.message.trim() ? error.message : "请求失败";
+}
+
+const MAX_DOWNLOAD_NAME = 200;
+
+function downloadName(uri: unknown, name: unknown): string {
+  const raw =
+    typeof name === "string" && name.trim() !== ""
+      ? name
+      : typeof uri === "string"
+        ? (uri.split(/[?#]/, 1)[0]?.split("/").findLast(Boolean) ?? "download")
+        : "download";
+  let safe = "";
+  for (const char of raw) {
+    const next = /[\\/:*?"<>|]/.test(char) || char.charCodeAt(0) < 32 ? "-" : char;
+    if (safe.length + next.length > MAX_DOWNLOAD_NAME) break;
+    safe += next;
+  }
+  return safe || "download";
+}
+
+function readDownloads(contents: unknown): ReadonlyArray<McpAppDownload> | undefined {
+  if (!Array.isArray(contents) || contents.length === 0) return undefined;
+  const files: McpAppDownload[] = [];
+  for (const entry of contents) {
+    if (!isObject(entry)) return undefined;
+    if (entry.type === "resource" && isObject(entry.resource)) {
+      const resource = entry.resource;
+      const bytes = mcpResourceBytes(resource);
+      if (!bytes) return undefined;
+      files.push({
+        kind: "embedded",
+        name: downloadName(resource.uri, resource.name),
+        mimeType:
+          typeof resource.mimeType === "string" ? resource.mimeType : "application/octet-stream",
+        bytes,
+      });
+    } else if (entry.type === "resource_link" && typeof entry.uri === "string") {
+      files.push({
+        kind: "link",
+        name: downloadName(entry.uri, entry.name),
+        uri: entry.uri,
+        ...(typeof entry.mimeType === "string" ? { mimeType: entry.mimeType } : {}),
+      });
+    } else {
+      return undefined;
+    }
+  }
+  return files;
+}
+
+export function makeMcpAppHost(options: McpAppHostOptions): McpAppHost {
+  let initialized = false;
+  let disposed = false;
+  let toolCall:
+    | { readonly arguments: unknown; readonly result: McpAppCallToolResult | undefined }
+    | undefined;
+  let toolCallSent = false;
+  let pending = 0;
+  let sentContext: McpAppHostContext | undefined;
+  let appDisplayModes: ReadonlyArray<string> | undefined;
+  let nextHostRequestId = 0;
+  const hostRequests = new Map<string, () => void>();
+
+  const post = (message: unknown) => {
+    if (!disposed) options.post(message);
+  };
+  const notify = (method: string, params: unknown) => post({ jsonrpc: "2.0", method, params });
+  const respond = (id: JsonRpcId, result: unknown) => post({ jsonrpc: "2.0", id, result });
+  const fail = (id: JsonRpcId, code: number, message: string) =>
+    post({ jsonrpc: "2.0", id, error: { code, message } });
+
+  const sendToolCall = () => {
+    if (!initialized || toolCall === undefined || toolCallSent) return;
+    toolCallSent = true;
+    notify("ui/notifications/tool-input", {
+      arguments: isObject(toolCall.arguments) ? toolCall.arguments : {},
+    });
+    if (toolCall.result !== undefined) {
+      notify("ui/notifications/tool-result", normalizeMcpAppToolResult(toolCall.result));
+    }
+  };
+
+  const answer = (id: JsonRpcId, run: () => Promise<unknown>) => {
+    if (pending >= MAX_PENDING_REQUESTS) {
+      fail(id, -32000, "并发请求过多");
+      return;
+    }
+    pending += 1;
+    void run().then(
+      (result) => {
+        pending -= 1;
+        respond(id, result);
+      },
+      (error: unknown) => {
+        pending -= 1;
+        fail(id, -32000, errorMessage(error));
+      },
+    );
+  };
+
+  const handleRequest = (id: JsonRpcId, method: string, params: Record<string, unknown>) => {
+    switch (method) {
+      case "ui/initialize": {
+        const requested = params.protocolVersion;
+        const declared = isObject(params.appCapabilities)
+          ? params.appCapabilities.availableDisplayModes
+          : undefined;
+        appDisplayModes = Array.isArray(declared)
+          ? declared.filter((mode): mode is string => typeof mode === "string")
+          : undefined;
+        sentContext = options.hostContext();
+        respond(id, {
+          protocolVersion:
+            requested === MCP_APP_PROTOCOL_VERSION ? requested : MCP_APP_PROTOCOL_VERSION,
+          hostInfo: { name: "cloud-coding-agent", version: options.hostVersion },
+          hostCapabilities: {
+            openLinks: {},
+            serverTools: {},
+            serverResources: {},
+            logging: {},
+            message: { text: {} },
+            updateModelContext: { text: {}, structuredContent: {} },
+            downloadFile: {},
+            sandbox: {
+              ...(options.app.csp === undefined ? {} : { csp: options.app.csp }),
+              ...(options.app.permissions === undefined
+                ? {}
+                : { permissions: options.app.permissions }),
+            },
+          },
+          hostContext: sentContext,
+        });
+        return;
+      }
+      case "ping":
+        respond(id, {});
+        return;
+      case "tools/call": {
+        const name = params.name;
+        const args = params.arguments ?? {};
+        if (typeof name !== "string" || name.trim() === "" || !isObject(args)) {
+          fail(id, -32602, "tools/call 需要工具名称与对象参数");
+          return;
+        }
+        answer(id, () =>
+          options.callTool({ name, arguments: args }).then(normalizeMcpAppToolResult),
+        );
+        return;
+      }
+      case "resources/read": {
+        const uri = params.uri;
+        if (typeof uri !== "string" || uri.trim() === "") {
+          fail(id, -32602, "resources/read 需要 uri");
+          return;
+        }
+        answer(id, () => options.readResource({ uri }));
+        return;
+      }
+      case "ui/open-link": {
+        const url = params.url;
+        if (typeof url !== "string" || !/^https?:\/\//i.test(url)) {
+          fail(id, -32602, "仅允许打开 http(s) 链接");
+          return;
+        }
+        answer(id, () => options.openLink(url).then(() => ({})));
+        return;
+      }
+      case "ui/message": {
+        const blocks = Array.isArray(params.content) ? params.content : [params.content];
+        const texts = blocks.map((block) =>
+          isObject(block) && block.type === "text" && typeof block.text === "string"
+            ? block.text
+            : undefined,
+        );
+        if (params.role !== "user" || texts.length === 0 || texts.includes(undefined)) {
+          fail(id, -32602, "仅支持 user 角色的文本消息");
+          return;
+        }
+        const text = texts.join("\n").trim();
+        if (!text) {
+          fail(id, -32602, "消息内容不能为空");
+          return;
+        }
+        answer(id, () => options.sendMessage(text).then(() => ({})));
+        return;
+      }
+      case "ui/request-display-mode": {
+        const current = options.hostContext().displayMode;
+        const mode = params.mode;
+        const allowed =
+          typeof mode === "string" &&
+          options.hostContext().availableDisplayModes.includes(mode as McpAppDisplayMode) &&
+          (appDisplayModes === undefined || appDisplayModes.includes(mode));
+        if (!allowed || mode === current) {
+          respond(id, { mode: current });
+          return;
+        }
+        answer(id, () =>
+          options
+            .requestDisplayMode(mode as McpAppDisplayMode)
+            .then((result) => ({ mode: result })),
+        );
+        return;
+      }
+      case "ui/update-model-context": {
+        const content = params.content;
+        const structured = params.structuredContent;
+        if (
+          (content !== undefined && !Array.isArray(content)) ||
+          (structured !== undefined && !isObject(structured))
+        ) {
+          fail(id, -32602, "模型上下文需要内容数组或结构化对象");
+          return;
+        }
+        answer(id, () =>
+          options
+            .updateModelContext({
+              ...(content === undefined ? {} : { content }),
+              ...(structured === undefined ? {} : { structuredContent: structured }),
+            })
+            .then(() => ({})),
+        );
+        return;
+      }
+      case "ui/download-file": {
+        const files = readDownloads(params.contents);
+        if (!files) {
+          fail(id, -32602, "ui/download-file 需要内嵌资源或资源链接");
+          return;
+        }
+        answer(id, () =>
+          options.downloadFile(files).then(
+            () => ({}),
+            (error: unknown) =>
+              error instanceof McpAppHostRefusal ? { isError: true } : Promise.reject(error),
+          ),
+        );
+        return;
+      }
+      default:
+        fail(id, -32601, `Method not found: ${method}`);
+    }
+  };
+
+  const handleNotification = (method: string, params: Record<string, unknown>) => {
+    switch (method) {
+      case "ui/notifications/initialized": {
+        if (initialized) return;
+        initialized = true;
+        sendToolCall();
+        hostHandle.updateHostContext();
+        return;
+      }
+      case "ui/notifications/size-changed": {
+        const width = typeof params.width === "number" ? params.width : undefined;
+        const height = typeof params.height === "number" ? params.height : undefined;
+        if (width !== undefined || height !== undefined) {
+          options.onSizeChanged({
+            ...(width === undefined ? {} : { width }),
+            ...(height === undefined ? {} : { height }),
+          });
+        }
+        return;
+      }
+      case "ui/notifications/request-teardown":
+        options.onRequestTeardown();
+        return;
+      default:
+    }
+  };
+
+  const handleResponse = (id: JsonRpcId) => {
+    const settle = hostRequests.get(String(id));
+    if (!settle) return;
+    hostRequests.delete(String(id));
+    settle();
+  };
+
+  const hostHandle: McpAppHost = {
+    receive: (data) => {
+      if (disposed || !isObject(data) || data.jsonrpc !== "2.0") return;
+      const requestId = isId(data.id) && typeof data.method === "string" ? data.id : undefined;
+      const json = stringifyJson(data);
+      if (json === undefined) {
+        if (requestId !== undefined) fail(requestId, -32602, "参数必须是合法 JSON");
+        return;
+      }
+      if (encoder.encode(json).byteLength > MAX_MESSAGE_BYTES) {
+        if (requestId !== undefined) fail(requestId, -32600, "消息过大");
+        return;
+      }
+      const method = data.method;
+      if (typeof method !== "string") {
+        if (isId(data.id) && ("result" in data || "error" in data)) handleResponse(data.id);
+        return;
+      }
+      const parsed = JSON.parse(json) as { params?: unknown };
+      const params = isObject(parsed.params) ? parsed.params : {};
+      if (isId(data.id)) handleRequest(data.id, method, params);
+      else handleNotification(method, params);
+    },
+    setToolCall: (call) => {
+      if (toolCall === undefined || !toolCallSent) {
+        if (toolCall?.result === undefined) toolCall = call;
+        sendToolCall();
+        return;
+      }
+      if (toolCall.result !== undefined || call.result === undefined) return;
+      toolCall = { arguments: toolCall.arguments, result: call.result };
+      notify("ui/notifications/tool-result", normalizeMcpAppToolResult(call.result));
+    },
+    updateHostContext: () => {
+      if (!initialized || sentContext === undefined) return;
+      const next = options.hostContext();
+      const changes: Record<string, unknown> = {};
+      for (const key of Object.keys(next) as Array<keyof McpAppHostContext>) {
+        if (JSON.stringify(next[key]) !== JSON.stringify(sentContext[key])) {
+          changes[key] = next[key];
+        }
+      }
+      sentContext = next;
+      if (Object.keys(changes).length > 0) {
+        notify("ui/notifications/host-context-changed", changes);
+      }
+    },
+    teardown: () =>
+      new Promise<void>((resolve) => {
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const finish = () => {
+          if (timer) clearTimeout(timer);
+          disposed = true;
+          resolve();
+        };
+        if (disposed || !initialized) {
+          finish();
+          return;
+        }
+        const id = `cca-host-${nextHostRequestId++}`;
+        hostRequests.set(id, finish);
+        timer = setTimeout(() => {
+          hostRequests.delete(id);
+          finish();
+        }, TEARDOWN_TIMEOUT_MS);
+        post({ jsonrpc: "2.0", id, method: "ui/resource-teardown", params: {} });
+      }),
+    dispose: () => {
+      disposed = true;
+    },
+  };
+
+  return hostHandle;
+}
+
+interface DocumentLink {
+  link: MessagePort | false | null;
+  nextProbe: number;
+  deliver: (data: unknown) => void;
+  onMissing: () => void;
+  readonly unconfirmed: Map<number, unknown>;
+}
+
+const documentLinks = new WeakMap<HTMLIFrameElement, DocumentLink>();
+
+/** Binds the MCP App bridge to the iframe's first document via a private MessageChannel. */
+export function attachMcpAppDocumentLink(
+  frame: HTMLIFrameElement,
+  deliver: (data: unknown) => void,
+  onMissing: () => void,
+) {
+  let state = documentLinks.get(frame);
+  if (!state) {
+    state = { link: null, nextProbe: 0, deliver, onMissing, unconfirmed: new Map() };
+    documentLinks.set(frame, state);
+  }
+  const current = state;
+  current.deliver = deliver;
+  current.onMissing = onMissing;
+  return {
+    receive: (event: MessageEvent) => {
+      if (event.source === null || event.source !== frame.contentWindow) return;
+      if (current.link === false) return;
+      if (current.link === null) {
+        const port =
+          isObject(event.data) && event.data.cca === MCP_APP_DOCUMENT_MESSAGE
+            ? (event.ports[0] ?? null)
+            : null;
+        if (port === null) {
+          current.link = false;
+          current.onMissing();
+          return;
+        }
+        current.link = port;
+        port.onmessage = (reply: MessageEvent) => {
+          const probe = isObject(reply.data) ? reply.data.alive : undefined;
+          if (typeof probe !== "number" || !current.unconfirmed.has(probe)) return;
+          const data = current.unconfirmed.get(probe);
+          current.unconfirmed.delete(probe);
+          current.deliver(data);
+        };
+        return;
+      }
+      if (current.unconfirmed.size >= MAX_UNCONFIRMED_MESSAGES) return;
+      current.unconfirmed.set(current.nextProbe, event.data);
+      current.link.postMessage({ alive: current.nextProbe });
+      current.nextProbe += 1;
+    },
+    post: (message: unknown) => {
+      if (current.link) {
+        current.link.postMessage({ message, origin: window.location.origin });
+      }
+    },
+  };
+}
+
+export function mcpAppStyleVariables(
+  theme: Readonly<Record<string, string>>,
+): Record<string, string> {
+  const pick = (name: string) => theme[name];
+  const pairs: ReadonlyArray<readonly [string, string | undefined]> = [
+    ["--color-background-primary", pick("--background")],
+    ["--color-background-secondary", pick("--card")],
+    ["--color-background-tertiary", pick("--muted")],
+    ["--color-background-inverse", pick("--foreground")],
+    ["--color-background-info", pick("--info")],
+    ["--color-background-danger", pick("--destructive-surface")],
+    ["--color-background-warning", pick("--warning-surface")],
+    ["--color-text-primary", pick("--foreground")],
+    ["--color-text-secondary", pick("--muted-foreground")],
+    ["--color-text-tertiary", pick("--muted-foreground")],
+    ["--color-text-inverse", pick("--background")],
+    ["--color-text-info", pick("--info-foreground")],
+    ["--color-text-danger", pick("--destructive-foreground")],
+    ["--color-text-success", pick("--success-foreground")],
+    ["--color-text-warning", pick("--warning-foreground")],
+    ["--color-border-primary", pick("--border")],
+    ["--color-border-secondary", pick("--input")],
+    ["--color-border-danger", pick("--destructive")],
+    ["--color-ring-primary", pick("--ring")],
+    ["--font-sans", pick("--font-sans")],
+    ["--font-mono", pick("--font-mono")],
+    ["--border-radius-md", pick("--radius")],
+  ];
+  const variables: Record<string, string> = {};
+  for (const [name, value] of pairs) {
+    if (value) variables[name] = value;
+  }
+  return variables;
+}

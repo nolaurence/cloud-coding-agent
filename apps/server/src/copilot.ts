@@ -9,10 +9,14 @@ import type {
   SessionEvent,
 } from "@github/copilot-sdk";
 import {
+  CCA_UI_MCP_SERVER_NAME,
   DEFAULT_MODEL_PROVIDER_ID,
+  extractHtmlRenderFromToolOutput,
+  extractMcpAppFromToolOutput,
   flattenModels,
   forkedThreadTitle,
   isReasoningEffort,
+  mcpAppToolCallableByApp,
   normalizeReasoningEfforts,
   resolveModelContextWindowTokens,
   resolveThreadModel,
@@ -25,6 +29,10 @@ import type {
   ChatMessage,
   ContextCompactionResult,
   ContextUsage,
+  McpAppCallToolResult,
+  McpAppReadResourceResult,
+  McpAppReference,
+  McpAppToolInfo,
   MessageAttachment,
   ModelOption,
   ModelRef,
@@ -52,6 +60,8 @@ import { effectiveMcpServers } from "./mcpServers.js";
 import { enabledSkillDirectories, engineSystemSkillsDirectory } from "./skills.js";
 import { getUserRole } from "./auth.js";
 import { selectImageGenerationProvider } from "./imageGeneration.js";
+import { copyThreadHtmlRenders, removeThreadHtmlRenders } from "./htmlRender.js";
+import { McpAppModelContextStore } from "./mcpApps.js";
 
 interface ThreadRuntime {
   threadId: string;
@@ -147,6 +157,20 @@ function toolResult(data: ToolCompleteData): string | undefined {
     ? data.result?.detailedContent ?? data.result?.content
     : data.error?.message ?? data.result?.detailedContent ?? data.result?.content ?? "工具执行失败";
   return value ? value.slice(0, MAX_TOOL_RESULT_CHARS) : undefined;
+}
+
+function enrichActivityArtifacts(activity: ToolActivity): void {
+  if (activity.status !== "complete" || !activity.result) return;
+  const htmlRender = extractHtmlRenderFromToolOutput(activity.toolName, activity.result);
+  if (htmlRender) activity.htmlRender = htmlRender;
+  const mcpApp = extractMcpAppFromToolOutput(activity.result);
+  if (mcpApp) activity.mcpApp = mcpApp.mcpApp;
+}
+
+const MCP_APP_CONTEXT_PREFIX = /^<mcp_app_context>[\s\S]*?<\/mcp_app_context>\s*/;
+
+function visibleUserMessageText(content: string): string {
+  return content.replace(MCP_APP_CONTEXT_PREFIX, "");
 }
 
 function activityName(data: ToolStartData): string {
@@ -337,6 +361,7 @@ export class CopilotManager {
   private sinks = new Set<ThreadEventSink>();
   private shellChanged: ShellChangedSink = () => {};
   private resourcesChanged: ResourcesChangedSink = () => {};
+  private mcpAppModelContext = new McpAppModelContextStore();
 
   constructor(
     private readonly createClient: CopilotClientFactory = () =>
@@ -758,7 +783,9 @@ export class CopilotManager {
       streaming: true,
       includeSubAgentStreamingEvents: true,
       workingDirectory: project.path,
-      onPermissionRequest: createWorkspacePermissionHandler(new Set(Object.keys(mcpServers))),
+      onPermissionRequest: createWorkspacePermissionHandler(
+        new Set([...Object.keys(mcpServers), CCA_UI_MCP_SERVER_NAME]),
+      ),
       enableConfigDiscovery: false,
       requestExtensions: false,
       mcpServers,
@@ -1025,12 +1052,13 @@ export class CopilotManager {
           this.emitSubagent(rt, subagent);
           break;
         }
+        const visibleText = visibleUserMessageText(data.content);
         const turnId = rt.currentTurnId ?? `turn-${randomUUID()}`;
         rt.currentTurnId = turnId;
         const message: ChatMessage = {
           id: event.id,
           role: "user",
-          text: data.content,
+          text: visibleText,
           authorId: rt.pendingUserAuthorId || undefined,
           attachments: rt.pendingUserAttachments.length > 0 ? rt.pendingUserAttachments : undefined,
           turnId,
@@ -1045,7 +1073,7 @@ export class CopilotManager {
         if (thread) {
           const title =
             thread.title === "新会话" || thread.title === "New chat"
-              ? data.content.replace(/\s+/g, " ").trim().slice(0, 40) || thread.title
+              ? visibleText.replace(/\s+/g, " ").trim().slice(0, 40) || thread.title
               : thread.title;
           store.upsertThread({
             ...thread,
@@ -1228,6 +1256,7 @@ export class CopilotManager {
           activity.status = data.success ? "complete" : "error";
           activity.result = toolResult(data);
           activity.endedAt = ts;
+          enrichActivityArtifacts(activity);
           if (!existing) subagent.activities.push(activity);
           const delegated = this.captureDelegatedToolResult(rt, activity, ts);
           this.emitSubagent(rt, subagent);
@@ -1245,6 +1274,7 @@ export class CopilotManager {
         activity.status = data.success ? "complete" : "error";
         activity.result = toolResult(data);
         activity.endedAt = ts;
+        enrichActivityArtifacts(activity);
         if (!existing) rt.activities.push(activity);
         const delegated = this.captureDelegatedToolResult(rt, activity, ts);
         this.emit(threadId, { kind: "tool.complete", activity });
@@ -1501,7 +1531,7 @@ export class CopilotManager {
             rt.messages.push({
               id: event.id,
               role: "user",
-              text: data.content,
+              text: visibleUserMessageText(data.content),
               authorId: store.getThread(rt.threadId)?.messageAuthors?.[event.id],
               attachments: store.getThread(rt.threadId)?.messageAttachments?.[event.id],
               turnId,
@@ -1618,6 +1648,7 @@ export class CopilotManager {
             activity.status = data.success ? "complete" : "error";
             activity.result = toolResult(data);
             activity.endedAt = ts;
+            enrichActivityArtifacts(activity);
             if (!existing) activities.push(activity);
             this.captureDelegatedToolResult(rt, activity, ts);
             break;
@@ -1865,8 +1896,10 @@ export class CopilotManager {
       const session = await this.attach(threadId, actorId);
       if (!rt.running) throw new Error("任务已中止");
       beforeSend?.();
+      const mcpAppContext = this.mcpAppModelContext.formatForPrompt(threadId);
+      const effectivePrompt = mcpAppContext ? `${mcpAppContext}\n\n${text}` : text;
       const sending = session.send({
-        prompt: text,
+        prompt: effectivePrompt,
         attachments: attachments?.map((a) => ({
           type: "file" as const,
           path: a.path,
@@ -2143,7 +2176,9 @@ export class CopilotManager {
     }
     try {
       await client.forkSession(threadId, destId);
+      copyThreadHtmlRenders(threadId, destId);
     } catch (error) {
+      removeThreadHtmlRenders(destId);
       await client.deleteSession(destId).catch(() => {});
       throw error instanceof Error ? error : new Error(String(error));
     }
@@ -2173,8 +2208,92 @@ export class CopilotManager {
       }
     }
     this.threads.delete(threadId);
+    this.mcpAppModelContext.clearThread(threadId);
+    removeThreadHtmlRenders(threadId);
     const client = await this.ensureClient(this.runtimeOf(thread));
     await client.deleteSession(threadId);
+  }
+
+  private resolveMcpAppActivity(threadId: string, activityId: string): McpAppReference {
+    const rt = this.threads.get(threadId);
+    const main = rt?.activities.find((candidate) => candidate.id === activityId);
+    if (main?.mcpApp) return main.mcpApp;
+    for (const subagent of rt?.subagents ?? []) {
+      const sub = subagent.activities.find((candidate) => candidate.id === activityId);
+      if (sub?.mcpApp) return sub.mcpApp;
+    }
+    throw new Error("未找到对应的 MCP 应用记录");
+  }
+
+  private async resolveMcpAppSession(threadId: string, activityId: string, actorId = "") {
+    const app = this.resolveMcpAppActivity(threadId, activityId);
+    const rt = this.threads.get(threadId);
+    const session = rt?.session ?? (await this.attach(threadId, actorId));
+    if (!session.mcpApps) {
+      throw new Error("当前引擎不支持 MCP 应用交互代理");
+    }
+    return { app, mcpApps: session.mcpApps };
+  }
+
+  async getMcpAppToolInfo(
+    threadId: string,
+    activityId: string,
+    name: string,
+    actorId = "",
+  ): Promise<McpAppToolInfo> {
+    const { app, mcpApps } = await this.resolveMcpAppSession(threadId, activityId, actorId);
+    const tools = await mcpApps.listTools(app.server);
+    const tool = tools.find((candidate) => candidate.name === name);
+    const annotations = tool?.annotations;
+    const title = typeof annotations?.title === "string" ? annotations.title : undefined;
+    return {
+      callable: tool !== undefined && mcpAppToolCallableByApp(tool._meta),
+      readOnly: annotations?.readOnlyHint === true,
+      ...(title ? { title } : {}),
+      ...(tool ? { tool } : {}),
+    };
+  }
+
+  async callMcpAppTool(
+    threadId: string,
+    activityId: string,
+    name: string,
+    args: Record<string, unknown>,
+    actorId = "",
+  ): Promise<McpAppCallToolResult> {
+    const { app, mcpApps } = await this.resolveMcpAppSession(threadId, activityId, actorId);
+    const tools = await mcpApps.listTools(app.server);
+    const tool = tools.find((candidate) => candidate.name === name);
+    if (!tool || !mcpAppToolCallableByApp(tool._meta)) {
+      throw new Error("该 MCP 应用无权调用此工具");
+    }
+    return mcpApps.callTool(app.server, name, args);
+  }
+
+  async readMcpAppResource(
+    threadId: string,
+    activityId: string,
+    uri: string,
+    actorId = "",
+  ): Promise<McpAppReadResourceResult> {
+    const { app, mcpApps } = await this.resolveMcpAppSession(threadId, activityId, actorId);
+    return mcpApps.readResource(app.server, uri);
+  }
+
+  updateMcpAppModelContext(
+    threadId: string,
+    activityId: string,
+    context: { content?: unknown[]; structuredContent?: Record<string, unknown> },
+  ): void {
+    const app = this.resolveMcpAppActivity(threadId, activityId);
+    this.mcpAppModelContext.set({
+      threadId,
+      activityId,
+      server: app.server,
+      tool: app.tool,
+      content: context.content,
+      structuredContent: context.structuredContent,
+    });
   }
 
   async listModels() {

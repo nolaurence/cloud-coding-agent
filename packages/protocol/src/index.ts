@@ -1,3 +1,9 @@
+import type { HtmlRenderReference } from "./htmlRender.js";
+import type { McpAppReference } from "./mcpApp.js";
+
+export * from "./htmlRender.js";
+export * from "./mcpApp.js";
+
 export type WireApi = "completions" | "responses";
 export type ProviderType = "openai" | "azure" | "anthropic";
 export const REASONING_EFFORTS = [
@@ -741,6 +747,8 @@ export interface ToolActivity {
   status: "running" | "complete" | "error";
   args?: string;
   result?: string;
+  htmlRender?: HtmlRenderReference;
+  mcpApp?: McpAppReference;
   startedAt: number;
   endedAt?: number;
 }
@@ -986,7 +994,25 @@ export type ClientMessage =
   | { id: string; type: "terminal.close"; terminalId: string }
   | { id: string; type: "git.bindings" }
   | { id: string; type: "git.bind"; provider: GitProvider; token: string }
-  | { id: string; type: "git.unbind"; provider: GitProvider };
+  | { id: string; type: "git.unbind"; provider: GitProvider }
+  | { id: string; type: "mcpApp.toolInfo"; threadId: string; activityId: string; name: string }
+  | {
+      id: string;
+      type: "mcpApp.callTool";
+      threadId: string;
+      activityId: string;
+      name: string;
+      arguments: Record<string, unknown>;
+    }
+  | { id: string; type: "mcpApp.readResource"; threadId: string; activityId: string; uri: string }
+  | {
+      id: string;
+      type: "mcpApp.updateModelContext";
+      threadId: string;
+      activityId: string;
+      content?: unknown[];
+      structuredContent?: Record<string, unknown>;
+    };
 
 export type ServerMessage =
   | { type: "reply"; id: string; ok: true; data?: unknown }

@@ -10,7 +10,7 @@ import {
   Wrench,
   X,
 } from "lucide-react";
-import type { ToolActivity } from "@cca/protocol";
+import { isHtmlPreviewToolName, isHtmlRenderToolName, type ToolActivity } from "@cca/protocol";
 import { cn } from "../lib/utils";
 
 export type ToolKind = "reasoning" | "modify" | "read" | "search" | "command" | "web" | "other";
@@ -116,6 +116,8 @@ export function toolCategoryLabels(activities: readonly ToolActivity[]): string[
 }
 
 export function liveToolLabel(activity: ToolActivity): string {
+  if (isHtmlRenderToolName(activity.toolName)) return "正在生成可视化页面";
+  if (isHtmlPreviewToolName(activity.toolName)) return "正在预览可视化页面";
   const kind = toolKind(activity);
   const args = parseArgs(activity.args);
   const target = toolTarget(args);

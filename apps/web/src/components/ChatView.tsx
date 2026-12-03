@@ -31,6 +31,8 @@ import {
   type ChatTimelineEntry,
 } from "../lib/chatTimeline";
 import { Markdown } from "./Markdown";
+import { HtmlRenderFrame, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
+import { McpAppFrame } from "./McpAppFrame";
 import {
   ToolCallRow,
   ToolKindIcon,
@@ -212,6 +214,8 @@ const MessageContext = createContext<{
   shareToken?: string;
   showAuthors: boolean;
   onOpenImage?: (image: ImagePreviewTarget) => void;
+  onOpenHtmlRender?: (target: HtmlRenderPreviewTarget) => void;
+  onSendMessage?: (text: string) => Promise<void>;
 }>({ threadId: "", showAuthors: false });
 
 function MessageImage({
@@ -636,6 +640,7 @@ function ChatTurn({
   live: { text: string; reasoning: string };
   startedAt: number | null;
 }) {
+  const { threadId, shareToken, onOpenHtmlRender, onSendMessage } = useContext(MessageContext);
   const hasLive = running && Boolean(live.text || live.reasoning);
   const contentEntries: readonly ChatTimelineEntry[] = hasLive ? [...entries, {
     kind: "message", id: "live-assistant-message", at: Date.now(),
@@ -666,12 +671,30 @@ function ChatTurn({
         )}
         <div id={bodyId} className="flex min-w-0 flex-col gap-4">
           {content.filter((block) => block !== firstUser).map((block) => {
-            const independent = block.kind === "message" && block.message.role === "user";
+            const independent =
+              (block.kind === "message" && block.message.role === "user") ||
+              block.kind === "html-render" ||
+              block.kind === "mcp-app";
             const hidden = !running && hasProcess && !expanded && block.id !== finalReply?.id && !independent;
             return (
               <div key={block.id} hidden={hidden} className={cn("min-w-0", hidden && "hidden")}>
                 {block.kind === "process" ? (
                   <ToolProcessGroup entries={block.entries} closed={block.closed} onOpenSubagent={onOpenSubagent} />
+                ) : block.kind === "html-render" ? (
+                  <HtmlRenderFrame
+                    threadId={threadId}
+                    htmlRender={block.htmlRender}
+                    shareToken={shareToken}
+                    onOpenInPanel={onOpenHtmlRender}
+                  />
+                ) : block.kind === "mcp-app" ? (
+                  <McpAppFrame
+                    threadId={threadId}
+                    activity={block.activity}
+                    app={block.mcpApp}
+                    shareToken={shareToken}
+                    onSendMessage={onSendMessage}
+                  />
                 ) : block.message.role === "user" ? (
                   <UserMessage message={block.message} />
                 ) : (
@@ -868,6 +891,8 @@ export function ChatView({
   selectedSubagentId: controlledSubagentId,
   onSubagentViewChange,
   onOpenImage,
+  onOpenHtmlRender,
+  onSendMessage,
   revealTurn,
 }: {
   threadId: string;
@@ -878,6 +903,8 @@ export function ChatView({
   selectedSubagentId?: string | null;
   onSubagentViewChange?: (subagentId: string | null) => void;
   onOpenImage?: (image: ImagePreviewTarget) => void;
+  onOpenHtmlRender?: (target: HtmlRenderPreviewTarget) => void;
+  onSendMessage?: (text: string) => Promise<void>;
   revealTurn?: { turnId: string; requestId: number } | null;
 }) {
   const state = useThreadState(threadId);
@@ -1037,7 +1064,16 @@ export function ChatView({
     Boolean(thread?.shared || thread?.access === "readonly" || thread?.access === "collaborate");
 
   return (
-    <MessageContext.Provider value={{ threadId, shareToken, showAuthors: shouldShowAuthors, onOpenImage }}>
+    <MessageContext.Provider
+      value={{
+        threadId,
+        shareToken,
+        showAuthors: shouldShowAuthors,
+        onOpenImage,
+        onOpenHtmlRender,
+        onSendMessage,
+      }}
+    >
       <div className="relative h-full">
         <div
           ref={scrollRef}

@@ -1,6 +1,7 @@
 import type { CopilotClient, CopilotSession, SessionConfig, ResumeSessionConfig, SessionEvent, ModelInfo } from "@github/copilot-sdk";
 
 import type { ReasoningEffort, RuntimeStats } from "@cca/protocol";
+import type { AgentMcpAppsBridge } from "./mcpApps.js";
 
 export type AgentModelInfo = Omit<ModelInfo, "supportedReasoningEfforts" | "defaultReasoningEffort"> & { supportedReasoningEfforts?: ReasoningEffort[]; defaultReasoningEffort?: ReasoningEffort };
 
@@ -10,6 +11,8 @@ export type AgentSession = Pick<CopilotSession, "sessionId" | "send" | "sendAndW
   on(handler: (event: SessionEvent) => void): () => void;
   /** 可选：引擎提供累计运行统计时订阅其更新。 */
   onRuntimeStats?(handler: (stats: RuntimeStats) => void): () => void;
+  /** 可选：MCP Apps 交互式代理（查询工具、调用工具、读取 ui:// 资源）。 */
+  readonly mcpApps?: AgentMcpAppsBridge;
   rpc: { history: Pick<CopilotSession["rpc"]["history"], "compact"> };
 };
 export interface AgentClient {

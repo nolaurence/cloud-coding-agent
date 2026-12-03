@@ -8,6 +8,7 @@ import {
   Gauge,
   Globe2,
   Image as ImageIcon,
+  LayoutGrid,
   ListChecks,
   PanelRightClose,
   Plus,
@@ -26,6 +27,7 @@ import { TerminalPanel } from "./workspace/TerminalPanel";
 import "./workspace/workspace.css";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
 import { ImagePreviewPanel } from "./ImagePreviewPanel";
+import { HtmlRenderPanel, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
 import { DocumentPanel } from "./workspace/DocumentPanel";
 import { SessionOverview } from "./SessionOverview";
 
@@ -33,7 +35,8 @@ type StaticPanelTab = "overview" | "browser" | "terminal" | "files" | "diff" | "
 
 type PanelTab =
   | { id: StaticPanelTab; kind: "static"; label: string; icon: typeof Globe2 }
-  | { id: string; kind: "image"; label: string; icon: typeof Globe2; image: ImagePreviewTarget };
+  | { id: string; kind: "image"; label: string; icon: typeof Globe2; image: ImagePreviewTarget }
+  | { id: string; kind: "html-render"; label: string; icon: typeof Globe2; target: HtmlRenderPreviewTarget };
 
 const panelOptions: {
   id: StaticPanelTab;
@@ -58,6 +61,7 @@ export function RightPanel({
   onClose,
   panelVisible,
   imageToOpen,
+  htmlRenderToOpen,
   tabToOpen,
   overview,
   overviewInline = false,
@@ -68,6 +72,7 @@ export function RightPanel({
   onClose: () => void;
   panelVisible: boolean;
   imageToOpen?: ImagePreviewTarget | null;
+  htmlRenderToOpen?: HtmlRenderPreviewTarget | null;
   tabToOpen?: { id: "diff" | "overview"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
   overviewInline?: boolean;
@@ -114,6 +119,28 @@ export function RightPanel({
     setActiveTab(tabId);
   }, [imageToOpen]);
 
+  useEffect(() => {
+    if (!htmlRenderToOpen) return;
+    const tabId = `html-render:${htmlRenderToOpen.threadId}:${htmlRenderToOpen.htmlRender.id}`;
+    setOpenTabs((current) => {
+      const existing = current.find((tab) => tab.id === tabId);
+      if (existing?.kind === "html-render") {
+        if (existing.label === htmlRenderToOpen.htmlRender.title) return current;
+        return current.map((tab) => tab.id === tabId
+          ? { ...tab, label: htmlRenderToOpen.htmlRender.title, target: htmlRenderToOpen }
+          : tab);
+      }
+      return [...current, {
+        id: tabId,
+        kind: "html-render",
+        label: htmlRenderToOpen.htmlRender.title,
+        icon: LayoutGrid,
+        target: htmlRenderToOpen,
+      }];
+    });
+    setActiveTab(tabId);
+  }, [htmlRenderToOpen]);
+
   const closeTab = (tabId: string) => {
     const index = visibleTabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
@@ -147,6 +174,7 @@ export function RightPanel({
 
   const renderPanel = (tab: PanelTab) => {
     if (tab.kind === "image") return <ImagePreviewPanel image={tab.image} />;
+    if (tab.kind === "html-render") return <HtmlRenderPanel target={tab.target} />;
     switch (tab.id) {
       case "overview":
         return panelVisible && activeTab === "overview" && overview

@@ -18,6 +18,7 @@ import { Button } from "@/components/ui/button";
 import { SessionOverview } from "../components/SessionOverview";
 import { inlineOverviewWidth, INLINE_OVERVIEW_INSET } from "../lib/sessionOverviewLayout";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
+import type { HtmlRenderPreviewTarget } from "../components/HtmlRenderFrame";
 
 const DshTrajectory = lazy(() => import("../components/DshTrajectory"));
 type ThreadView = "chat" | "trajectory";
@@ -77,6 +78,7 @@ export function ThreadPage() {
   const [modelError, setModelError] = useState("");
   const [viewingSubagentId, setViewingSubagentId] = useState<string | null>(null);
   const [imageToOpen, setImageToOpen] = useState<ImagePreviewTarget | null>(null);
+  const [htmlRenderToOpen, setHtmlRenderToOpen] = useState<HtmlRenderPreviewTarget | null>(null);
   const [overviewOpen, setOverviewOpen] = useState(() => {
     try { return localStorage.getItem("cca:session-overview") !== "0"; } catch { return true; }
   });
@@ -370,6 +372,11 @@ export function ThreadPage() {
                 setImageToOpen({ ...image });
                 setPanelOpen(true);
               } : undefined}
+              onOpenHtmlRender={canManageThread ? (target) => {
+                setHtmlRenderToOpen({ ...target });
+                setPanelOpen(true);
+              } : undefined}
+              onSendMessage={canInteract ? (text) => sendMessage(threadId, text) : undefined}
             />
           )}
           {canManageThread && inlineOverviewAvailable && overviewOpen && (
@@ -526,6 +533,7 @@ export function ThreadPage() {
               overviewInline={inlineOverviewAvailable}
               onActiveTabChange={setActivePanelTab}
               imageToOpen={imageToOpen?.threadId === threadId ? imageToOpen : null}
+              htmlRenderToOpen={htmlRenderToOpen?.threadId === threadId ? htmlRenderToOpen : null}
               onClose={() => setPanelOpen(false)}
             />
           </div>

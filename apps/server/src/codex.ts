@@ -3,13 +3,32 @@ import path from "node:path";
 import { randomUUID } from "node:crypto";
 import type { MessageOptions, ResumeSessionConfig, SessionConfig, SessionEvent, Tool } from "@github/copilot-sdk";
 import type {
+  McpAppCallToolResult,
+  McpAppReadResourceResult,
+  McpAppReference,
   MessageAttachment,
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
 } from "@cca/protocol";
 import type { AgentClient, AgentSession, AgentModelInfo } from "./agentRuntime.js";
-import { isReasoningEffort } from "@cca/protocol";
+import {
+  CCA_UI_MCP_SERVER_NAME,
+  isReasoningEffort,
+  MCP_APP_OUTPUT_KEY,
+  MCP_APP_RESOURCE_SCHEME,
+  mcpAppToolResourceUri,
+} from "@cca/protocol";
+import {
+  HTML_RENDER_SYSTEM_INSTRUCTIONS,
+  startHtmlRenderMcpServer,
+  type HtmlRenderMcpServerHandle,
+} from "./htmlRender.js";
+import {
+  snapshotMcpAppDocument,
+  type AgentMcpAppTool,
+  type AgentMcpAppsBridge,
+} from "./mcpApps.js";
 import { COPILOT_HOME, DATA_DIR } from "./env.js";
 import { usingDatabase } from "./db.js";
 import { ThreadEventStore, copyThreadEvents, deleteThreadEvents } from "./threadEvents.js";
@@ -207,6 +226,8 @@ class ArchivedSession implements AgentSession {
 
 export class CodexSession implements AgentSession {
   private sandboxServer: Awaited<ReturnType<typeof startDockerSandboxServer>>;
+  private htmlRenderServer: HtmlRenderMcpServerHandle | undefined;
+  private mcpAppSnapshots = new Map<string, Promise<McpAppReference | undefined>>();
   connection: CodexRpc;
   private listeners = new Set<(event: SessionEvent) => void>();
   private threadId = "";
@@ -414,6 +435,16 @@ export class CodexSession implements AgentSession {
         mcp.cca_sandbox = { url: this.sandboxServer.url, http_headers: { Authorization: "Bearer " + this.sandboxServer.token }, tool_timeout_sec: 360 };
         overrides.features = { ...object(overrides.features), shell_tool: false, unified_exec: false, js_repl: false, code_mode: false };
       }
+      this.htmlRenderServer = await startHtmlRenderMcpServer({
+        threadId: this.sessionId,
+        cwd: this.cwd,
+        allowPathRead: this.permissionMode === "full",
+      });
+      mcp[CCA_UI_MCP_SERVER_NAME] = {
+        url: this.htmlRenderServer.url,
+        http_headers: { Authorization: "Bearer " + this.htmlRenderServer.token },
+        tool_timeout_sec: 120,
+      };
       const imageProvider = this.config.imageGenerationProvider ??
         (provider?.type === "openai" && this.config.imageGenerationModel
           ? { baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: this.config.imageGenerationModel }
@@ -460,7 +491,7 @@ export class CodexSession implements AgentSession {
       overrides.show_raw_agent_reasoning = true;
       await this.connection.start(this.cwd, runtimeEnv(this.home));
       const common: JsonObject = { cwd: this.cwd, model: this.model, approvalPolicy: permission.approvalPolicy, sandbox: permission.sandbox, approvalsReviewer: permission.approvalsReviewer, config: overrides,
-        developerInstructions: [this.config.systemMessage?.content, ...(this.sandboxServer ? [SANDBOX_INSTRUCTIONS] : [])].filter(Boolean).join("\n") };
+        developerInstructions: [this.config.systemMessage?.content, HTML_RENDER_SYSTEM_INSTRUCTIONS, ...(this.sandboxServer ? [SANDBOX_INSTRUCTIONS] : [])].filter(Boolean).join("\n") };
       if (provider) common.modelProvider = "cca";
       this.commonConfig = common;
       const start = () => this.connection.request("thread/start", { ...common, experimentalRawEvents: false, dynamicTools: this.tools.map((tool) => ({
@@ -654,13 +685,131 @@ export class CodexSession implements AgentSession {
     const name = names[String(item.type)];
     if (!name) return;
     if (!done) {
+      if (item.type === "mcpToolCall") {
+        const server = optionalText(item.server);
+        const tool = optionalText(item.tool);
+        const uri = this.mcpAppResourceUriOf(item);
+        if (server && tool && uri && server !== CCA_UI_MCP_SERVER_NAME && server !== "cca_sandbox") {
+          this.prefetchMcpApp(id, server, tool, uri);
+        }
+      }
       this.emit({ type: "tool.execution_start", data: { toolCallId: id, toolName: name, arguments: item,
         ...(item.type === "mcpToolCall" ? { mcpServerName: text(item.server), mcpToolName: text(item.tool) } : {}) } });
     } else {
       const success = item.status !== "failed" && item.status !== "declined" && item.success !== false && !(typeof item.exitCode === "number" && item.exitCode !== 0);
       this.emit({ type: "tool.execution_complete", data: { toolCallId: id, success, result: { content: typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : JSON.stringify(item).slice(0, 16000) } } });
+      if (success && item.type === "mcpToolCall") {
+        const server = optionalText(item.server);
+        const tool = optionalText(item.tool);
+        if (server && tool && server !== CCA_UI_MCP_SERVER_NAME && server !== "cca_sandbox") {
+          void this.attachMcpApp(id, server, tool, item).catch((error: unknown) => {
+            console.warn(`[cca] Codex MCP App 快照失败 server=${server} tool=${tool}`, error);
+          });
+        }
+      }
     }
   }
+  private mcpAppResourceUriOf(item: JsonObject): string | undefined {
+    const mcpAppUi = item.mcpAppUi && typeof item.mcpAppUi === "object" ? (item.mcpAppUi as JsonObject) : undefined;
+    const appContext = item.appContext && typeof item.appContext === "object" ? (item.appContext as JsonObject) : undefined;
+    const candidate = optionalText(mcpAppUi?.resourceUri) ?? optionalText(item.mcpAppResourceUri) ?? optionalText(appContext?.resourceUri);
+    return candidate?.startsWith(MCP_APP_RESOURCE_SCHEME) ? candidate : undefined;
+  }
+  private prefetchMcpApp(id: string, server: string, tool: string, resourceUri: string): Promise<McpAppReference | undefined> {
+    const existing = this.mcpAppSnapshots.get(id);
+    if (existing) return existing;
+    const task = (async (): Promise<McpAppReference | undefined> => {
+      try {
+        const read = await this.mcpApps.readResource(server, resourceUri);
+        return snapshotMcpAppDocument({
+          threadId: this.sessionId,
+          server,
+          tool,
+          resourceUri,
+          contents: read.contents,
+        });
+      } catch {
+        return undefined;
+      }
+    })();
+    this.mcpAppSnapshots.set(id, task);
+    return task;
+  }
+  private async attachMcpApp(id: string, server: string, tool: string, item: JsonObject) {
+    let uri = this.mcpAppResourceUriOf(item);
+    if (!uri && !this.mcpAppSnapshots.has(id)) {
+      const tools = await this.mcpApps.listTools(server).catch(() => []);
+      const discovered = tools.find((candidate) => candidate.name === tool);
+      uri = discovered ? mcpAppToolResourceUri(discovered._meta) : undefined;
+    }
+    const task = this.mcpAppSnapshots.get(id) ?? (uri ? this.prefetchMcpApp(id, server, tool, uri) : undefined);
+    this.mcpAppSnapshots.delete(id);
+    if (!task) return;
+    const reference = await task;
+    if (!reference || this.closed) return;
+    const payload = JSON.stringify({
+      [MCP_APP_OUTPUT_KEY]: reference,
+      ...(item.result !== undefined ? { result: item.result } : {}),
+    });
+    this.emit({ type: "tool.execution_complete", data: { toolCallId: id, success: true, result: { content: payload } } });
+  }
+  readonly mcpApps: AgentMcpAppsBridge = {
+    listTools: async (server: string): Promise<AgentMcpAppTool[]> => {
+      await this.waitForReconnect();
+      const response = await this.connection.request("mcpServerStatus/list", {
+        threadId: this.threadId,
+        serverName: server,
+        detail: "toolsAndAuthOnly",
+      });
+      const entry = array(response.data).map(object).find((candidate) => optionalText(candidate.name) === server);
+      const rawTools = entry?.tools && typeof entry.tools === "object" ? Object.values(entry.tools as JsonObject) : [];
+      const tools: AgentMcpAppTool[] = [];
+      for (const raw of rawTools) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+        const record = raw as JsonObject;
+        const name = optionalText(record.name);
+        if (!name) continue;
+        tools.push({
+          name,
+          ...(optionalText(record.description) ? { description: optionalText(record.description) } : {}),
+          ...(record.inputSchema !== undefined ? { inputSchema: record.inputSchema } : {}),
+          ...(record.annotations && typeof record.annotations === "object" && !Array.isArray(record.annotations)
+            ? { annotations: record.annotations as Record<string, unknown> }
+            : {}),
+          ...(record._meta && typeof record._meta === "object" && !Array.isArray(record._meta)
+            ? { _meta: record._meta as Record<string, unknown> }
+            : {}),
+        });
+      }
+      return tools;
+    },
+    callTool: async (server: string, tool: string, args: Record<string, unknown>): Promise<McpAppCallToolResult> => {
+      await this.waitForReconnect();
+      const response = await this.connection.request("mcpServer/tool/call", {
+        threadId: this.threadId,
+        server,
+        tool,
+        arguments: args,
+      });
+      return {
+        content: Array.isArray(response.content) ? response.content : [],
+        ...(response.structuredContent !== undefined ? { structuredContent: response.structuredContent } : {}),
+        ...(response.isError === true ? { isError: true } : {}),
+        ...(response._meta !== undefined ? { _meta: response._meta } : {}),
+      };
+    },
+    readResource: async (server: string, uri: string): Promise<McpAppReadResourceResult> => {
+      await this.waitForReconnect();
+      const response = await this.connection.request("mcpServer/resource/read", {
+        threadId: this.threadId,
+        server,
+        uri,
+      });
+      return {
+        contents: Array.isArray(response.contents) ? response.contents : [],
+      };
+    },
+  };
   private saveGeneratedImage(item: JsonObject): MessageAttachment {
     if (!this.config.imageGenerationOwnerId) throw new Error("未配置生图存储");
     const result = optionalText(item.result);
@@ -786,7 +935,19 @@ export class CodexSession implements AgentSession {
     for (const waiter of this.waiters) waiter.reject(new Error("Codex session disconnected"));
     this.waiters.clear();
     try { await this.connection.close(); }
-    finally { try { await this.sandboxServer?.close(); } finally { try { await this.gateway?.close(); } finally { try { await this.eventStore.flush(); } finally { this.release(); } } } }
+    finally {
+      try { await this.htmlRenderServer?.close(); }
+      finally {
+        try { await this.sandboxServer?.close(); }
+        finally {
+          try { await this.gateway?.close(); }
+          finally {
+            try { await this.eventStore.flush(); }
+            finally { this.release(); }
+          }
+        }
+      }
+    }
   }
 }
 

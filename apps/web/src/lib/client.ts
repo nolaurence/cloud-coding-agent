@@ -1,4 +1,10 @@
-import type { ClientMessage, ServerMessage } from "@cca/protocol";
+import type {
+  ClientMessage,
+  McpAppCallToolResult,
+  McpAppReadResourceResult,
+  McpAppToolInfo,
+  ServerMessage,
+} from "@cca/protocol";
 
 type EventHandler = (msg: ServerMessage) => void;
 
@@ -262,4 +268,96 @@ export async function loadImage(
   );
   if (!response.ok) throw new Error(`图片加载失败 (${response.status})`);
   return response.blob();
+}
+
+export interface HtmlRenderTicketResult {
+  ticket: string;
+  url: string;
+  expiresAt: number;
+}
+
+export async function issueHtmlRenderTicket(
+  id: string,
+  threadId: string,
+  options?: {
+    shareToken?: string;
+    renderIntent?: "html-render" | "mcp-app";
+    signal?: AbortSignal;
+  },
+): Promise<HtmlRenderTicketResult> {
+  if (!currentToken) throw new Error("未登录");
+  const headers: Record<string, string> = {
+    Authorization: `Bearer ${currentToken}`,
+    "Content-Type": "application/json",
+  };
+  if (options?.shareToken) headers["X-Thread-Share-Token"] = options.shareToken;
+  const response = await fetch(`/api/html-renders/${encodeURIComponent(id)}/ticket`, {
+    method: "POST",
+    headers,
+    body: JSON.stringify({
+      threadId,
+      ...(options?.shareToken ? { shareToken: options.shareToken } : {}),
+      ...(options?.renderIntent ? { renderIntent: options.renderIntent } : {}),
+    }),
+    signal: options?.signal,
+  });
+  const data = (await response.json().catch(() => ({}))) as Partial<HtmlRenderTicketResult> & {
+    error?: string;
+  };
+  if (!response.ok || !data.ticket || !data.url || typeof data.expiresAt !== "number") {
+    throw new Error(data.error ?? `可视化页面加载失败 (${response.status})`);
+  }
+  return { ticket: data.ticket, url: data.url, expiresAt: data.expiresAt };
+}
+
+export function mcpAppToolInfo(
+  threadId: string,
+  activityId: string,
+  name: string,
+): Promise<McpAppToolInfo> {
+  return request<McpAppToolInfo>({ type: "mcpApp.toolInfo", threadId, activityId, name });
+}
+
+export function mcpAppCallTool(
+  threadId: string,
+  activityId: string,
+  name: string,
+  args: Record<string, unknown>,
+): Promise<McpAppCallToolResult> {
+  return request<McpAppCallToolResult>({
+    type: "mcpApp.callTool",
+    threadId,
+    activityId,
+    name,
+    arguments: args,
+  });
+}
+
+export function mcpAppReadResource(
+  threadId: string,
+  activityId: string,
+  uri: string,
+): Promise<McpAppReadResourceResult> {
+  return request<McpAppReadResourceResult>({
+    type: "mcpApp.readResource",
+    threadId,
+    activityId,
+    uri,
+  });
+}
+
+export function mcpAppUpdateModelContext(
+  threadId: string,
+  activityId: string,
+  context: { content?: unknown[]; structuredContent?: Record<string, unknown> },
+): Promise<void> {
+  return request<void>({
+    type: "mcpApp.updateModelContext",
+    threadId,
+    activityId,
+    ...(context.content !== undefined ? { content: context.content } : {}),
+    ...(context.structuredContent !== undefined
+      ? { structuredContent: context.structuredContent }
+      : {}),
+  });
 }

@@ -34,9 +34,19 @@ export const LOCAL_PLUGINS_DIR = process.env.CCA_LOCAL_PLUGINS_DIR?.trim()
 export const COPILOT_HOME = path.join(root, "copilot-home");
 export const WORKSPACE_ROOT = path.resolve(process.env.WORKSPACE_ROOT?.trim() || "/workspace");
 export const UPLOADS_DIR = path.join(root, "uploads");
+export const HTML_RENDERS_DIR = path.join(root, "html-renders");
 
 export function ensureDataDirs() {
-  for (const dir of [root, SKILLS_DIR, PLUGINS_DIR, PLUGIN_DATA_DIR, COPILOT_HOME, WORKSPACE_ROOT, UPLOADS_DIR]) {
+  for (const dir of [
+    root,
+    SKILLS_DIR,
+    PLUGINS_DIR,
+    PLUGIN_DATA_DIR,
+    COPILOT_HOME,
+    WORKSPACE_ROOT,
+    UPLOADS_DIR,
+    HTML_RENDERS_DIR,
+  ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
 }

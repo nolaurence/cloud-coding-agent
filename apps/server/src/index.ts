@@ -26,6 +26,7 @@ import { closeDb, initDb } from "./db.js";
 import { store } from "./store.js";
 import { registerUploadRoutes } from "./uploadRoutes.js";
 import { registerProjectFileRoutes } from "./projectFileRoutes.js";
+import { registerHtmlRenderRoutes } from "./htmlRenderRoutes.js";
 import { initThreadShares } from "./threadShares.js";
 import { getThreadAccess } from "./threadAccess.js";
 import { browserPool, NOVNC_ROOT } from "./browser.js";
@@ -62,6 +63,7 @@ export async function startServer(options: { port?: number; host?: string; insta
   await app.register(fastifyWebsocket);
   registerUploadRoutes(app, authenticate);
   registerProjectFileRoutes(app, authenticate);
+  registerHtmlRenderRoutes(app, authenticate);
 
   const hub = new Hub();
 

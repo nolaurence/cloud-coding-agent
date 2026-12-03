@@ -1552,6 +1552,62 @@ export class Hub {
           this.reply(conn, msg.id);
           break;
         }
+        case "mcpApp.toolInfo": {
+          const thread = store.getThread(msg.threadId);
+          if (!thread || !this.canRead(conn, thread)) throw new Error("无权访问该会话");
+          this.reply(
+            conn,
+            msg.id,
+            await this.manager.getMcpAppToolInfo(
+              msg.threadId,
+              msg.activityId,
+              msg.name,
+              conn.user.username,
+            ),
+          );
+          break;
+        }
+        case "mcpApp.callTool": {
+          const thread = store.getThread(msg.threadId);
+          if (!thread || !this.canInteract(conn, thread)) throw new Error("无权在该会话中调用 MCP 工具");
+          this.reply(
+            conn,
+            msg.id,
+            await this.manager.callMcpAppTool(
+              msg.threadId,
+              msg.activityId,
+              msg.name,
+              msg.arguments,
+              conn.user.username,
+            ),
+          );
+          break;
+        }
+        case "mcpApp.readResource": {
+          const thread = store.getThread(msg.threadId);
+          if (!thread || !this.canRead(conn, thread)) throw new Error("无权访问该会话");
+          this.reply(
+            conn,
+            msg.id,
+            await this.manager.readMcpAppResource(
+              msg.threadId,
+              msg.activityId,
+              msg.uri,
+              conn.user.username,
+            ),
+          );
+          break;
+        }
+        case "mcpApp.updateModelContext": {
+          const thread = store.getThread(msg.threadId);
+          if (!thread || !this.canInteract(conn, thread)) throw new Error("无权更新该会话的模型上下文");
+          this.manager.updateMcpAppModelContext(msg.threadId, msg.activityId, {
+            content: msg.content,
+            structuredContent: msg.structuredContent,
+          });
+          this.reply(conn, msg.id);
+          break;
+        }
         default: {
           this.replyError(conn, (msg as { id?: string }).id ?? "", "未知消息类型");
         }

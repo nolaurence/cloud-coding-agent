@@ -1,4 +1,10 @@
-import type { ChatMessage, SubagentActivity, ToolActivity } from "@cca/protocol";
+import type {
+  ChatMessage,
+  HtmlRenderReference,
+  McpAppReference,
+  SubagentActivity,
+  ToolActivity,
+} from "@cca/protocol";
 
 export type ChatTimelineEntry =
   | { kind: "message"; id: string; at: number; message: ChatMessage }
@@ -17,7 +23,9 @@ export type ChatTimelineBlock =
 
 export type TurnContentBlock =
   | { kind: "message"; id: string; message: ChatMessage }
-  | { kind: "process"; id: string; entries: ChatTimelineEntry[]; closed: boolean };
+  | { kind: "process"; id: string; entries: ChatTimelineEntry[]; closed: boolean }
+  | { kind: "html-render"; id: string; htmlRender: HtmlRenderReference; activity: ToolActivity }
+  | { kind: "mcp-app"; id: string; mcpApp: McpAppReference; activity: ToolActivity };
 
 /** Replies and user input delimit independently collapsible runs of tools and reasoning. */
 export function deriveTurnContent(
@@ -32,6 +40,27 @@ export function deriveTurnContent(
     pending = [];
   };
   for (const entry of entries) {
+    if (entry.kind === "tool") {
+      pending.push(entry);
+      if (entry.activity.status === "complete" && entry.activity.htmlRender) {
+        flush(true);
+        blocks.push({
+          kind: "html-render",
+          id: `html-render:${entry.activity.id}:${entry.activity.htmlRender.id}`,
+          htmlRender: entry.activity.htmlRender,
+          activity: entry.activity,
+        });
+      } else if (entry.activity.status === "complete" && entry.activity.mcpApp) {
+        flush(true);
+        blocks.push({
+          kind: "mcp-app",
+          id: `mcp-app:${entry.activity.id}:${entry.activity.mcpApp.id}`,
+          mcpApp: entry.activity.mcpApp,
+          activity: entry.activity,
+        });
+      }
+      continue;
+    }
     if (entry.kind !== "message") {
       pending.push(entry);
       continue;

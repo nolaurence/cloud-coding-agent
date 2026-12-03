@@ -20,8 +20,10 @@ import type {
   SessionEvent,
 } from "@github/copilot-sdk";
 import {
+  CCA_UI_MCP_SERVER_NAME,
   flattenModels,
   isReasoningEffort,
+  MCP_APP_OUTPUT_KEY,
   type PermissionDecision,
   type PermissionMode,
   type PermissionRequest,
@@ -29,6 +31,12 @@ import {
   type RuntimeStats,
 } from "@cca/protocol";
 import type { AgentClient, AgentModelInfo, AgentSession } from "../agentRuntime.js";
+import {
+  HTML_RENDER_SYSTEM_INSTRUCTIONS,
+  startHtmlRenderMcpServer,
+  type HtmlRenderMcpServerHandle,
+} from "../htmlRender.js";
+import { McpAppsClientPool, snapshotMcpAppDocument } from "../mcpApps.js";
 import { usingDatabase } from "../db.js";
 import { COPILOT_HOME, DATA_DIR } from "../env.js";
 import { store } from "../store.js";
@@ -146,6 +154,9 @@ interface IdleWaiter {
 
 export class DshSession implements AgentSession {
   private sandboxServer: Awaited<ReturnType<typeof startDockerSandboxServer>>;
+  private htmlRenderServer: HtmlRenderMcpServerHandle | undefined;
+  readonly mcpApps: McpAppsClientPool;
+  private mcpCallInfo = new Map<string, { server: string; tool: string }>();
   private listeners = new Set<(event: SessionEvent) => void>();
   private events: SessionEvent[] = [];
   private readonly eventStore: ThreadEventStore;
@@ -182,6 +193,12 @@ export class DshSession implements AgentSession {
     }
     this.model = config.model;
     this.effort = config.reasoningEffort;
+    const mcpMap: Record<string, NonNullable<Config["mcpServers"]>[string]> = {};
+    const usedNames = new Set<string>();
+    for (const [name, server] of Object.entries(config.mcpServers ?? {})) {
+      mcpMap[mcpServerName(name, usedNames)] = server;
+    }
+    this.mcpApps = new McpAppsClientPool(mcpMap, this.cwd);
     this.mapper = new DshEventMapper({
       rootSessionId: sessionId,
       contextWindowTokens: contextWindowOf(config),
@@ -282,9 +299,59 @@ export class DshSession implements AgentSession {
   private emitAll(events: readonly SessionEvent[]) {
     for (const event of events) {
       this.emit(event);
+      if (event.type === "tool.execution_start") {
+        const server = event.data.mcpServerName;
+        const tool = event.data.mcpToolName;
+        if (server && tool && server !== CCA_UI_MCP_SERVER_NAME && server !== "cca_sandbox") {
+          this.mcpCallInfo.set(event.data.toolCallId, { server, tool });
+        }
+      } else if (event.type === "tool.execution_complete") {
+        const info = this.mcpCallInfo.get(event.data.toolCallId);
+        if (info) {
+          this.mcpCallInfo.delete(event.data.toolCallId);
+          if (event.data.success) {
+            const rawText = event.data.result?.detailedContent ?? event.data.result?.content ?? "";
+            void this.attachMcpApp(event.data.toolCallId, info.server, info.tool, rawText).catch(
+              (error: unknown) => {
+                console.warn(`[cca] DSH MCP App 快照失败 server=${info.server} tool=${info.tool}`, error);
+              },
+            );
+          }
+        }
+      }
       if (event.type === "session.idle") this.notifyIdle();
       if (event.type === "session.shutdown") this.notifyIdle();
     }
+  }
+
+  private async attachMcpApp(callId: string, server: string, tool: string, rawText: string) {
+    const uri = await this.mcpApps.resolveToolResourceUri(server, tool);
+    if (!uri || this.closed) return;
+    const read = await this.mcpApps.readResource(server, uri);
+    if (this.closed) return;
+    const reference = snapshotMcpAppDocument({
+      threadId: this.sessionId,
+      server,
+      tool,
+      resourceUri: uri,
+      contents: read.contents,
+    });
+    if (!reference || this.closed) return;
+    const payload = JSON.stringify({
+      [MCP_APP_OUTPUT_KEY]: reference,
+      result: { content: rawText ? [{ type: "text", text: rawText }] : [] },
+    });
+    this.emit({
+      id: `${this.sessionId}-mcp-app-${randomUUID()}`,
+      parentId: null,
+      timestamp: new Date().toISOString(),
+      type: "tool.execution_complete",
+      data: {
+        toolCallId: callId,
+        success: true,
+        result: { content: payload, detailedContent: payload },
+      },
+    } as SessionEvent);
   }
 
   private notifyIdle() {
@@ -394,10 +461,26 @@ export class DshSession implements AgentSession {
     if (this.runtime) return this.runtime;
     const route = this.providerRoute();
     this.sandboxServer ??= await startDockerSandboxServer(this.sessionId, this.cwd, (this.config.permissionMode ?? "full") === "full");
+    this.htmlRenderServer ??= await startHtmlRenderMcpServer({
+      threadId: this.sessionId,
+      cwd: this.cwd,
+      allowPathRead: (this.config.permissionMode ?? "full") === "full",
+    });
     const mcpRows = this.mcpRows();
     if (this.sandboxServer) mcpRows.push({
       id: "cca-docker-sandbox", serverName: "cca_sandbox", timeoutMs: 360000,
       config: { transport: "streamable-http", serverName: "cca_sandbox", url: this.sandboxServer.url, headers: { Authorization: "Bearer " + this.sandboxServer.token } },
+    });
+    mcpRows.push({
+      id: "cca-ui-render",
+      serverName: CCA_UI_MCP_SERVER_NAME,
+      timeoutMs: 120_000,
+      config: {
+        transport: "streamable-http",
+        serverName: CCA_UI_MCP_SERVER_NAME,
+        url: this.htmlRenderServer.url,
+        headers: { Authorization: "Bearer " + this.htmlRenderServer.token },
+      },
     });
     const credentials = {
       ...dshRuntimeCredentials(route),
@@ -412,7 +495,11 @@ export class DshSession implements AgentSession {
         sandboxMode: sandboxModeFor(this.config.permissionMode),
         workspaceRoot: this.cwd,
         dockerSandbox: Boolean(this.sandboxServer),
-        systemInstructions: [this.config.systemMessage?.content, ...(this.sandboxServer ? [SANDBOX_INSTRUCTIONS] : [])].filter(Boolean).join("\n"),
+        systemInstructions: [
+          this.config.systemMessage?.content,
+          HTML_RENDER_SYSTEM_INSTRUCTIONS,
+          ...(this.sandboxServer ? [SANDBOX_INSTRUCTIONS] : []),
+        ].filter(Boolean).join("\n"),
       },
       [route],
     );
@@ -620,8 +707,14 @@ export class DshSession implements AgentSession {
       await this.disposeRuntime();
     } finally {
       try {
-        try { await this.sandboxServer?.close(); }
-        finally { await this.eventStore.flush(); }
+        try { await this.mcpApps.close(); }
+        finally {
+          try { await this.htmlRenderServer?.close(); }
+          finally {
+            try { await this.sandboxServer?.close(); }
+            finally { await this.eventStore.flush(); }
+          }
+        }
       } finally {
         this.release();
       }

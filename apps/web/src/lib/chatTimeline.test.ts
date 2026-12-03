@@ -217,3 +217,32 @@ test("attachment replies and interleaved user input stay outside process groups"
     "message", "process", "message", "process", "message",
   ]);
 });
+
+test("completed htmlRender and mcpApp tool activities are promoted out of process groups", () => {
+  const htmlActivity: ToolActivity = {
+    ...activity("render-1", "turn", 120, 130),
+    toolName: "cca_ui/html_render",
+    htmlRender: { id: "render_abcdef01", title: "营收图表", height: 360 },
+  };
+  const mcpAppActivity: ToolActivity = {
+    ...activity("app-1", "turn", 140, 150),
+    toolName: "demo/board",
+    mcpApp: {
+      id: "mcpapp_abcdef01",
+      server: "demo",
+      tool: "board",
+      resourceUri: "ui://demo/board",
+    },
+  };
+  const blocks = deriveChatTimeline(
+    [message("user", "user", "turn", 100), message("reply", "assistant", "turn", 160)],
+    [activity("read", "turn", 110, 115), htmlActivity, mcpAppActivity],
+  );
+  const turn = blocks[0];
+  assert.equal(turn?.kind, "turn");
+  if (turn?.kind !== "turn") return;
+  assert.deepEqual(
+    deriveTurnContent(turn.entries, false).map((block) => block.kind),
+    ["message", "process", "html-render", "process", "mcp-app", "message"],
+  );
+});
