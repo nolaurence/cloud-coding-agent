@@ -1,5 +1,5 @@
 import { type CSSProperties, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowLeftRight, Folder, FolderPlus, Loader2, PanelRightOpen } from "lucide-react";
+import { ArrowLeftRight, FolderPlus, Loader2, PanelRightOpen } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import {
   DEFAULT_AGENT_RUNTIME,
@@ -12,6 +12,7 @@ import {
 } from "@cca/protocol";
 import { useApp } from "../lib/store";
 import { NEW_CHAT_DRAFT_KEY } from "../lib/composerDrafts";
+import { sortSidebarWorkspaces } from "../lib/workspaceOrder";
 import { BrandLogo } from "../components/BrandLogo";
 import { Composer } from "../components/Composer";
 import { ComposerModelPicker } from "../components/ComposerModelPicker";
@@ -19,16 +20,10 @@ import { ComposerPermissionPicker } from "../components/ComposerPermissionPicker
 import { ComposerRuntimePicker } from "../components/ComposerRuntimePicker";
 import { RightPanel } from "../components/RightPanel";
 import { RightPanelResizeHandle } from "../components/RightPanelResizeHandle";
+import { WorkspacePicker } from "../components/WorkspacePicker";
 import { useResizableWidth } from "../hooks/useResizableWidth";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 
 const RIGHT_PANEL_WIDTH_STORAGE_KEY = "cloud-coding-agent:right-panel-width";
 const RIGHT_PANEL_DEFAULT_WIDTH = 540;
@@ -40,6 +35,7 @@ const RESIZE_HANDLE_WIDTH = 8;
 
 export function NewChatPage() {
   const projects = useApp((s) => s.projects);
+  const workspaceOrder = useApp((s) => s.workspaceOrder);
   const settings = useApp((s) => s.settings);
   const models = useApp((s) => s.models);
   const createWorkspace = useApp((s) => s.createWorkspace);
@@ -55,10 +51,15 @@ export function NewChatPage() {
   const [workspaceError, setWorkspaceError] = useState("");
   const [runtimeError, setRuntimeError] = useState("");
 
-  const effectiveProjectId = projectId || projects[0]?.id || "";
+  const orderedProjects = useMemo(
+    () => sortSidebarWorkspaces(projects, workspaceOrder),
+    [projects, workspaceOrder],
+  );
+  const effectiveProject =
+    orderedProjects.find((project) => project.id === projectId) ?? orderedProjects[0];
+  const effectiveProjectId = effectiveProject?.id ?? "";
   const effectiveModel = model ?? settings?.defaultModel;
-  const effectiveProjectName =
-    projects.find((project) => project.id === effectiveProjectId)?.name ?? "";
+  const effectiveProjectName = effectiveProject?.name ?? "";
   const hasWorkspace = Boolean(effectiveProjectId);
   const panelOpen = useApp((s) => s.workspacePanelOpen);
   const setPanelOpen = useApp((s) => s.setWorkspacePanelOpen);
@@ -220,15 +221,26 @@ export function NewChatPage() {
         )}
         <div className="min-h-0 flex-1 overflow-y-auto px-4">
           <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center py-10">
-            <div className="mb-6 text-center">
-              <BrandLogo className="mx-auto mb-3 h-10 w-10" />
-              <h1 className="text-xl">
-                {projects.length > 0 && effectiveProjectName
-                  ? `我们应该在${effectiveProjectName}中做些什么？`
-                  : "今天要处理什么？"}
-              </h1>
+            <div className="mb-7 text-center">
+              <BrandLogo className="mx-auto mb-3.5 h-10 w-10" />
+              {orderedProjects.length > 0 && effectiveProjectName ? (
+                <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-2 text-[21px] font-medium leading-8 tracking-[-0.015em] text-label-1">
+                  <span>我们应该在</span>
+                  <WorkspacePicker
+                    projects={orderedProjects}
+                    value={effectiveProjectId}
+                    onChange={setProjectId}
+                    disabled={creating}
+                  />
+                  <span>中做些什么？</span>
+                </h1>
+              ) : (
+                <h1 className="text-[21px] font-medium leading-8 tracking-[-0.015em] text-label-1">
+                  今天要处理什么？
+                </h1>
+              )}
             </div>
-            {projects.length === 0 ? (
+            {orderedProjects.length === 0 ? (
               <form
                 className="mx-auto w-full max-w-sm rounded-xl border border-zinc-200 bg-white p-5 shadow-sm dark:border-zinc-800 dark:bg-zinc-950"
                 onSubmit={(event) => {
@@ -257,62 +269,38 @@ export function NewChatPage() {
                 </Button>
               </form>
             ) : (
-              <>
-                <div className="mb-2 flex items-center gap-2 rounded-xl border border-zinc-200 bg-zinc-50 px-3 py-1.5 dark:border-zinc-800 dark:bg-zinc-900">
-                  <Folder className="h-4 w-4 shrink-0 text-zinc-500" />
-                  <Select
-                    disabled={creating}
-                    value={effectiveProjectId}
-                    onValueChange={setProjectId}
-                  >
-                    <SelectTrigger
-                      className="h-8 w-full min-w-0 border-0 bg-transparent p-0 shadow-none focus-visible:border-transparent focus-visible:ring-0 dark:bg-transparent"
-                      aria-label="选择工作区"
-                    >
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent>
-                      {projects.map((p) => (
-                        <SelectItem key={p.id} value={p.id}>
-                          {p.name}
-                        </SelectItem>
-                      ))}
-                    </SelectContent>
-                  </Select>
-                </div>
-                <Composer
-                  draftKey={NEW_CHAT_DRAFT_KEY}
-                  projectId={effectiveProjectId}
-                  running={creating}
-                  onSend={(text, attachments) => onSend(text, attachments)}
-                  autoFocus
-                  placeholder="描述你的编码任务，@ 引用文件，/ 使用技能"
-                  footerError={runtimeError || undefined}
-                  leadingControls={
-                    <>
-                      <ComposerRuntimePicker
-                        value={runtime}
-                        onChange={selectRuntime}
-                        disabled={creating}
-                      />
-                      <ComposerPermissionPicker
-                        value={permissionMode}
-                        onChange={setPermissionMode}
-                        disabled={creating}
-                      />
-                    </>
-                  }
-                  footerControls={
-                    <ComposerModelPicker
-                      value={effectiveModel}
-                      onChange={selectModel}
+              <Composer
+                draftKey={NEW_CHAT_DRAFT_KEY}
+                projectId={effectiveProjectId}
+                running={creating}
+                onSend={(text, attachments) => onSend(text, attachments)}
+                autoFocus
+                placeholder="描述你的编码任务，@ 引用文件，/ 使用技能"
+                footerError={runtimeError || undefined}
+                leadingControls={
+                  <>
+                    <ComposerRuntimePicker
+                      value={runtime}
+                      onChange={selectRuntime}
                       disabled={creating}
-                      agentMode={agentMode}
-                      onAgentModeChange={setAgentMode}
                     />
-                  }
-                />
-              </>
+                    <ComposerPermissionPicker
+                      value={permissionMode}
+                      onChange={setPermissionMode}
+                      disabled={creating}
+                    />
+                  </>
+                }
+                footerControls={
+                  <ComposerModelPicker
+                    value={effectiveModel}
+                    onChange={selectModel}
+                    disabled={creating}
+                    agentMode={agentMode}
+                    onAgentModeChange={setAgentMode}
+                  />
+                }
+              />
             )}
           </div>
         </div>
