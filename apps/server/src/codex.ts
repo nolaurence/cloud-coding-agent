@@ -25,13 +25,22 @@ import {
   type HtmlRenderMcpServerHandle,
 } from "./htmlRender.js";
 import {
-  snapshotMcpAppDocument,
+  snapshotMcpAppDocumentAsync,
   type AgentMcpAppTool,
   type AgentMcpAppsBridge,
 } from "./mcpApps.js";
 import { COPILOT_HOME, DATA_DIR } from "./env.js";
 import { usingDatabase } from "./db.js";
 import { ThreadEventStore, copyThreadEvents, deleteThreadEvents } from "./threadEvents.js";
+import {
+  cleanupRuntimeTempHome,
+  deleteRuntimeState,
+  packDirectorySnapshot,
+  readRuntimeState,
+  runtimeTempHome,
+  saveRuntimeState,
+  unpackDirectorySnapshot,
+} from "./runtimeStateStore.js";
 import { copySessionHome } from "./sessionFork.js";
 import { CODEX_DISABLED_FEATURES, CodexRpc } from "./codexRpc.js";
 import { retryCodexReconnect } from "./codexReconnect.js";
@@ -289,8 +298,12 @@ export class CodexSession implements AgentSession {
   private usage: { currentTokens: number; tokenLimit: number } | undefined;
   private events: SessionEvent[] = [];
   private readonly eventStore: ThreadEventStore;
+  private readonly ephemeralHome: boolean;
   private readonly home: string;
+  private readonly legacyHome: string;
   private readonly cwd: string;
+  private persistChain: Promise<void> = Promise.resolve();
+  private nativePersisted = false;
   private readonly tools: Tool[];
   private readonly waiters = new Set<{ resolve(): void; reject(error: Error): void }>();
   private compacting = false;
@@ -305,7 +318,9 @@ export class CodexSession implements AgentSession {
     this.eventStore = new ThreadEventStore(sessionId, () => {
       this.emit({ type: "session.error", data: { errorType: "storage", message: "会话历史写入数据库失败,已保留本地日志;请恢复数据库后重新打开会话" } }, false);
     });
-    this.home = sessionPath(sessionId);
+    this.ephemeralHome = usingDatabase();
+    this.legacyHome = sessionPath(sessionId);
+    this.home = this.ephemeralHome ? runtimeTempHome("codex", sessionId) : this.legacyHome;
     this.cwd = fs.realpathSync(config.workingDirectory ?? process.cwd());
     for (const directory of [DATA_DIR, ...(config.deniedPaths ?? [])]) {
       const denied = fs.existsSync(directory) ? fs.realpathSync(directory) : path.resolve(directory);
@@ -412,6 +427,7 @@ export class CodexSession implements AgentSession {
   private emit(input: EventInput, persist = true) {
     const value = event(input);
     if (persist) {
+      fs.mkdirSync(this.home, { recursive: true, mode: 0o700 });
       fs.appendFileSync(path.join(this.home, "cca-events.jsonl"), JSON.stringify(value) + "\n", { mode: 0o600 });
       this.events.push(value);
       this.eventStore.append(value, this.events.length);
@@ -419,38 +435,91 @@ export class CodexSession implements AgentSession {
     for (const listener of this.listeners) listener(value);
     return value;
   }
+  private persistNativeState(): Promise<void> {
+    if (!this.ephemeralHome || !this.threadId) return Promise.resolve();
+    const task = this.persistChain.then(async () => {
+      const snapshot = packDirectorySnapshot(path.join(this.home, "sessions"));
+      await saveRuntimeState({
+        threadId: this.sessionId,
+        runtime: "codex",
+        nativeThreadId: this.threadId,
+        cwd: this.cwd,
+        snapshot,
+        updatedAt: Date.now(),
+      });
+      this.nativePersisted = true;
+    });
+    this.persistChain = task.catch((error) => {
+      console.error(`[cca] persist Codex runtime state failed thread=${this.sessionId}`, error);
+    });
+    return task;
+  }
+  private mergeJournalEvents(stored: SessionEvent[], journalFile: string): SessionEvent[] {
+    const journal = readEvents(journalFile);
+    if (!journal.length) return [...stored];
+    // 日志可能因写入中断丢掉部分记录,因此数据库中的持久历史是权威来源,日志只用于补回数据库尚未写入的事件
+    const positions = new Map(journal.map((item, index) => [item.id, index]));
+    let previous = -1;
+    for (const value of stored) {
+      const position = positions.get(value.id);
+      if (position === undefined) continue;
+      if (position <= previous) throw new Error("Codex event journal disagrees with database history; restore a consistent session backup");
+      previous = position;
+    }
+    const storedIds = new Set(stored.map((value) => value.id));
+    return [...stored, ...journal.filter((item) => !storedIds.has(item.id))];
+  }
   on(handler: (event: SessionEvent) => void) { this.listeners.add(handler); return () => { this.listeners.delete(handler); }; }
   async getEvents() { return usingDatabase() ? this.eventStore.read() : [...this.events]; }
   async open(resume: boolean) {
     prepareHome(this.home);
     const stored = usingDatabase() ? await this.eventStore.read() : [];
-    if (usingDatabase()) {
-      if (stored.length && (!resume || !fs.existsSync(path.join(this.home, "cca-thread.json")) || !fs.existsSync(path.join(this.home, "cca-events.jsonl")))) {
-        throw new Error("Codex native history or event journal is missing; restore the session backup before resuming");
-      }
-    }
     const mappingPath = path.join(this.home, "cca-thread.json");
-    if (resume) {
-      if (!fs.existsSync(mappingPath)) {
-        if (fs.existsSync(path.join(this.home, "cca-events.jsonl")) || fs.existsSync(path.join(this.home, "sessions"))) throw new Error("Codex history mapping is missing; restore the session backup instead of recreating it");
-        throw new SessionNotFoundError("Codex session not found");
+    const legacyMappingPath = path.join(this.legacyHome, "cca-thread.json");
+    if (this.ephemeralHome) {
+      const dbState = await readRuntimeState(this.sessionId);
+      if (resume) {
+        if (dbState && dbState.runtime === "codex") {
+          if (dbState.cwd !== this.cwd) throw new Error("Codex session workspace mismatch");
+          this.threadId = dbState.nativeThreadId;
+          unpackDirectorySnapshot(dbState.snapshot, path.join(this.home, "sessions"));
+          this.events = this.mergeJournalEvents(stored, path.join(this.home, "cca-events.jsonl"));
+        } else if (fs.existsSync(legacyMappingPath)) {
+          // 兼容迁移：旧会话尚未写入 thread_runtime_state 时，从 /data/codex-home/<id> 导入到临时目录
+          const mapping = object(JSON.parse(fs.readFileSync(legacyMappingPath, "utf8")));
+          if (text(mapping.cwd) !== this.cwd) throw new Error("Codex session workspace mismatch");
+          this.threadId = text(mapping.threadId);
+          const legacySessions = path.join(this.legacyHome, "sessions");
+          if (fs.existsSync(legacySessions)) {
+            fs.cpSync(legacySessions, path.join(this.home, "sessions"), { recursive: true, force: true });
+          }
+          this.events = this.mergeJournalEvents(stored, path.join(this.legacyHome, "cca-events.jsonl"));
+        } else if (
+          stored.length ||
+          fs.existsSync(path.join(this.legacyHome, "cca-events.jsonl")) ||
+          fs.existsSync(path.join(this.legacyHome, "sessions"))
+        ) {
+          throw new Error("Codex native history is missing; restore the session backup before resuming");
+        } else {
+          throw new SessionNotFoundError("Codex session not found");
+        }
+      } else if (dbState || fs.existsSync(legacyMappingPath)) {
+        throw new Error("Codex session already exists");
+      } else {
+        this.events = [];
       }
-      const mapping = object(JSON.parse(fs.readFileSync(mappingPath, "utf8")));
-      if (text(mapping.cwd) !== this.cwd) throw new Error("Codex session workspace mismatch");
-      this.threadId = text(mapping.threadId);
-      const journal = readEvents(path.join(this.home, "cca-events.jsonl"));
-      // 日志可能因写入中断丢掉部分记录,因此数据库中的持久历史是权威来源,日志只用于补回数据库尚未写入的事件
-      const positions = new Map(journal.map((event, index) => [event.id, index]));
-      let previous = -1;
-      for (const value of stored) {
-        const position = positions.get(value.id);
-        if (position === undefined) continue;
-        if (position <= previous) throw new Error("Codex event journal disagrees with database history; restore a consistent session backup");
-        previous = position;
-      }
-      const storedIds = new Set(stored.map((value) => value.id));
-      this.events = [...stored, ...journal.filter((event) => !storedIds.has(event.id))];
-    } else if (fs.existsSync(mappingPath)) throw new Error("Codex session already exists");
+    } else {
+      if (resume) {
+        if (!fs.existsSync(mappingPath)) {
+          if (fs.existsSync(path.join(this.home, "cca-events.jsonl")) || fs.existsSync(path.join(this.home, "sessions"))) throw new Error("Codex history mapping is missing; restore the session backup instead of recreating it");
+          throw new SessionNotFoundError("Codex session not found");
+        }
+        const mapping = object(JSON.parse(fs.readFileSync(mappingPath, "utf8")));
+        if (text(mapping.cwd) !== this.cwd) throw new Error("Codex session workspace mismatch");
+        this.threadId = text(mapping.threadId);
+        this.events = this.mergeJournalEvents(stored, path.join(this.home, "cca-events.jsonl"));
+      } else if (fs.existsSync(mappingPath)) throw new Error("Codex session already exists");
+    }
     for (let index = stored.length; index < this.events.length; index++) this.eventStore.append(this.events[index]!, index + 1);
     await this.eventStore.flush();
     const permission = codexPermissionSettings(this.permissionMode);
@@ -567,8 +636,12 @@ export class CodexSession implements AgentSession {
         }
       } else result = await start();
       this.threadId = text(object(result.thread).id);
-      fs.writeFileSync(mappingPath + ".tmp", JSON.stringify({ threadId: this.threadId, cwd: this.cwd }), { mode: 0o600 });
-      fs.renameSync(mappingPath + ".tmp", mappingPath);
+      if (this.ephemeralHome) {
+        await this.persistNativeState();
+      } else {
+        fs.writeFileSync(mappingPath + ".tmp", JSON.stringify({ threadId: this.threadId, cwd: this.cwd }), { mode: 0o600 });
+        fs.renameSync(mappingPath + ".tmp", mappingPath);
+      }
       this.opened = true;
     } catch (error) { await this.disconnect(); throw error; }
   }
@@ -663,11 +736,13 @@ export class CodexSession implements AgentSession {
     } else if (method === "error") {
       if (!params.willRetry) this.emit({ type: "session.error", data: { errorType: "codex", message: text(object(params.error).message) } });
     } else if (method === "thread/compacted" && this.compacting) {
+      void this.persistNativeState().catch(() => {});
       this.complete();
     } else if (method === "turn/completed") {
       const turn = object(params.turn);
       const error = turn.status === "failed" ? new Error(turn.error ? text(object(turn.error).message) : "Codex turn failed") : undefined;
       if (error) this.emit({ type: "session.error", data: { errorType: "codex", message: error.message } });
+      void this.persistNativeState().catch(() => {});
       this.complete(error, turn.status === "interrupted");
     }
   }
@@ -781,7 +856,7 @@ export class CodexSession implements AgentSession {
     const task = (async (): Promise<McpAppReference | undefined> => {
       try {
         const read = await this.mcpApps.readResource(server, resourceUri);
-        return snapshotMcpAppDocument({
+        return await snapshotMcpAppDocumentAsync({
           threadId: this.sessionId,
           server,
           tool,
@@ -948,6 +1023,7 @@ export class CodexSession implements AgentSession {
     try {
       await Promise.all([sending, result]);
       await this.eventStore.flush();
+      await this.persistChain;
       return [...this.events].reverse().find((e): e is Extract<SessionEvent, { type: "assistant.message" }> => e.type === "assistant.message");
     } catch (error) {
       try { await this.abort(); } catch (abortError) { console.warn("[cca] Codex interrupt failed", abortError); }
@@ -1002,9 +1078,23 @@ export class CodexSession implements AgentSession {
         finally {
           try { await this.gateway?.close(); }
           finally {
-            try { await this.eventStore.flush(); }
-            finally {
-              pruneCodexSessionArtifacts(this.home);
+            let canCleanTemp = false;
+            try {
+              await this.eventStore.flush();
+              if (this.ephemeralHome) {
+                if (this.threadId) {
+                  await this.persistNativeState();
+                  canCleanTemp = this.nativePersisted;
+                } else {
+                  canCleanTemp = true;
+                }
+              }
+            } finally {
+              if (this.ephemeralHome) {
+                if (canCleanTemp) cleanupRuntimeTempHome(this.home);
+              } else {
+                pruneCodexSessionArtifacts(this.home);
+              }
               this.release();
             }
           }
@@ -1057,6 +1147,28 @@ export class CodexClient implements AgentClient {
     for (const session of open) await session.disconnect().catch(() => {});
     sessionPath(sourceId);
     sessionPath(destId);
+    if (usingDatabase()) {
+      const state = await readRuntimeState(sourceId);
+      if (state && state.runtime === "codex") {
+        await saveRuntimeState({ ...state, threadId: destId, updatedAt: Date.now() });
+      } else {
+        const legacyHome = sessionPath(sourceId);
+        const legacyMapping = path.join(legacyHome, "cca-thread.json");
+        if (fs.existsSync(legacyMapping)) {
+          const mapping = object(JSON.parse(fs.readFileSync(legacyMapping, "utf8")));
+          await saveRuntimeState({
+            threadId: destId,
+            runtime: "codex",
+            nativeThreadId: text(mapping.threadId),
+            cwd: text(mapping.cwd),
+            snapshot: packDirectorySnapshot(path.join(legacyHome, "sessions")),
+            updatedAt: Date.now(),
+          });
+        }
+      }
+      await copyThreadEvents(sourceId, destId);
+      return;
+    }
     copySessionHome(sessionPath(sourceId), sessionPath(destId));
     await copyThreadEvents(sourceId, destId);
   }
@@ -1064,12 +1176,15 @@ export class CodexClient implements AgentClient {
     for (const session of this.sessions) if (session.sessionId === id) await session.disconnect();
     sessionPath(id);
     await deleteThreadEvents(id);
+    await deleteRuntimeState(id);
+    cleanupRuntimeTempHome(runtimeTempHome("codex", id));
     fs.rmSync(sessionPath(id), { recursive: true, force: true });
     fs.rmSync(path.join(COPILOT_HOME, "session-state", id), { recursive: true, force: true });
   }
   async listModels(): Promise<AgentModelInfo[]> {
     if (!hasNativeCodexAuth()) return [];
-    const home = path.join(CODEX_HOME, "model-discovery");
+    const ephemeral = usingDatabase();
+    const home = ephemeral ? runtimeTempHome("codex", "model-discovery") : path.join(CODEX_HOME, "model-discovery");
     prepareHome(home);
     writeProviderConfig(home, undefined);
     const connection = new CodexRpc();
@@ -1085,7 +1200,8 @@ export class CodexClient implements AgentClient {
       });
     } finally {
       await connection.close();
-      pruneCodexSessionArtifacts(home);
+      if (ephemeral) cleanupRuntimeTempHome(home);
+      else pruneCodexSessionArtifacts(home);
     }
   }
   async stop() {

@@ -10,9 +10,9 @@ import { store } from "./store.js";
 import { getThreadAccess } from "./threadAccess.js";
 import { validateThreadShareToken } from "./threadShares.js";
 import {
-  hasStoredHtmlRender,
+  hasStoredHtmlRenderAsync,
   issueHtmlRenderTicket,
-  readStoredHtmlRender,
+  readStoredHtmlRenderAsync,
   verifyHtmlRenderTicket,
   type HtmlRenderIntent,
 } from "./htmlRender.js";
@@ -52,7 +52,7 @@ export function registerHtmlRenderRoutes(app: FastifyInstance, authenticate: Aut
       return reply.code(403).send({ error: "无权访问该可视化页面" });
     }
 
-    if (!hasStoredHtmlRender(threadId, id)) {
+    if (!(await hasStoredHtmlRenderAsync(threadId, id))) {
       return reply.code(404).send({ error: "可视化页面不存在或已清理" });
     }
 
@@ -77,7 +77,7 @@ export function registerHtmlRenderRoutes(app: FastifyInstance, authenticate: Aut
       return reply.code(401).send({ error: "渲染链接已失效，请刷新重试" });
     }
 
-    const stored = readStoredHtmlRender(record.threadId, record.id);
+    const stored = await readStoredHtmlRenderAsync(record.threadId, record.id);
     if (stored === null) {
       return reply.code(404).send({ error: "可视化页面不存在" });
     }

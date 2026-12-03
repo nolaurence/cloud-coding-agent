@@ -52,6 +52,16 @@ export class ThreadEventStore {
   }
 }
 
+export async function readThreadEvents(threadId: string): Promise<SessionEvent[]> {
+  if (!usingDatabase()) return [];
+  await flushDbWrites();
+  const { rows } = await query<{ data: string | SessionEvent }>(
+    "SELECT data FROM thread_events WHERE thread_id = ? ORDER BY sequence_number",
+    [threadId],
+  );
+  return rows.map(({ data }) => (typeof data === "string" ? (JSON.parse(data) as SessionEvent) : data));
+}
+
 export async function deleteThreadEvents(threadId: string) {
   if (!usingDatabase()) return;
   await flushDbWrites();

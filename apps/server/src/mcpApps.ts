@@ -13,7 +13,7 @@ import {
   type McpAppReadResourceResult,
   type McpAppReference,
 } from "@cca/protocol";
-import { createHtmlRenderId, saveHtmlRenderDocument } from "./htmlRender.js";
+import { createHtmlRenderId, saveHtmlRenderDocument, saveHtmlRenderDocumentAsync } from "./htmlRender.js";
 
 const MCP_REQUEST_TIMEOUT_MS = 30_000;
 const MCP_APP_MODEL_CONTEXT_MAX_ITEM_BYTES = 16 * 1024;
@@ -83,6 +83,32 @@ export function snapshotMcpAppDocument(input: {
   const permissions = readMcpAppPermissions(ui.permissions);
   const id = createHtmlRenderId("mcpapp");
   saveHtmlRenderDocument(input.threadId, injectMcpAppCsp(document.html, csp), id);
+  return {
+    id,
+    server: input.server,
+    tool: input.tool,
+    resourceUri: input.resourceUri,
+    ...(csp ? { csp } : {}),
+    ...(permissions ? { permissions } : {}),
+    ...(typeof ui.prefersBorder === "boolean" ? { prefersBorder: ui.prefersBorder } : {}),
+  };
+}
+
+export async function snapshotMcpAppDocumentAsync(input: {
+  readonly threadId: string;
+  readonly server: string;
+  readonly tool: string;
+  readonly resourceUri: string;
+  readonly contents: ReadonlyArray<unknown>;
+}): Promise<McpAppReference | undefined> {
+  if (!input.resourceUri.startsWith(MCP_APP_RESOURCE_SCHEME)) return undefined;
+  const document = readMcpAppDocument(input.contents, input.resourceUri);
+  if (!document) return undefined;
+  const ui = isObject(document.meta) ? document.meta : {};
+  const csp = readMcpAppCsp(ui.csp);
+  const permissions = readMcpAppPermissions(ui.permissions);
+  const id = createHtmlRenderId("mcpapp");
+  await saveHtmlRenderDocumentAsync(input.threadId, injectMcpAppCsp(document.html, csp), id);
   return {
     id,
     server: input.server,

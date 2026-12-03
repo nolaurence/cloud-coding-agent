@@ -1,4 +1,4 @@
-import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
+import { spawn, spawnSync, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { StringDecoder } from "node:string_decoder";
 import { createRequire } from "node:module";
 import path from "node:path";
@@ -122,9 +122,23 @@ export class CodexRpc {
     this.closing = true;
     this.fail(new Error("Codex connection closed"));
     if (!this.process || this.process.exitCode !== null || this.process.signalCode !== null) return;
-    this.process.stdin.end();
-    this.process.kill("SIGTERM");
-    const timer = setTimeout(() => this.process?.kill("SIGKILL"), 3000);
+    const child = this.process;
+    child.stdin.end();
+    if (process.platform === "win32") {
+      // Windows 上直接 kill("SIGTERM") 会强杀外层 codex.js 包装进程并遗留孤儿 codex.exe 占用 SQLite 句柄；
+      // 先关闭 stdin 让 app-server 优雅退出，超时再用 taskkill /T /F 回收整棵进程树。
+      const timer = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null && child.pid) {
+          spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore", windowsHide: true });
+        }
+      }, 1000);
+      timer.unref();
+      try { await this.exit; } finally { clearTimeout(timer); }
+      return;
+    }
+    child.kill("SIGTERM");
+    const timer = setTimeout(() => child.kill("SIGKILL"), 3000);
+    timer.unref();
     try { await this.exit; } finally { clearTimeout(timer); }
   }
 }

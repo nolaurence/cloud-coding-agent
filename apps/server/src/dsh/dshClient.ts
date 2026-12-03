@@ -9,6 +9,7 @@
 //     内存 + JSONL 写前日志 + ThreadEventStore 持久化路径。
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { HarnessClient, type NotificationSubscription } from "@deepseek-ai/dsh-sdk-client";
 import { attachmentReferenceText } from "../attachmentPrompt.js";
@@ -36,11 +37,20 @@ import {
   startHtmlRenderMcpServer,
   type HtmlRenderMcpServerHandle,
 } from "../htmlRender.js";
-import { McpAppsClientPool, snapshotMcpAppDocument } from "../mcpApps.js";
+import { McpAppsClientPool, snapshotMcpAppDocumentAsync } from "../mcpApps.js";
 import { usingDatabase } from "../db.js";
 import { COPILOT_HOME, DATA_DIR } from "../env.js";
 import { store } from "../store.js";
 import { ThreadEventStore, copyThreadEvents, deleteThreadEvents } from "../threadEvents.js";
+import {
+  cleanupRuntimeTempHome,
+  deleteRuntimeState,
+  packDirectorySnapshot,
+  readRuntimeState,
+  runtimeTempHome,
+  saveRuntimeState,
+  unpackDirectorySnapshot,
+} from "../runtimeStateStore.js";
 import { copySessionHome, forkDshNativeSession, rewriteDshSessionIdentity } from "../sessionFork.js";
 import { object, array, startLlmGateway, text } from "../llmGateway.js";
 import { sanitizedDshRuntimeEnv } from "../runtimeEnv.js";
@@ -160,8 +170,12 @@ export class DshSession implements AgentSession {
   private listeners = new Set<(event: SessionEvent) => void>();
   private events: SessionEvent[] = [];
   private readonly eventStore: ThreadEventStore;
+  private readonly ephemeralHome: boolean;
   private readonly home: string;
+  private readonly legacyHome: string;
   private readonly cwd: string;
+  private persistChain: Promise<void> = Promise.resolve();
+  private nativePersisted = false;
   private model: string | undefined;
   private effort: string | undefined;
   private readonly config: Config;
@@ -182,7 +196,9 @@ export class DshSession implements AgentSession {
   constructor(readonly sessionId: string, config: Config, release: () => void) {
     this.config = config;
     this.release = release;
-    this.home = sessionPath(sessionId);
+    this.ephemeralHome = usingDatabase();
+    this.legacyHome = sessionPath(sessionId);
+    this.home = this.ephemeralHome ? runtimeTempHome("dsh", sessionId) : this.legacyHome;
     this.cwd = fs.realpathSync(config.workingDirectory ?? process.cwd());
     for (const directory of [DATA_DIR, ...(config.deniedPaths ?? [])]) {
       const denied = fs.existsSync(directory) ? fs.realpathSync(directory) : path.resolve(directory);
@@ -237,32 +253,86 @@ export class DshSession implements AgentSession {
     return usingDatabase() ? this.eventStore.read() : [...this.events];
   }
 
+  private mergeJournalEvents(stored: SessionEvent[], journalFile: string): SessionEvent[] {
+    const journal = readEvents(journalFile);
+    if (!journal.length) return [...stored];
+    // 数据库是权威来源，日志只补回数据库尚未写入的事件
+    const positions = new Map(journal.map((event, index) => [event.id, index]));
+    let previous = -1;
+    for (const item of stored) {
+      const position = positions.get(item.id);
+      if (position === undefined) continue;
+      if (position <= previous) throw new Error("Harness 事件日志与数据库历史不一致；请恢复一致的会话备份");
+      previous = position;
+    }
+    const storedIds = new Set(stored.map((item) => item.id));
+    return [...stored, ...journal.filter((event) => !storedIds.has(event.id))];
+  }
+
+  private persistNativeState(): Promise<void> {
+    if (!this.ephemeralHome) return Promise.resolve();
+    const task = this.persistChain.then(async () => {
+      const snapshot = packDirectorySnapshot(path.join(this.home, "sessions"));
+      await saveRuntimeState({
+        threadId: this.sessionId,
+        runtime: "dsh",
+        nativeThreadId: this.sessionId,
+        cwd: this.cwd,
+        snapshot,
+        updatedAt: Date.now(),
+      });
+      this.nativePersisted = true;
+    });
+    this.persistChain = task.catch((error) => {
+      console.error(`[cca] persist DSH runtime state failed thread=${this.sessionId}`, error);
+    });
+    return task;
+  }
+
   async open(resume: boolean) {
     fs.mkdirSync(this.home, { recursive: true, mode: 0o700 });
     fs.mkdirSync(path.join(this.home, "profiles"), { recursive: true, mode: 0o700 });
     const stored = usingDatabase() ? await this.eventStore.read() : [];
     const mapping = mappingPath(this.home);
-    if (resume) {
+    const legacyMapping = mappingPath(this.legacyHome);
+    if (this.ephemeralHome) {
+      const dbState = await readRuntimeState(this.sessionId);
+      if (resume) {
+        if (dbState && dbState.runtime === "dsh") {
+          if (dbState.cwd !== this.cwd) throw new Error("Harness 会话工作区不匹配");
+          unpackDirectorySnapshot(dbState.snapshot, path.join(this.home, "sessions"));
+          this.events = this.mergeJournalEvents(stored, journalPath(this.home));
+          this.sessionExisted = hasDshSession(this.home, this.sessionId);
+          this.nativePersisted = true;
+        } else if (fs.existsSync(legacyMapping)) {
+          // 兼容迁移：旧 DSH 会话尚未入库时，从 /data/dsh-home/<id> 导入到临时目录
+          const value = object(JSON.parse(fs.readFileSync(legacyMapping, "utf8")));
+          if (text(value.cwd) !== this.cwd) throw new Error("Harness 会话工作区不匹配");
+          const legacySessions = path.join(this.legacyHome, "sessions");
+          if (fs.existsSync(legacySessions)) {
+            fs.cpSync(legacySessions, path.join(this.home, "sessions"), { recursive: true, force: true });
+          }
+          this.events = this.mergeJournalEvents(stored, journalPath(this.legacyHome));
+          this.sessionExisted = hasDshSession(this.home, this.sessionId);
+          await this.persistNativeState();
+        } else {
+          throw new Error("Harness 会话映射缺失；请恢复会话备份，而不是重新创建");
+        }
+      } else {
+        if (dbState || fs.existsSync(legacyMapping)) throw new Error("Harness 会话已存在");
+        if (fs.existsSync(journalPath(this.legacyHome)) || hasDshSession(this.legacyHome, this.sessionId)) {
+          throw new Error("Harness 会话历史已存在但映射缺失；请恢复会话备份，而不是重新创建");
+        }
+        this.events = [];
+        await this.persistNativeState();
+      }
+    } else if (resume) {
       if (!fs.existsSync(mapping)) {
         throw new Error("Harness 会话映射缺失；请恢复会话备份，而不是重新创建");
       }
-      if (usingDatabase() && stored.length && !fs.existsSync(journalPath(this.home))) {
-        throw new Error("Harness 本地事件日志缺失；请先恢复会话备份再继续");
-      }
       const value = object(JSON.parse(fs.readFileSync(mapping, "utf8")));
       if (text(value.cwd) !== this.cwd) throw new Error("Harness 会话工作区不匹配");
-      const journal = readEvents(journalPath(this.home));
-      // 数据库是权威来源，日志只补回数据库尚未写入的事件
-      const positions = new Map(journal.map((event, index) => [event.id, index]));
-      let previous = -1;
-      for (const item of stored) {
-        const position = positions.get(item.id);
-        if (position === undefined) continue;
-        if (position <= previous) throw new Error("Harness 事件日志与数据库历史不一致；请恢复一致的会话备份");
-        previous = position;
-      }
-      const storedIds = new Set(stored.map((item) => item.id));
-      this.events = [...stored, ...journal.filter((event) => !storedIds.has(event.id))];
+      this.events = this.mergeJournalEvents(stored, journalPath(this.home));
       // 只有 DSH 原生会话真正落盘后才发 session/resume；仅建过空会话目录时由首次 prompt 创建。
       this.sessionExisted = hasDshSession(this.home, this.sessionId);
     } else {
@@ -289,6 +359,7 @@ export class DshSession implements AgentSession {
 
   private emit(event: SessionEvent, persist = true) {
     if (persist) {
+      fs.mkdirSync(this.home, { recursive: true, mode: 0o700 });
       fs.appendFileSync(journalPath(this.home), JSON.stringify(event) + "\n", { mode: 0o600 });
       this.events.push(event);
       this.eventStore.append(event, this.events.length);
@@ -319,8 +390,14 @@ export class DshSession implements AgentSession {
           }
         }
       }
-      if (event.type === "session.idle") this.notifyIdle();
-      if (event.type === "session.shutdown") this.notifyIdle();
+      if (event.type === "session.idle") {
+        void this.persistNativeState().catch(() => {});
+        this.notifyIdle();
+      }
+      if (event.type === "session.shutdown") {
+        void this.persistNativeState().catch(() => {});
+        this.notifyIdle();
+      }
     }
   }
 
@@ -329,7 +406,7 @@ export class DshSession implements AgentSession {
     if (!uri || this.closed) return;
     const read = await this.mcpApps.readResource(server, uri);
     if (this.closed) return;
-    const reference = snapshotMcpAppDocument({
+    const reference = await snapshotMcpAppDocumentAsync({
       threadId: this.sessionId,
       server,
       tool,
@@ -644,6 +721,7 @@ export class DshSession implements AgentSession {
     try {
       await Promise.all([sending, result]);
       await this.eventStore.flush();
+      await this.persistChain;
       return [...this.events]
         .reverse()
         .find(
@@ -712,7 +790,20 @@ export class DshSession implements AgentSession {
           try { await this.htmlRenderServer?.close(); }
           finally {
             try { await this.sandboxServer?.close(); }
-            finally { await this.eventStore.flush(); }
+            finally {
+              let canCleanTemp = false;
+              try {
+                await this.eventStore.flush();
+                if (this.ephemeralHome) {
+                  await this.persistNativeState();
+                  canCleanTemp = this.nativePersisted;
+                }
+              } finally {
+                if (this.ephemeralHome && canCleanTemp) {
+                  cleanupRuntimeTempHome(this.home);
+                }
+              }
+            }
           }
         }
       } finally {
@@ -758,10 +849,13 @@ export class DshClient implements AgentClient {
     }
   }
 
-  createSession(config: SessionConfig) {
-    // 幂等创建：已有会话目录时恢复而不是重建，避免重连后静默丢失原生历史。
+  async createSession(config: SessionConfig) {
+    // 幂等创建：已有会话目录或数据库状态时恢复而不是重建，避免重连后静默丢失原生历史。
     const id = config.sessionId ?? randomUUID();
-    return this.open(id, config, fs.existsSync(mappingPath(sessionPath(id))));
+    const exists =
+      (usingDatabase() && (await readRuntimeState(id)) !== null) ||
+      fs.existsSync(mappingPath(sessionPath(id)));
+    return this.open(id, config, exists);
   }
 
   resumeSession(id: string, config: ResumeSessionConfig) {
@@ -781,6 +875,41 @@ export class DshClient implements AgentClient {
     }
     sessionPath(sourceId);
     sessionPath(destId);
+    if (usingDatabase()) {
+      const state = await readRuntimeState(sourceId);
+      const legacyHome = sessionPath(sourceId);
+      const legacyMapping = mappingPath(legacyHome);
+      let cwd: string | undefined;
+      const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "cca-dsh-fork-"));
+      try {
+        if (state && state.runtime === "dsh") {
+          cwd = state.cwd;
+          unpackDirectorySnapshot(state.snapshot, path.join(tempDir, "sessions"));
+        } else if (fs.existsSync(legacyMapping)) {
+          const parsed = object(JSON.parse(fs.readFileSync(legacyMapping, "utf8")));
+          cwd = text(parsed.cwd);
+          const legacySessions = path.join(legacyHome, "sessions");
+          if (fs.existsSync(legacySessions)) {
+            fs.cpSync(legacySessions, path.join(tempDir, "sessions"), { recursive: true, force: true });
+          }
+        }
+        if (cwd) {
+          await forkDshNativeSession(tempDir, sourceId, destId);
+          await saveRuntimeState({
+            threadId: destId,
+            runtime: "dsh",
+            nativeThreadId: destId,
+            cwd,
+            snapshot: packDirectorySnapshot(path.join(tempDir, "sessions")),
+            updatedAt: Date.now(),
+          });
+        }
+      } finally {
+        cleanupRuntimeTempHome(tempDir);
+      }
+      await copyThreadEvents(sourceId, destId);
+      return;
+    }
     copySessionHome(sessionPath(sourceId), sessionPath(destId));
     rewriteDshSessionIdentity(sessionPath(destId), sourceId, destId);
     await forkDshNativeSession(sessionPath(destId), sourceId, destId);
@@ -795,6 +924,8 @@ export class DshClient implements AgentClient {
     }
     sessionPath(id);
     await deleteThreadEvents(id);
+    await deleteRuntimeState(id);
+    cleanupRuntimeTempHome(runtimeTempHome("dsh", id));
     fs.rmSync(sessionPath(id), { recursive: true, force: true });
     // 旧引擎遗留会话目录一并清理
     fs.rmSync(path.join(COPILOT_HOME, "session-state", id), { recursive: true, force: true });

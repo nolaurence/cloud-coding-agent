@@ -25,6 +25,7 @@ import {
   type HtmlRenderReference,
 } from "@cca/protocol";
 import { HTML_RENDERS_DIR } from "./env.js";
+import { flushDbWrites, query, transaction, upsert, usingDatabase } from "./db.js";
 import { assertSafeBrowserUrl } from "./browser.js";
 
 const MIB = 1024 * 1024;
@@ -204,6 +205,133 @@ export function removeThreadHtmlRenders(threadId: string): void {
   } catch {
     // ignore cleanup failures
   }
+}
+
+/** 数据库优先保存 HTML 渲染快照：启用数据库时不写本地磁盘；无数据库时回退本地文件。 */
+export async function saveHtmlRenderDocumentAsync(
+  threadId: string,
+  html: string,
+  id = createHtmlRenderId("render"),
+): Promise<{ id: string }> {
+  if (!THREAD_ID_PATTERN.test(threadId)) throw new Error("会话标识无效");
+  if (!isHtmlRenderId(id)) throw new Error("渲染页面标识无效");
+  if (!usingDatabase()) {
+    saveHtmlRenderDocument(threadId, html, id);
+    return { id };
+  }
+  await flushDbWrites();
+  await upsert({
+    table: "html_renders",
+    values: {
+      thread_id: threadId,
+      render_id: id,
+      html,
+      created_at: Date.now(),
+    },
+    conflictColumns: ["thread_id", "render_id"],
+    updateColumns: ["html", "created_at"],
+  });
+  return { id };
+}
+
+export async function readStoredHtmlRenderAsync(
+  threadId: string,
+  id: string,
+): Promise<string | null> {
+  if (!THREAD_ID_PATTERN.test(threadId) || !isHtmlRenderId(id)) return null;
+  if (usingDatabase()) {
+    await flushDbWrites();
+    const { rows } = await query<{ html: string }>(
+      "SELECT html FROM html_renders WHERE thread_id = ? AND render_id = ?",
+      [threadId, id],
+    );
+    if (rows[0] && typeof rows[0].html === "string") return rows[0].html;
+  }
+  // 兼容历史会话：数据库未命中时回退读取旧本地文件
+  return readStoredHtmlRender(threadId, id);
+}
+
+export async function hasStoredHtmlRenderAsync(threadId: string, id: string): Promise<boolean> {
+  if (!THREAD_ID_PATTERN.test(threadId) || !isHtmlRenderId(id)) return false;
+  if (usingDatabase()) {
+    await flushDbWrites();
+    const { rows } = await query<{ render_id: string }>(
+      "SELECT render_id FROM html_renders WHERE thread_id = ? AND render_id = ?",
+      [threadId, id],
+    );
+    if (rows.length > 0) return true;
+  }
+  return hasStoredHtmlRender(threadId, id);
+}
+
+export async function copyThreadHtmlRendersAsync(
+  sourceThreadId: string,
+  destThreadId: string,
+): Promise<void> {
+  if (!THREAD_ID_PATTERN.test(sourceThreadId) || !THREAD_ID_PATTERN.test(destThreadId)) {
+    throw new Error("会话标识无效");
+  }
+  if (!usingDatabase()) {
+    copyThreadHtmlRenders(sourceThreadId, destThreadId);
+    return;
+  }
+  await flushDbWrites();
+  const { rows } = await query<{ render_id: string; html: string; created_at: number | bigint | string }>(
+    "SELECT render_id, html, created_at FROM html_renders WHERE thread_id = ?",
+    [sourceThreadId],
+  );
+  const items = new Map<string, { html: string; createdAt: number }>();
+  for (const row of rows) {
+    items.set(row.render_id, { html: row.html, createdAt: Number(row.created_at) });
+  }
+  // 同时把旧本地目录里的 HTML 快照迁入新分叉会话的数据库记录
+  const srcDir = threadHtmlRenderDir(sourceThreadId);
+  if (fs.existsSync(srcDir)) {
+    for (const entry of fs.readdirSync(srcDir, { withFileTypes: true })) {
+      if (!entry.isFile() || !entry.name.endsWith(".html")) continue;
+      const renderId = entry.name.slice(0, -5);
+      if (!isHtmlRenderId(renderId) || items.has(renderId)) continue;
+      try {
+        items.set(renderId, {
+          html: fs.readFileSync(path.join(srcDir, entry.name), "utf8"),
+          createdAt: Date.now(),
+        });
+      } catch {
+        // 忽略不可读文件
+      }
+    }
+  }
+  if (items.size === 0) return;
+  await transaction(async (execute) => {
+    for (const [renderId, item] of items) {
+      await upsert(
+        {
+          table: "html_renders",
+          values: {
+            thread_id: destThreadId,
+            render_id: renderId,
+            html: item.html,
+            created_at: item.createdAt,
+          },
+          conflictColumns: ["thread_id", "render_id"],
+          updateColumns: ["html", "created_at"],
+        },
+        execute,
+      );
+    }
+  });
+}
+
+export async function removeThreadHtmlRendersAsync(threadId: string): Promise<void> {
+  if (usingDatabase()) {
+    try {
+      await flushDbWrites();
+      await query("DELETE FROM html_renders WHERE thread_id = ?", [threadId]);
+    } catch {
+      // ignore cleanup failures
+    }
+  }
+  removeThreadHtmlRenders(threadId);
 }
 
 function isInsideRoot(root: string, target: string): boolean {
@@ -886,7 +1014,7 @@ export async function startHtmlRenderMcpServer(options: {
               options.cwd,
               false,
             );
-            const saved = saveHtmlRenderDocument(options.threadId, prepared.html);
+            const saved = await saveHtmlRenderDocumentAsync(options.threadId, prepared.html);
             const heights = await measureHtmlHeights(prepared.html);
             const htmlRender: HtmlRenderReference = {
               id: saved.id,

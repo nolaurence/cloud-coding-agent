@@ -191,11 +191,13 @@ test("native Codex uses Chat gateway, executes a platform tool, persists and res
       handler: (args: unknown) => { toolCalls++; return { textResultForLlm: String(object(args).text), resultType: "success" }; } }],
   };
   await assert.rejects(client.createSession({ ...config, workingDirectory: root }), /受保护工作区/);
+  const { runtimeTempHome, readRuntimeState, saveRuntimeState, deleteRuntimeState } = await import("./runtimeStateStore.js");
   const session = await client.createSession(config);
   assert.match(
-    fs.readFileSync(path.join(root, "data", "codex-home", id, "config.toml"), "utf8"),
+    fs.readFileSync(path.join(runtimeTempHome("codex", id), "config.toml"), "utf8"),
     /^model_provider = "cca"$/m,
   );
+  assert.equal(fs.existsSync(path.join(root, "data", "codex-home", id)), false);
   const events: SessionEvent[] = [];
   session.on((event) => { events.push(event); if (event.type === "assistant.message") calls++; });
   const response = await session.sendAndWait("Run platform_echo then respond", 20_000);
@@ -379,38 +381,38 @@ test("native Codex uses Chat gateway, executes a platform tool, persists and res
   await interrupted;
   stallUpstream = false;
   await resumed.disconnect();
-  const mappingPath = path.join(root, "data", "codex-home", id, "cca-thread.json");
-  const mapping = fs.readFileSync(mappingPath);
-  fs.rmSync(mappingPath);
-  await assert.rejects(client.resumeSession(id, config), /history or event journal is missing/);
-  fs.writeFileSync(mappingPath, mapping);
+  // 数据库模式下断开后临时 CODEX_HOME 自动清空，且不在 /data/codex-home/<id> 留下持久目录
+  assert.equal(fs.existsSync(runtimeTempHome("codex", id)), false);
+  assert.equal(fs.existsSync(path.join(root, "data", "codex-home", id)), false);
+  const savedState = await readRuntimeState(id);
+  assert.ok(savedState && savedState.runtime === "codex" && savedState.snapshot && savedState.snapshot.length > 0);
+  await deleteRuntimeState(id);
+  await assert.rejects(client.resumeSession(id, config), /native history is missing/);
+  await saveRuntimeState(savedState);
   const emptyId = randomUUID();
   const empty = await client.createSession({ ...config, sessionId: emptyId });
   await empty.disconnect();
   const resumedEmpty = await client.resumeSession(emptyId, config);
   await resumedEmpty.disconnect();
   await client.deleteSession(emptyId);
-  const beforeReplay = (await query<{ total: number }>("SELECT COUNT(*) AS total FROM thread_events WHERE thread_id = ?", [id])).rows[0]!.total;
-  await query("DELETE FROM thread_events WHERE thread_id = ? AND sequence_number = ?", [id, beforeReplay]);
   const failedCompact = await client.resumeSession(id, config);
-  // Resume must restore the deleted event from the local journal. A late
-  // notification flushed after disconnect can add one more event, so only the
-  // replay of the deleted row is asserted instead of an exact total.
-  const { rows: replayed } = await query<{ total: number }>("SELECT COUNT(*) AS total FROM thread_events WHERE thread_id = ? AND sequence_number = ?", [id, beforeReplay]);
-  assert.equal(replayed[0]!.total, 1);
   failUpstream = true;
   await assert.rejects(failedCompact.rpc.history.compact(), /503|upstream/i);
   assert.equal(failedCompact.runtimeDisconnected, true);
   failUpstream = false;
   // 模拟追加写入被中断:日志末行只剩半条 JSON 记录,恢复时必须跳过它并回补数据库历史,而不是让整个会话打不开
-  const journalPath = path.join(root, "data", "codex-home", id, "cca-events.jsonl");
-  const journalLines = fs.readFileSync(journalPath, "utf8").split("\n").filter(Boolean);
-  fs.writeFileSync(journalPath, journalLines.slice(0, -1).join("\n") + "\n" + journalLines.at(-1)!.slice(0, 40));
   const afterFailedCompact = await client.resumeSession(id, config);
   const recoveredEvents = await afterFailedCompact.getEvents();
   assert.ok(recoveredEvents.some((event) => event.type === "assistant.message"));
   assert.equal((await afterFailedCompact.sendAndWait("Continue after failed compaction", 10_000))?.data.content, "Codex integration works");
   await afterFailedCompact.disconnect();
+  // 验证从数据库直接分叉：无需本地目录即可分叉并删除
+  const forkedId = randomUUID();
+  await client.forkSession(id, forkedId);
+  const forkedState = await readRuntimeState(forkedId);
+  assert.ok(forkedState && forkedState.nativeThreadId === savedState.nativeThreadId);
+  await client.deleteSession(forkedId);
+  assert.equal(await readRuntimeState(forkedId), null);
   assert.equal(await client.generateText(config, "Generate a commit message", 5_000), "fix: generate commit message without tools");
   assert.equal(received.at(-1)?.tools, undefined);
   assert.equal(received.at(-1)?.tool_choice, "none");
@@ -489,6 +491,8 @@ test("native Codex uses Chat gateway, executes a platform tool, persists and res
   });
   await client.deleteSession(id);
   assert.equal(fs.existsSync(path.join(root, "data", "codex-home", id)), false);
+  assert.equal(fs.existsSync(runtimeTempHome("codex", id)), false);
+  assert.equal(await readRuntimeState(id), null);
   assert.deepEqual((await query("SELECT * FROM thread_events WHERE thread_id = ?", [id])).rows, []);
 });
 

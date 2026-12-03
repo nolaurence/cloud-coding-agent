@@ -60,8 +60,10 @@ import { effectiveMcpServers } from "./mcpServers.js";
 import { enabledSkillDirectories, engineSystemSkillsDirectory } from "./skills.js";
 import { getUserRole } from "./auth.js";
 import { selectImageGenerationProvider } from "./imageGeneration.js";
-import { copyThreadHtmlRenders, removeThreadHtmlRenders } from "./htmlRender.js";
+import { copyThreadHtmlRendersAsync, removeThreadHtmlRendersAsync } from "./htmlRender.js";
 import { McpAppModelContextStore } from "./mcpApps.js";
+import { usingDatabase } from "./db.js";
+import { readThreadEvents } from "./threadEvents.js";
 
 interface ThreadRuntime {
   threadId: string;
@@ -97,6 +99,7 @@ interface ThreadRuntime {
   detachTimer: NodeJS.Timeout | null;
   subscribers: number;
   resourceConfigChanged: boolean;
+  historyLoaded: boolean;
 }
 
 export type ThreadEventSink = (threadId: string, event: ThreadEvent) => void;
@@ -363,12 +366,21 @@ export class CopilotManager {
   private resourcesChanged: ResourcesChangedSink = () => {};
   private mcpAppModelContext = new McpAppModelContextStore();
 
+  private readonly createClient: CopilotClientFactory;
+  private readonly createDshClient: CopilotClientFactory;
+  private readonly usingDefaultClient: Record<AgentRuntime, boolean>;
+
   constructor(
-    private readonly createClient: CopilotClientFactory = () =>
-      new CodexClient(),
-    private readonly createDshClient: CopilotClientFactory = () =>
-      new DshClient(),
-  ) {}
+    createClient?: CopilotClientFactory,
+    createDshClient?: CopilotClientFactory,
+  ) {
+    this.usingDefaultClient = {
+      codex: createClient === undefined,
+      dsh: createDshClient === undefined,
+    };
+    this.createClient = createClient ?? (() => new CodexClient());
+    this.createDshClient = createDshClient ?? (() => new DshClient());
+  }
 
   onThreadEvent(sink: ThreadEventSink) {
     this.sinks.add(sink);
@@ -447,6 +459,7 @@ export class CopilotManager {
         detachTimer: null,
         subscribers: 0,
         resourceConfigChanged: false,
+        historyLoaded: false,
       };
       this.threads.set(threadId, rt);
     }
@@ -1478,7 +1491,7 @@ export class CopilotManager {
       rt.sdkSessionEstablished = true;
       rt.sessionActorId = requestedActorId;
       this.attachEventHandlers(rt, session);
-      if (rt.messages.length === 0) {
+      if (!rt.historyLoaded && rt.messages.length === 0) {
         await this.rebuildHistory(rt, session);
       }
       return session;
@@ -1493,9 +1506,17 @@ export class CopilotManager {
   }
 
   private async rebuildHistory(rt: ThreadRuntime, session: CopilotSession) {
-    let currentTurnId: string | null | undefined;
     try {
       const events = await session.getEvents();
+      this.applyHistoryEvents(rt, events);
+    } catch (err) {
+      console.error("rebuild history failed", err);
+    }
+  }
+
+  private applyHistoryEvents(rt: ThreadRuntime, events: SessionEvent[]) {
+    let currentTurnId: string | null | undefined;
+    try {
       currentTurnId = rt.currentTurnId;
       rt.pendingAssistant = null;
       rt.subagents = [];
@@ -1753,6 +1774,7 @@ export class CopilotManager {
           activity.endedAt = lastTimestamp;
         }
       }
+      rt.historyLoaded = true;
     } catch (err) {
       console.error("rebuild history failed", err);
     } finally {
@@ -1813,13 +1835,30 @@ export class CopilotManager {
     return this.snapshotFor(rt);
   }
 
+  private canLazySubscribe(thread: ThreadMeta | undefined): boolean {
+    if (!usingDatabase() || !thread) return false;
+    if (thread.runtime !== "codex" && thread.runtime !== "dsh") return false;
+    return this.usingDefaultClient[this.runtimeOf(thread)];
+  }
+
   async subscribe(threadId: string, actorId?: string): Promise<ThreadEvent> {
     const rt = this.runtime(threadId);
     rt.subscribers += 1;
     this.clearDetachTimer(rt);
     try {
       if (!rt.session && rt.attaching) await rt.attaching;
-      if (!rt.session) await this.attach(threadId, actorId);
+      if (!rt.session) {
+        const thread = store.getThread(threadId);
+        if (this.canLazySubscribe(thread)) {
+          // 数据库模式下浏览历史直接读 thread_events，等用户发送消息或调用交互工具时再按需启动引擎。
+          if (!rt.historyLoaded && rt.messages.length === 0) {
+            const events = await readThreadEvents(threadId);
+            this.applyHistoryEvents(rt, events);
+          }
+        } else {
+          await this.attach(threadId, actorId);
+        }
+      }
     } catch (error) {
       rt.subscribers = Math.max(0, rt.subscribers - 1);
       if (rt.subscribers === 0 && !rt.session) this.threads.delete(threadId);
@@ -2139,6 +2178,7 @@ export class CopilotManager {
     if (rt?.reconfiguring) throw new Error("会话模式正在切换,请稍候");
     if (rt?.attaching) await rt.attaching;
 
+    const hadSession = Boolean(rt?.session);
     if (rt?.session) {
       this.clearDetachTimer(rt);
       const session = rt.session;
@@ -2146,7 +2186,7 @@ export class CopilotManager {
       rt.sessionActorId = "";
       await session.disconnect();
     }
-    const shouldReattach = Boolean(rt && rt.subscribers > 0);
+    const shouldReattach = Boolean(rt && rt.subscribers > 0 && hadSession);
 
     const destId = randomUUID();
     const now = Date.now();
@@ -2176,9 +2216,9 @@ export class CopilotManager {
     }
     try {
       await client.forkSession(threadId, destId);
-      copyThreadHtmlRenders(threadId, destId);
+      await copyThreadHtmlRendersAsync(threadId, destId);
     } catch (error) {
-      removeThreadHtmlRenders(destId);
+      await removeThreadHtmlRendersAsync(destId);
       await client.deleteSession(destId).catch(() => {});
       throw error instanceof Error ? error : new Error(String(error));
     }
@@ -2209,7 +2249,7 @@ export class CopilotManager {
     }
     this.threads.delete(threadId);
     this.mcpAppModelContext.clearThread(threadId);
-    removeThreadHtmlRenders(threadId);
+    await removeThreadHtmlRendersAsync(threadId);
     const client = await this.ensureClient(this.runtimeOf(thread));
     await client.deleteSession(threadId);
   }

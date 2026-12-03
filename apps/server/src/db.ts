@@ -21,6 +21,8 @@ export interface UpsertSpec {
     | "settings"
     | "projects"
     | "thread_events"
+    | "thread_runtime_state"
+    | "html_renders"
     | "threads"
     | "users"
     | "registration_settings"
@@ -70,6 +72,21 @@ const MYSQL_CREATE_TABLES = [
     thread_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
     data JSON NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS thread_runtime_state (
+    thread_id VARCHAR(100) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    runtime VARCHAR(16) NOT NULL,
+    native_thread_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    cwd TEXT NOT NULL,
+    snapshot LONGBLOB NULL,
+    updated_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS html_renders (
+    thread_id VARCHAR(100) COLLATE utf8mb4_bin NOT NULL,
+    render_id VARCHAR(100) COLLATE utf8mb4_bin NOT NULL,
+    html LONGTEXT NOT NULL,
+    created_at BIGINT NOT NULL,
+    PRIMARY KEY (thread_id, render_id)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 const SQLITE_CREATE_TABLES = `
@@ -111,6 +128,21 @@ const SQLITE_CREATE_TABLES = `
   CREATE TABLE IF NOT EXISTS thread_shares (
     thread_id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
     data TEXT NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS thread_runtime_state (
+    thread_id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
+    runtime TEXT NOT NULL,
+    native_thread_id TEXT COLLATE BINARY NOT NULL,
+    cwd TEXT NOT NULL,
+    snapshot BLOB NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS html_renders (
+    thread_id TEXT COLLATE BINARY NOT NULL,
+    render_id TEXT COLLATE BINARY NOT NULL,
+    html TEXT NOT NULL,
+    created_at INTEGER NOT NULL,
+    PRIMARY KEY (thread_id, render_id)
   );
 `;
 

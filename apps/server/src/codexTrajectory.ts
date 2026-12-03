@@ -4,12 +4,17 @@ import type { SessionEvent } from "@github/copilot-sdk";
 import type { DshTrajectoryEvent, DshTrajectoryPage, DshTrajectoryQuery } from "@cca/protocol";
 import { flushDbWrites, query, usingDatabase } from "./db.js";
 import { CODEX_HOME } from "./codex.js";
+import { runtimeTempHome } from "./runtimeStateStore.js";
 import {
   assertTrajectoryThreadId, resolveTrajectoryQuery, trajectoryPage, unchangedTrajectoryPage,
 } from "./trajectoryPaging.js";
 
 /** Codex 会话原始事件日志,与 {@link CodexSession.emit} 的写入位置一致。 */
 function journalPath(threadId: string): string {
+  if (usingDatabase()) {
+    const active = path.join(runtimeTempHome("codex", threadId), "cca-events.jsonl");
+    if (fs.existsSync(active)) return active;
+  }
   return path.join(CODEX_HOME, threadId, "cca-events.jsonl");
 }
 
