@@ -60,6 +60,7 @@ export function RightPanel({
   imageToOpen,
   tabToOpen,
   overview,
+  overviewInline = false,
   onActiveTabChange,
 }: {
   threadId: string;
@@ -69,6 +70,7 @@ export function RightPanel({
   imageToOpen?: ImagePreviewTarget | null;
   tabToOpen?: { id: "diff" | "overview"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
+  overviewInline?: boolean;
   onActiveTabChange?: (tabId: string | null) => void;
 }) {
   const [openTabs, setOpenTabs] = useState<PanelTab[]>([]);
@@ -77,7 +79,7 @@ export function RightPanel({
   const ownsProject = useApp((state) => Boolean(projectId && state.projects.some((candidate) => candidate.id === projectId)));
   const draftOwner = useApp((state) => state.user?.username ?? "anonymous");
   const canManageWorkspace = thread ? thread.access === "owner" : ownsProject;
-  const overviewInTab = Boolean(overview);
+  const overviewInTab = Boolean(overview) && !overviewInline;
   const options = panelOptions.filter((option) => option.id !== "overview" || overviewInTab);
   const visibleTabs = openTabs.filter((tab) => tab.id !== "overview" || overviewInTab);
 

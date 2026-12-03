@@ -199,7 +199,6 @@ export function Composer({
   footerControls,
   footerError,
   statusBar,
-  headerControls,
 }: {
   draftKey: string;
   threadId?: string;
@@ -220,7 +219,6 @@ export function Composer({
   footerControls?: ReactNode;
   footerError?: string;
   statusBar?: ReactNode;
-  headerControls?: ReactNode;
 }) {
   const skills = useApp((state) => state.skills);
   const projects = useApp((state) => state.projects);
@@ -609,7 +607,6 @@ export function Composer({
             <span>文件最大 20 MB · 图片最大 10 MB</span>
           </div>
         )}
-        {headerControls && <div className="composer-header-controls">{headerControls}</div>}
         {draftAttachments.length > 0 && (
           <ComposerAttachments
             attachments={draftAttachments}
@@ -627,7 +624,7 @@ export function Composer({
           aria-activedescendant={popupVisible && items[activeIndex] ? `${completionId}-${activeIndex}` : undefined}
           disabled={submitting || compacting}
           rows={1}
-          className={cn("composer-textarea", !threadId && "is-hero", headerControls && "has-header-controls")}
+          className={cn("composer-textarea", !threadId && "is-hero")}
           placeholder={placeholder ?? "发送消息，或添加文件和图片；@ 引用文件，/ 使用技能"}
           value={text}
           onChange={(event) => {

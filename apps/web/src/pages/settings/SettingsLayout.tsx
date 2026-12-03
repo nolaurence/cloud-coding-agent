@@ -26,9 +26,9 @@ export function SettingsLayout() {
         ];
 
   return (
-    <div className="flex h-full flex-col">
-      <nav className="flex w-full shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 p-2 dark:border-zinc-800">
-        <div className="mb-3 hidden px-2 text-xs text-zinc-400">设置</div>
+    <div className="flex h-full flex-col sm:flex-row">
+      <nav className="flex w-full shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 p-2 sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-r sm:border-b-0 sm:p-3 dark:border-zinc-800">
+        <div className="mb-3 hidden px-2 text-xs text-zinc-400 sm:block">设置</div>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
@@ -36,7 +36,7 @@ export function SettingsLayout() {
             className={({ isActive }) =>
               cn(
                 buttonVariants({ variant: isActive ? "secondary" : "ghost", size: "sm" }),
-                "shrink-0 justify-start",
+                "shrink-0 justify-start sm:w-full",
                 !isActive && "text-muted-foreground",
               )
             }
@@ -46,7 +46,7 @@ export function SettingsLayout() {
           </NavLink>
         ))}
       </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 sm:p-6">
         <div className="mx-auto max-w-2xl">
           <Outlet />
         </div>

@@ -408,7 +408,7 @@ function UserMessage({ message }: { message: ChatMessage }) {
           </div>
         )}
       </div>
-      <div className="flex h-7 items-center gap-2 text-label-3 opacity-100 transition-opacity duration-150">
+      <div className="flex h-7 items-center gap-2 text-label-3 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover/user:opacity-100 md:group-focus-within/user:opacity-100">
         <span className="text-[13px] leading-6 tabular-nums">
           <MessageTime at={message.createdAt} />
         </span>

@@ -16,18 +16,6 @@
   background: color-mix(in srgb, #3b82f6 6%, var(--card));
 }
 
-.composer-header-controls {
-  padding: 12px 12px 0;
-}
-
-.composer-header-controls > * {
-  width: 100%;
-}
-
-.composer-header-controls [data-slot="select-trigger"] {
-  height: 32px;
-}
-
 .composer-icon-button {
   display: inline-flex;
   width: 30px;
@@ -548,11 +536,6 @@
 
 .composer-textarea.is-hero {
   min-height: 60px;
-}
-
-.composer-textarea.has-header-controls {
-  margin-top: 12px;
-  min-height: 36px;
 }
 
 .composer-textarea::placeholder {
