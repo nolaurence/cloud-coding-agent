@@ -4,7 +4,12 @@ import { setImmediate } from "node:timers/promises";
 import React from "react";
 import { renderToString } from "react-dom/server";
 import { connect, disconnect } from "./client.js";
-import { useComposerAttachments } from "./composerAttachments.js";
+import {
+  finalizeSentAttachments,
+  restoreFailedAttachments,
+  takeSentAttachments,
+  useComposerAttachments,
+} from "./composerAttachments.js";
 
 type Composer = ReturnType<typeof useComposerAttachments>;
 
@@ -275,4 +280,36 @@ test("a failed send invalidates only sent uploads and allows uploading them agai
   assert.equal(f.composer().attachments[0]?.uploaded?.fileId, "resent");
   assert.equal(f.composer().attachments[1]?.uploaded?.fileId, "new");
   assert.deepEqual(f.deleted(), ["/api/uploads/files/failed-send"]);
+});
+
+test("optimistic send detaches attachments immediately, revokes on success, or restores to target draft on failure", async (t) => {
+  const f = fixture(t);
+  const photo = image("optimistic.png");
+  f.composer("new-chat").addFiles([photo]);
+  await f.succeed(0, "opt-img");
+  const sent = f.composer("new-chat").attachments;
+
+  takeSentAttachments(`${t.name}:new-chat`, sent);
+  assert.deepEqual(f.composer("new-chat").attachments, []);
+  assert.deepEqual(f.revoked, []);
+  assert.deepEqual(f.deleted(), []);
+
+  // 发送失败时恢复到目标会话草稿，允许用户直接重试上传
+  restoreFailedAttachments(`${t.name}:thread:1`, sent);
+  const restored = f.composer("thread:1").attachments;
+  assert.equal(restored.length, 1);
+  assert.equal(restored[0]?.id, sent[0]!.id);
+  assert.equal(restored[0]?.status, "error");
+  assert.equal(restored[0]?.uploaded, undefined);
+  assert.deepEqual(f.deleted(), ["/api/uploads/images/opt-img"]);
+
+  // 发送成功时释放预览 URL 且不删除服务端已上传文件
+  f.composer("ok").addFiles([image("ok.png")]);
+  await f.succeed(1, "ok-img");
+  const okSent = f.composer("ok").attachments;
+  takeSentAttachments(`${t.name}:ok`, okSent);
+  finalizeSentAttachments(okSent);
+  assert.deepEqual(f.composer("ok").attachments, []);
+  assert.deepEqual(f.revoked, [okSent[0]!.previewUrl]);
+  assert.deepEqual(f.deleted(), ["/api/uploads/images/opt-img"]);
 });

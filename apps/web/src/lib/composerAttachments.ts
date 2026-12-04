@@ -71,6 +71,34 @@ export function fileSizeText(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }
 
+export function takeSentAttachments(draftKey: string, sent: readonly ComposerAttachment[]) {
+  if (sent.length === 0) return;
+  const ids = new Set(sent.map((item) => item.id));
+  updateAttachments(draftKey, (items) => items.filter((item) => !ids.has(item.id)));
+}
+
+export function finalizeSentAttachments(sent: readonly ComposerAttachment[]) {
+  sent.forEach((item) => {
+    if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
+  });
+}
+
+export function restoreFailedAttachments(draftKey: string, sent: readonly ComposerAttachment[]) {
+  if (sent.length === 0) return;
+  const ids = new Set(sent.map((item) => item.id));
+  const invalidated = sent.map((item): ComposerAttachment => ({
+    ...item,
+    status: "error",
+    uploaded: undefined,
+    error: "发送未成功，请点击重试上传",
+  }));
+  updateAttachments(draftKey, (items) => [
+    ...invalidated,
+    ...items.filter((item) => !ids.has(item.id)),
+  ]);
+  sent.forEach((item) => discard(item.uploaded));
+}
+
 export function useComposerAttachments(draftKey: string) {
   const attachments = useAttachmentStore((state) => state.drafts[draftKey] ?? EMPTY_ATTACHMENTS);
 
@@ -117,9 +145,8 @@ export function useComposerAttachments(draftKey: string) {
   };
 
   const clearSentAttachments = (sent: readonly ComposerAttachment[]) => {
-    const ids = new Set(sent.map((item) => item.id));
-    updateAttachments(draftKey, (items) => items.filter((item) => !ids.has(item.id)));
-    sent.forEach((item) => { if (item.previewUrl) URL.revokeObjectURL(item.previewUrl); });
+    takeSentAttachments(draftKey, sent);
+    finalizeSentAttachments(sent);
   };
 
   const invalidateAttachments = (sent: readonly ComposerAttachment[]) => {
@@ -137,5 +164,8 @@ export function useComposerAttachments(draftKey: string) {
     retryAttachment: (id: string) => { void upload(draftKey, id); },
     clearSentAttachments,
     invalidateAttachments,
+    takeSentAttachments: (sent: readonly ComposerAttachment[]) => takeSentAttachments(draftKey, sent),
+    finalizeSentAttachments,
+    restoreFailedAttachments: (sent: readonly ComposerAttachment[]) => restoreFailedAttachments(draftKey, sent),
   };
 }

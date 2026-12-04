@@ -1,7 +1,12 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ThreadEvent } from "@cca/protocol";
-import { applyThreadEvent } from "./store.js";
+import {
+  applyThreadEvent,
+  beginOptimisticSend,
+  revertOptimisticSend,
+  settleOptimisticSend,
+} from "./store.js";
 
 type ThreadState = ReturnType<typeof applyThreadEvent>;
 type Snapshot = Extract<ThreadEvent, { kind: "snapshot" }>;
@@ -134,4 +139,140 @@ test("idle snapshots clear request timing even if stale turn metadata is present
   assert.equal(next.running, false);
   assert.equal(next.activeTurnId, null);
   assert.equal(next.activeTurnStartedAt, null);
+});
+
+test("optimistic send renders immediately, rebinds on turn.start, and reconciles on user.message", () => {
+  const initial = {
+    ...emptyState(),
+    loaded: true,
+    error: "上一轮错误",
+    messages: [{ id: "m-0", role: "user" as const, text: "旧消息", turnId: "turn-0", createdAt: 500 }],
+  };
+  const optimistic = beginOptimisticSend(initial, {
+    id: "optimistic-user-1",
+    turnId: "optimistic-turn-1",
+    text: "帮我看看这里",
+    authorId: "alice",
+    attachments: [{ path: "/tmp/a.png", imageId: "img-1.png", displayName: "截屏.png" }],
+    createdAt: 2_000,
+  });
+
+  assert.equal(optimistic.running, true);
+  assert.equal(optimistic.error, null);
+  assert.equal(optimistic.activeTurnId, "optimistic-turn-1");
+  assert.equal(optimistic.messages.length, 2);
+  assert.equal(optimistic.messages[1]?.id, "optimistic-user-1");
+  assert.deepEqual(optimistic.messages[1]?.attachments, [
+    { id: "img-1.png", displayName: "截屏.png", kind: "image", ownerId: "alice" },
+  ]);
+
+  const started = applyThreadEvent(optimistic, {
+    kind: "turn.start",
+    turnId: "turn-server-1",
+    startedAt: 2_050,
+  });
+  assert.equal(started.activeTurnId, "turn-server-1");
+  assert.equal(started.messages[1]?.turnId, "turn-server-1");
+
+  const confirmed = applyThreadEvent(started, {
+    kind: "user.message",
+    message: {
+      id: "server-user-1",
+      role: "user",
+      text: "帮我看看这里",
+      authorId: "alice",
+      attachments: [{ id: "img-1.png", displayName: "截屏.png", kind: "image", ownerId: "alice" }],
+      turnId: "turn-server-1",
+      createdAt: 2_500,
+    },
+  });
+  assert.equal(confirmed.messages.length, 2);
+  assert.equal(confirmed.messages[1]?.id, "server-user-1");
+  assert.equal(confirmed.pendingSend, null);
+});
+
+test("optimistic send survives early snapshots before server emits user.message", () => {
+  const optimistic = beginOptimisticSend(emptyState(), {
+    id: "optimistic-user-2",
+    turnId: "optimistic-turn-2",
+    text: "首条消息",
+    authorId: "alice",
+    createdAt: 3_000,
+  });
+
+  // 场景 A：新建会话立刻订阅，snapshot 在 turn.start 到达服务端之前返回 running: false
+  const earlyIdleSnapshot = applyThreadEvent(optimistic, snapshot({
+    running: false,
+    messages: [],
+    error: "不应恢复旧错误",
+  }));
+  assert.equal(earlyIdleSnapshot.running, true);
+  assert.equal(earlyIdleSnapshot.error, null);
+  assert.equal(earlyIdleSnapshot.messages.length, 1);
+  assert.equal(earlyIdleSnapshot.messages[0]?.id, "optimistic-user-2");
+
+  // 场景 B：DSH 等引擎 turn.start RPC 已返回，但 user/message 还没从子进程吐回时收到 running snapshot
+  const settled = settleOptimisticSend(earlyIdleSnapshot, "optimistic-user-2");
+  const runningSnapshot = applyThreadEvent(settled, snapshot({
+    running: true,
+    activeTurn: { turnId: "turn-dsh-1", startedAt: 3_100 },
+    messages: [],
+  }));
+  assert.equal(runningSnapshot.running, true);
+  assert.equal(runningSnapshot.activeTurnId, "turn-dsh-1");
+  assert.equal(runningSnapshot.messages.length, 1);
+  assert.equal(runningSnapshot.messages[0]?.turnId, "turn-dsh-1");
+
+  // 场景 C：snapshot 已包含服务端正式用户消息，替换乐观消息
+  const confirmedSnapshot = applyThreadEvent(runningSnapshot, snapshot({
+    running: true,
+    activeTurn: { turnId: "turn-dsh-1", startedAt: 3_100 },
+    messages: [
+      { id: "dsh-user-1", role: "user", text: "首条消息", authorId: "alice", turnId: "turn-dsh-1", createdAt: 3_500 },
+    ],
+  }));
+  assert.equal(confirmedSnapshot.messages.length, 1);
+  assert.equal(confirmedSnapshot.messages[0]?.id, "dsh-user-1");
+  assert.equal(confirmedSnapshot.pendingSend, null);
+});
+
+test("revertOptimisticSend removes unconfirmed message and reports error", () => {
+  const optimistic = beginOptimisticSend(emptyState(), {
+    id: "optimistic-user-3",
+    turnId: "optimistic-turn-3",
+    text: "会失败的消息",
+    authorId: "alice",
+    createdAt: 4_000,
+  });
+
+  const reverted = revertOptimisticSend(optimistic, "optimistic-user-3", "引擎启动失败");
+  assert.equal(reverted.messages.length, 0);
+  assert.equal(reverted.running, false);
+  assert.equal(reverted.activeTurnId, null);
+  assert.equal(reverted.error, "引擎启动失败");
+  assert.equal(reverted.pendingSend, null);
+});
+
+test("collaborator user.message arriving during optimistic send does not overwrite local optimistic message", () => {
+  const optimistic = beginOptimisticSend(emptyState(), {
+    id: "optimistic-user-4",
+    turnId: "optimistic-turn-4",
+    text: "我的消息",
+    authorId: "alice",
+    createdAt: 5_000,
+  });
+
+  const withOther = applyThreadEvent(optimistic, {
+    kind: "user.message",
+    message: {
+      id: "bob-msg-1",
+      role: "user",
+      text: "同事的消息",
+      authorId: "bob",
+      turnId: "turn-bob",
+      createdAt: 4_900,
+    },
+  });
+  assert.deepEqual(withOther.messages.map((m) => m.id), ["bob-msg-1", "optimistic-user-4"]);
+  assert.equal(withOther.pendingSend?.messageId, "optimistic-user-4");
 });

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { loadImage } from "../lib/client";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
+import { getOptimisticImagePreview } from "../lib/optimisticAttachments";
 
 interface ImageObjectUrlState {
   src: string;
@@ -13,13 +14,19 @@ export function useImageObjectUrl({
   threadId,
   shareToken,
 }: ImagePreviewTarget): ImageObjectUrlState {
-  const [state, setState] = useState<ImageObjectUrlState>({
-    src: "",
-    loading: true,
-    error: "",
-  });
+  const localPreview = getOptimisticImagePreview(id);
+  const [state, setState] = useState<ImageObjectUrlState>(() => (
+    localPreview
+      ? { src: localPreview, loading: false, error: "" }
+      : { src: "", loading: true, error: "" }
+  ));
 
   useEffect(() => {
+    const cachedPreview = getOptimisticImagePreview(id);
+    if (cachedPreview) {
+      setState({ src: cachedPreview, loading: false, error: "" });
+      return;
+    }
     const controller = new AbortController();
     let active = true;
     let objectUrl = "";

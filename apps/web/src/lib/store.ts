@@ -14,6 +14,7 @@ import type {
   ContextUsage,
   InstalledPlugin,
   MarketplacePlugin,
+  MessageAttachment,
   ModelRef,
   McpServerConfig,
   ModelEntry,
@@ -56,6 +57,7 @@ import {
   updateComposerDraft,
   type ComposerDrafts,
 } from "./composerDrafts";
+import { clearOptimisticImagePreviews } from "./optimisticAttachments";
 import {
   loadWorkspaceOrder,
   moveSidebarWorkspace,
@@ -131,6 +133,14 @@ function rememberShareToken(username: string, token: string) {
   saveShareTokens(username, [...loadShareTokens(username), token]);
 }
 
+interface PendingSendState {
+  messageId: string;
+  turnId: string;
+  inFlight: boolean;
+  authorId?: string;
+  baselineMessageIds: readonly string[];
+}
+
 interface ThreadState {
   messages: ChatMessage[];
   activities: ToolActivity[];
@@ -144,6 +154,96 @@ interface ThreadState {
   live: { text: string; reasoning: string; turnId: string | null };
   pendingPermission: PermissionRequest | null;
   error: string | null;
+  pendingSend?: PendingSendState | null;
+}
+
+let optimisticSendSeq = 0;
+
+function toOptimisticMessageAttachments(
+  attachments: readonly TurnAttachment[] | undefined,
+  authorId: string,
+): MessageAttachment[] | undefined {
+  const items = attachments?.flatMap((attachment): MessageAttachment[] => {
+    const id = attachment.imageId ?? attachment.fileId;
+    if (!id) return [];
+    const kind = attachment.imageId ? "image" : "file";
+    return [{
+      id,
+      displayName: attachment.displayName ?? (kind === "image" ? "图片" : "文件"),
+      kind,
+      ownerId: authorId,
+    }];
+  }) ?? [];
+  return items.length > 0 ? items : undefined;
+}
+
+export function beginOptimisticSend(
+  state: ThreadState,
+  input: {
+    id: string;
+    turnId: string;
+    text: string;
+    attachments?: readonly TurnAttachment[];
+    authorId?: string;
+    createdAt?: number;
+  },
+): ThreadState {
+  const createdAt = input.createdAt ?? Date.now();
+  const authorId = input.authorId || undefined;
+  const message: ChatMessage = {
+    id: input.id,
+    role: "user",
+    text: input.text,
+    authorId,
+    attachments: toOptimisticMessageAttachments(input.attachments, authorId ?? ""),
+    turnId: input.turnId,
+    createdAt,
+  };
+  const pendingSend: PendingSendState = {
+    messageId: input.id,
+    turnId: input.turnId,
+    inFlight: true,
+    authorId,
+    baselineMessageIds: state.messages.map((candidate) => candidate.id),
+  };
+  return {
+    ...state,
+    loaded: true,
+    messages: [...state.messages, message],
+    running: true,
+    activeTurnId: input.turnId,
+    activeTurnStartedAt: createdAt,
+    live: { text: "", reasoning: "", turnId: input.turnId },
+    pendingPermission: null,
+    error: null,
+    pendingSend,
+  };
+}
+
+export function settleOptimisticSend(state: ThreadState, messageId: string): ThreadState {
+  if (!state.pendingSend || state.pendingSend.messageId !== messageId) return state;
+  return {
+    ...state,
+    pendingSend: { ...state.pendingSend, inFlight: false },
+  };
+}
+
+export function revertOptimisticSend(
+  state: ThreadState,
+  messageId: string,
+  errorMessage: string,
+): ThreadState {
+  const clearingPending = state.pendingSend?.messageId === messageId;
+  return {
+    ...state,
+    messages: state.messages.filter((message) => message.id !== messageId),
+    running: false,
+    activeTurnId: null,
+    activeTurnStartedAt: null,
+    live: { text: "", reasoning: "", turnId: null },
+    error: errorMessage,
+    ...(clearingPending ? { pendingSend: null } : {}),
+  };
 }
 
 const emptyThread: ThreadState = {
@@ -326,27 +426,73 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
               event.live?.startedAt ?? null,
           }
         : { turnId: null, startedAt: null };
+      const pendingSend = state.pendingSend ?? null;
+      const optimisticMessage = pendingSend
+        ? state.messages.find((message) => message.id === pendingSend.messageId)
+        : undefined;
+      const baselineIds = pendingSend ? new Set(pendingSend.baselineMessageIds) : null;
+      const confirmedBySnapshot = Boolean(
+        pendingSend &&
+        event.messages.some(
+          (message) =>
+            message.role === "user" &&
+            !baselineIds?.has(message.id) &&
+            (!message.authorId || !pendingSend.authorId || message.authorId === pendingSend.authorId),
+        ),
+      );
+      const preserveOptimistic = Boolean(
+        pendingSend &&
+        optimisticMessage &&
+        !confirmedBySnapshot &&
+        (event.running || pendingSend.inFlight),
+      );
+      const resolvedTurnId = preserveOptimistic
+        ? (activeTurn.turnId ?? pendingSend!.turnId)
+        : activeTurn.turnId;
+      const resolvedStartedAt = preserveOptimistic
+        ? (activeTurn.startedAt ?? state.activeTurnStartedAt ?? optimisticMessage!.createdAt)
+        : activeTurn.startedAt;
+      const messages = preserveOptimistic
+        ? [
+            ...event.messages,
+            optimisticMessage!.turnId === resolvedTurnId
+              ? optimisticMessage!
+              : { ...optimisticMessage!, turnId: resolvedTurnId! },
+          ]
+        : event.messages;
       return {
         ...state,
-        messages: event.messages,
+        messages,
         activities: event.activities,
         subagents: event.subagents ?? [],
         contextUsage: event.contextUsage ?? null,
         runtimeStats: event.runtimeStats ?? null,
-        running: event.running,
+        running: preserveOptimistic ? true : event.running,
         loaded: true,
-        activeTurnId: activeTurn.turnId,
-        activeTurnStartedAt: activeTurn.startedAt,
+        activeTurnId: resolvedTurnId,
+        activeTurnStartedAt: resolvedStartedAt,
         live: event.live
           ? { text: event.live.text, reasoning: event.live.reasoning, turnId: event.live.turnId }
-          : { text: "", reasoning: "", turnId: null },
+          : { text: "", reasoning: "", turnId: preserveOptimistic ? resolvedTurnId : null },
         pendingPermission: event.pendingPermission ?? null,
-        error: event.error ?? null,
+        error: preserveOptimistic && !event.running ? null : (event.error ?? null),
+        pendingSend: preserveOptimistic
+          ? { ...pendingSend!, turnId: resolvedTurnId! }
+          : null,
       };
     }
-    case "turn.start":
+    case "turn.start": {
+      const pendingSend = state.pendingSend ?? null;
+      const messages = pendingSend
+        ? state.messages.map((message) =>
+            message.id === pendingSend.messageId
+              ? { ...message, turnId: event.turnId }
+              : message,
+          )
+        : state.messages;
       return {
         ...state,
+        messages,
         running: true,
         activeTurnId: event.turnId,
         activeTurnStartedAt: event.startedAt ??
@@ -354,18 +500,56 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
         live: { text: "", reasoning: "", turnId: event.turnId },
         pendingPermission: null,
         error: null,
+        ...(pendingSend ? { pendingSend: { ...pendingSend, turnId: event.turnId } } : {}),
       };
+    }
     case "turn.end": {
+      const pendingSend = state.pendingSend ?? null;
+      const dropPending = Boolean(
+        pendingSend && (!pendingSend.inFlight || pendingSend.turnId === event.turnId),
+      );
       return {
         ...state,
+        messages: dropPending
+          ? state.messages.filter((message) => message.id !== pendingSend!.messageId)
+          : state.messages,
         running: false,
         activeTurnId: null,
         activeTurnStartedAt: null,
         live: { text: "", reasoning: "", turnId: null },
         pendingPermission: null,
+        ...(dropPending ? { pendingSend: null } : {}),
       };
     }
-    case "user.message":
+    case "user.message": {
+      const pendingSend = state.pendingSend ?? null;
+      const matchesPending = Boolean(
+        pendingSend &&
+        event.message.role === "user" &&
+        (!event.message.authorId || !pendingSend.authorId || event.message.authorId === pendingSend.authorId),
+      );
+      const hasPendingInMessages = Boolean(
+        pendingSend && state.messages.some((message) => message.id === pendingSend.messageId),
+      );
+      let messages: ChatMessage[];
+      if (state.messages.some((message) => message.id === event.message.id)) {
+        messages = state.messages
+          .filter((message) => !(matchesPending && message.id === pendingSend!.messageId))
+          .map((message) => (message.id === event.message.id ? event.message : message));
+      } else if (matchesPending && hasPendingInMessages) {
+        messages = state.messages.map((message) =>
+          message.id === pendingSend!.messageId ? event.message : message,
+        );
+      } else if (pendingSend && hasPendingInMessages) {
+        const index = state.messages.findIndex((message) => message.id === pendingSend.messageId);
+        messages = [
+          ...state.messages.slice(0, index),
+          event.message,
+          ...state.messages.slice(index),
+        ];
+      } else {
+        messages = [...state.messages, event.message];
+      }
       return {
         ...state,
         activeTurnId: state.running ? event.message.turnId : state.activeTurnId,
@@ -373,12 +557,10 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
           state.running && event.message.role === "user"
             ? (state.activeTurnStartedAt ?? event.message.createdAt)
             : state.activeTurnStartedAt,
-        messages: state.messages.some((message) => message.id === event.message.id)
-          ? state.messages.map((message) =>
-              message.id === event.message.id ? event.message : message,
-            )
-          : [...state.messages, event.message],
+        messages,
+        ...(matchesPending ? { pendingSend: null } : {}),
       };
+    }
     case "assistant.delta":
       return {
         ...state,
@@ -561,15 +743,22 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
         ...state,
         runtimeStats: event.stats ?? null,
       };
-    case "error":
+    case "error": {
+      const pendingSend = state.pendingSend ?? null;
+      const dropPending = Boolean(pendingSend && !pendingSend.inFlight);
       return {
         ...state,
+        messages: dropPending
+          ? state.messages.filter((message) => message.id !== pendingSend!.messageId)
+          : state.messages,
         running: false,
         activeTurnId: null,
         activeTurnStartedAt: null,
         live: state.live,
         error: event.message,
+        ...(dropPending ? { pendingSend: null } : {}),
       };
+    }
     default:
       return state;
   }
@@ -581,24 +770,34 @@ export const useApp = create<AppState>((set, get) => {
       const data = msg.data as ShellState;
       set((state) => {
         const runningIds = new Set(data.runningThreadIds);
+        const inFlightIds: string[] = [];
         const threadStates = Object.fromEntries(
-          Object.entries(state.threadStates).map(([threadId, threadState]) => [
-            threadId,
-            runningIds.has(threadId)
-              ? { ...threadState, running: true }
-              : {
-                  ...threadState,
-                  running: false,
-                  activeTurnId: null,
-                  activeTurnStartedAt: null,
-                  live: { text: "", reasoning: "", turnId: null },
-                },
-          ]),
+          Object.entries(state.threadStates).map(([threadId, threadState]) => {
+            if (runningIds.has(threadId)) {
+              return [threadId, { ...threadState, running: true }];
+            }
+            if (threadState.pendingSend?.inFlight) {
+              inFlightIds.push(threadId);
+              return [threadId, threadState];
+            }
+            return [
+              threadId,
+              {
+                ...threadState,
+                running: false,
+                activeTurnId: null,
+                activeTurnStartedAt: null,
+                live: { text: "", reasoning: "", turnId: null },
+              },
+            ];
+          }),
         );
         return {
           projects: data.projects,
           threads: data.threads,
-          runningThreadIds: data.runningThreadIds,
+          runningThreadIds: inFlightIds.length > 0
+            ? [...new Set([...data.runningThreadIds, ...inFlightIds])]
+            : data.runningThreadIds,
           threadStates,
         };
       });
@@ -627,6 +826,7 @@ export const useApp = create<AppState>((set, get) => {
   let initialized = false;
 
   function resetSessionState() {
+    clearOptimisticImagePreviews();
     set({
       connected: false,
       projects: [],
@@ -993,36 +1193,46 @@ export const useApp = create<AppState>((set, get) => {
     },
 
     sendMessage: async (threadId, text, attachments) => {
+      const seq = ++optimisticSendSeq;
+      const optimisticId = `optimistic-user-${seq}`;
+      const optimisticTurnId = `optimistic-turn-${seq}`;
+      const authorId = get().user?.username;
       set((state) => {
         const previous = state.threadStates[threadId] ?? emptyThread;
         return {
           threadStates: {
             ...state.threadStates,
-            [threadId]: {
-              ...previous,
-              running: true,
-              activeTurnStartedAt: Date.now(),
-              error: null,
-            },
+            [threadId]: beginOptimisticSend(previous, {
+              id: optimisticId,
+              turnId: optimisticTurnId,
+              text,
+              attachments,
+              authorId,
+            }),
           },
           runningThreadIds: [...new Set([...state.runningThreadIds, threadId])],
         };
       });
       try {
         await request({ type: "turn.start", threadId, text, attachments });
-      } catch (error) {
         set((state) => {
-          const previous = state.threadStates[threadId] ?? emptyThread;
+          const current = state.threadStates[threadId];
+          if (!current || current.pendingSend?.messageId !== optimisticId) return state;
           return {
             threadStates: {
               ...state.threadStates,
-              [threadId]: {
-                ...previous,
-                running: false,
-                activeTurnId: null,
-                activeTurnStartedAt: null,
-                error: error instanceof Error ? error.message : "消息发送失败",
-              },
+              [threadId]: settleOptimisticSend(current, optimisticId),
+            },
+          };
+        });
+      } catch (error) {
+        const errorMessage = error instanceof Error ? error.message : "消息发送失败";
+        set((state) => {
+          const current = state.threadStates[threadId] ?? emptyThread;
+          return {
+            threadStates: {
+              ...state.threadStates,
+              [threadId]: revertOptimisticSend(current, optimisticId, errorMessage),
             },
             runningThreadIds: state.runningThreadIds.filter((id) => id !== threadId),
           };
@@ -1038,14 +1248,19 @@ export const useApp = create<AppState>((set, get) => {
       await request({ type: "turn.interrupt", threadId });
       set((state) => {
         const previous = state.threadStates[threadId] ?? emptyThread;
+        const pendingId = previous.pendingSend?.messageId;
         return {
           threadStates: {
             ...state.threadStates,
             [threadId]: {
               ...previous,
+              messages: pendingId
+                ? previous.messages.filter((message) => message.id !== pendingId)
+                : previous.messages,
               running: false,
               activeTurnId: null,
               activeTurnStartedAt: null,
+              pendingSend: null,
             },
           },
           runningThreadIds: state.runningThreadIds.filter((id) => id !== threadId),

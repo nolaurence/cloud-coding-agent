@@ -11,7 +11,17 @@ import {
   type TurnAttachment,
 } from "@cca/protocol";
 import { useApp } from "../lib/store";
-import { NEW_CHAT_DRAFT_KEY } from "../lib/composerDrafts";
+import { NEW_CHAT_DRAFT_KEY, threadComposerDraftKey } from "../lib/composerDrafts";
+import {
+  finalizeSentAttachments,
+  restoreFailedAttachments,
+  takeSentAttachments,
+  type ComposerAttachment,
+} from "../lib/composerAttachments";
+import {
+  registerOptimisticImagePreview,
+  revokeOptimisticImagePreview,
+} from "../lib/optimisticAttachments";
 import { sortSidebarWorkspaces } from "../lib/workspaceOrder";
 import { BrandLogo } from "../components/BrandLogo";
 import { Composer } from "../components/Composer";
@@ -40,6 +50,9 @@ export function NewChatPage() {
   const models = useApp((s) => s.models);
   const createWorkspace = useApp((s) => s.createWorkspace);
   const createThread = useApp((s) => s.createThread);
+  const sendMessage = useApp((s) => s.sendMessage);
+  const clearComposerDraft = useApp((s) => s.clearComposerDraft);
+  const setComposerDraft = useApp((s) => s.setComposerDraft);
   const navigate = useNavigate();
   const [projectId, setProjectId] = useState<string>("");
   const [model, setModel] = useState<ModelRef | undefined>(undefined);
@@ -144,7 +157,11 @@ export function NewChatPage() {
     return "";
   };
 
-  const onSend = async (text: string, attachments: TurnAttachment[]) => {
+  const onSend = async (
+    text: string,
+    attachments: TurnAttachment[],
+    sentDraftAttachments: readonly ComposerAttachment[] = [],
+  ) => {
     if (!effectiveProjectId || creating) return;
     const issue = dshModelIssue();
     if (issue) {
@@ -153,14 +170,42 @@ export function NewChatPage() {
     }
     setRuntimeError("");
     setCreating(true);
+    const rawDraftText = useApp.getState().composerDrafts[NEW_CHAT_DRAFT_KEY] ?? text;
     try {
+      // 先仅创建会话元数据并立刻跳转，首条消息以乐观方式直接显示在新会话对话流中。
       const thread = await createThread(
         effectiveProjectId,
         effectiveModel,
         agentMode,
         permissionMode,
-        { text, attachments },
+        undefined,
         runtime,
+      );
+      const registeredImageIds: string[] = [];
+      for (const item of sentDraftAttachments) {
+        if (item.kind === "image" && item.uploaded?.imageId) {
+          registerOptimisticImagePreview(item.uploaded.imageId, item.file);
+          registeredImageIds.push(item.uploaded.imageId);
+        }
+      }
+      clearComposerDraft(NEW_CHAT_DRAFT_KEY, rawDraftText);
+      takeSentAttachments(NEW_CHAT_DRAFT_KEY, sentDraftAttachments);
+
+      const targetDraftKey = threadComposerDraftKey(thread.id);
+      const sending = sendMessage(thread.id, text, attachments);
+      void sending.then(
+        () => {
+          finalizeSentAttachments(sentDraftAttachments);
+        },
+        () => {
+          for (const imageId of registeredImageIds) {
+            revokeOptimisticImagePreview(imageId);
+          }
+          if (!useApp.getState().composerDrafts[targetDraftKey]) {
+            setComposerDraft(targetDraftKey, rawDraftText);
+          }
+          restoreFailedAttachments(targetDraftKey, sentDraftAttachments);
+        },
       );
       navigate(`/thread/${thread.id}`);
     } catch (error) {
@@ -273,7 +318,9 @@ export function NewChatPage() {
                 draftKey={NEW_CHAT_DRAFT_KEY}
                 projectId={effectiveProjectId}
                 running={creating}
-                onSend={(text, attachments) => onSend(text, attachments)}
+                onSend={(text, attachments, sentDraftAttachments) =>
+                  onSend(text, attachments, sentDraftAttachments)
+                }
                 autoFocus
                 placeholder="描述你的编码任务，@ 引用文件，/ 使用技能"
                 footerError={runtimeError || undefined}

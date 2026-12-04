@@ -127,6 +127,8 @@ export class Hub {
     }
   });
   private archiveSweepTimer: NodeJS.Timeout | null = null;
+  private nativeModelsCache: { models: ModelOption[]; expiresAt: number } | null = null;
+  private nativeModelsRefresh: Promise<ModelOption[]> | null = null;
 
   constructor() {
     this.manager.onThreadEvent((threadId, event) => {
@@ -553,19 +555,42 @@ export class Hub {
     }
   }
 
-  private async listModelOptions(settings: AppSettings = store.settings): Promise<ModelOption[]> {
-    let models: Awaited<ReturnType<CopilotManager["listModels"]>> = [];
-    try {
-      models = await this.manager.listModels();
-    } catch {
-      // Configured providers remain usable when native Codex authentication is unavailable.
+  private async listNativeCodexModels(refresh = false): Promise<ModelOption[]> {
+    const now = Date.now();
+    if (!refresh && this.nativeModelsCache && this.nativeModelsCache.expiresAt > now) {
+      return this.nativeModelsCache.models;
     }
-    const copilotModels: ModelOption[] = models.map((model) => ({
-      ref: { providerId: DEFAULT_MODEL_PROVIDER_ID, modelId: model.id },
-      label: `Codex / ${model.name ?? model.id}`,
-      supportedReasoningEfforts: model.supportedReasoningEfforts,
-      defaultReasoningEffort: model.defaultReasoningEffort,
-    }));
+    if (!this.nativeModelsRefresh) {
+      const task = (async (): Promise<ModelOption[]> => {
+        let models: Awaited<ReturnType<CopilotManager["listModels"]>> = [];
+        try {
+          models = await this.manager.listModels();
+        } catch {
+          // Configured providers remain usable when native Codex authentication is unavailable.
+        }
+        const options: ModelOption[] = models.map((model) => ({
+          ref: { providerId: DEFAULT_MODEL_PROVIDER_ID, modelId: model.id },
+          label: `Codex / ${model.name ?? model.id}`,
+          supportedReasoningEfforts: model.supportedReasoningEfforts,
+          defaultReasoningEffort: model.defaultReasoningEffort,
+        }));
+        this.nativeModelsCache = { models: options, expiresAt: Date.now() + 5 * 60_000 };
+        return options;
+      })();
+      this.nativeModelsRefresh = task;
+      const clear = () => {
+        if (this.nativeModelsRefresh === task) this.nativeModelsRefresh = null;
+      };
+      void task.then(clear, clear);
+    }
+    return this.nativeModelsRefresh;
+  }
+
+  private async listModelOptions(
+    settings: AppSettings = store.settings,
+    options: { refresh?: boolean } = {},
+  ): Promise<ModelOption[]> {
+    const copilotModels = await this.listNativeCodexModels(options.refresh === true);
     const configuredModels = flattenModels(settings, copilotModels);
     return [...configuredModels, ...copilotModels];
   }
@@ -725,8 +750,20 @@ export class Hub {
             const requestedModel = msg.model ?? store.settings.defaultModel;
             let model = requestedModel;
             if (requestedModel) {
-              const modelOptions = await this.listModelOptions();
-              if (store.normalizeStoredReasoningEfforts(modelOptions)) {
+              const configuredOptions = flattenModels(store.settings);
+              const configuredOption = configuredOptions.find(
+                (candidate) =>
+                  candidate.ref.providerId === requestedModel.providerId &&
+                  candidate.ref.modelId === requestedModel.modelId,
+              );
+              const needsNativeDiscovery =
+                requestedModel.providerId === DEFAULT_MODEL_PROVIDER_ID ||
+                (requestedModel.reasoningEffort !== undefined &&
+                  configuredOption?.supportedReasoningEfforts === undefined);
+              const modelOptions = needsNativeDiscovery
+                ? await this.listModelOptions()
+                : configuredOptions;
+              if (needsNativeDiscovery && store.normalizeStoredReasoningEfforts(modelOptions)) {
                 this.broadcastSettings();
                 this.broadcastShell();
               }
@@ -1339,7 +1376,7 @@ export class Hub {
           break;
         }
         case "models.list": {
-          const models = await this.listModelOptions();
+          const models = await this.listModelOptions(store.settings, { refresh: true });
           if (store.normalizeStoredReasoningEfforts(models)) {
             this.broadcastSettings();
             this.broadcastShell();

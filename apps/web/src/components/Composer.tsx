@@ -13,7 +13,14 @@ import {
 } from "lucide-react";
 import { DropdownMenu, Popover } from "radix-ui";
 import { buildFileMentionPayload } from "../lib/composerDrafts";
-import { useComposerAttachments } from "../lib/composerAttachments";
+import {
+  useComposerAttachments,
+  type ComposerAttachment,
+} from "../lib/composerAttachments";
+import {
+  registerOptimisticImagePreview,
+  revokeOptimisticImagePreview,
+} from "../lib/optimisticAttachments";
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ContextBreakdownPanel } from "./ContextBreakdownPanel";
 import type { ContextCompactionResult, ContextUsage, TurnAttachment } from "@cca/protocol";
@@ -210,6 +217,7 @@ export function Composer({
   onSend: (
     text: string,
     attachments: TurnAttachment[],
+    draftAttachments?: readonly ComposerAttachment[],
   ) => void | Promise<void>;
   onInterrupt?: () => void | Promise<void>;
   onCompact?: () => ContextCompactionResult | Promise<ContextCompactionResult>;
@@ -235,7 +243,15 @@ export function Composer({
   const [compacting, setCompacting] = useState(false);
   const [submitError, setSubmitError] = useState("");
   const [submitNotice, setSubmitNotice] = useState("");
-  const { attachments: draftAttachments, addFiles, removeAttachment, retryAttachment, clearSentAttachments, invalidateAttachments } = useComposerAttachments(draftKey);
+  const {
+    attachments: draftAttachments,
+    addFiles,
+    removeAttachment,
+    retryAttachment,
+    takeSentAttachments,
+    finalizeSentAttachments,
+    restoreFailedAttachments,
+  } = useComposerAttachments(draftKey);
   const uploadsPending = draftAttachments.some((item) => item.status !== "ready");
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
@@ -244,6 +260,7 @@ export function Composer({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const focusAfterMenuRef = useRef(false);
+  const submittingRef = useRef(false);
   const completionId = useId();
 
   const project = projects.find((candidate) => candidate.id === projectId);
@@ -416,7 +433,7 @@ export function Composer({
   };
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || submittingRef.current) return;
     const commandText = text.trim();
     if (/^\/compact(?:\s|$)/.test(commandText)) {
       if (!onCompact) {
@@ -438,19 +455,54 @@ export function Composer({
         : "附件正在上传，请稍候");
       return;
     }
-    const uploadedAttachments = draftAttachments.flatMap((item) => item.uploaded ? [item.uploaded] : []);
-    setSubmitting(true);
+    const sentText = text;
+    const sentAttachments = draftAttachments;
+    const uploadedAttachments = sentAttachments.flatMap((item) => item.uploaded ? [item.uploaded] : []);
+    const payloadAttachments = [...attachments, ...uploadedAttachments];
     setSubmitError("");
     setSubmitNotice("");
-    try {
-      await onSend(prompt, [...attachments, ...uploadedAttachments]);
-      clearComposerDraft(draftKey, text);
+
+    // 已有会话采用乐观发送：立刻清空输入框并把用户消息推入对话流，失败再回滚草稿与附件。
+    if (threadId) {
+      submittingRef.current = true;
+      const registeredImageIds: string[] = [];
+      for (const item of sentAttachments) {
+        if (item.kind === "image" && item.uploaded?.imageId) {
+          registerOptimisticImagePreview(item.uploaded.imageId, item.file);
+          registeredImageIds.push(item.uploaded.imageId);
+        }
+      }
+      clearComposerDraft(draftKey, sentText);
       setTrigger(null);
-      clearSentAttachments(draftAttachments);
+      takeSentAttachments(sentAttachments);
+      try {
+        await onSend(prompt, payloadAttachments, sentAttachments);
+        finalizeSentAttachments(sentAttachments);
+      } catch (error) {
+        for (const imageId of registeredImageIds) {
+          revokeOptimisticImagePreview(imageId);
+        }
+        if (!useApp.getState().composerDrafts[draftKey]) {
+          setComposerDraft(draftKey, sentText);
+        }
+        restoreFailedAttachments(sentAttachments);
+        setSubmitError(error instanceof Error ? error.message : "消息发送失败");
+      } finally {
+        submittingRef.current = false;
+      }
+      return;
+    }
+
+    // 新对话页由页面负责创建会话、交接草稿并秒跳到目标会话页。
+    submittingRef.current = true;
+    setSubmitting(true);
+    try {
+      await onSend(prompt, payloadAttachments, sentAttachments);
+      setTrigger(null);
     } catch (error) {
-      invalidateAttachments(draftAttachments);
       setSubmitError(error instanceof Error ? error.message : "消息发送失败");
     } finally {
+      submittingRef.current = false;
       setSubmitting(false);
     }
   };
