@@ -226,21 +226,21 @@ export function Sidebar({
   );
 
   return (
-    <aside className="flex h-full w-full min-w-0 shrink-0 flex-col border-r-[0.5px] border-line-3 bg-panel px-3 py-1.5 md:w-[280px]">
-      <div className="window-drag-region -mx-1 flex h-[60px] shrink-0 items-center gap-2 pl-1 pr-0">
-        <BrandLogo className="size-6 shrink-0" />
-        <span className="min-w-0 flex-1 truncate text-[17px] leading-6 tracking-[0.02em] text-label-1">{appName}</span>
+    <aside className="flex h-full w-full min-w-0 shrink-0 flex-col border-r border-sidebar-border bg-sidebar px-2.5 text-sidebar-foreground md:w-[272px]">
+      <div className="window-drag-region flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-2 px-1">
+        <BrandLogo className="size-5 shrink-0" />
+        <span className="min-w-0 flex-1 truncate text-sm font-medium tracking-tight text-sidebar-foreground">{appName}</span>
         {!connected && (
-          <WifiOff className="size-3.5 shrink-0 text-[var(--ds-label-caption)]" aria-label="正在连接服务器" />
+          <WifiOff className="size-3.5 shrink-0 text-sidebar-muted-foreground" aria-label="正在连接服务器" />
         )}
         {onClose && (
           <button
             type="button"
             aria-label="关闭侧栏"
-            className="window-no-drag flex size-7 shrink-0 items-center justify-center rounded-[8px] text-label-2 transition-colors hover:bg-hover hover:text-label-1"
+            className="window-no-drag flex size-7 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             onClick={onClose}
           >
-            <X className="size-4" strokeWidth={1.8} />
+            <X className="size-4" strokeWidth={1.75} />
           </button>
         )}
       </div>
@@ -248,77 +248,77 @@ export function Sidebar({
       <div className="shrink-0 pb-2">
         <button
           type="button"
-          className="flex h-[38px] w-full items-center justify-center gap-1.5 rounded-[12px] border-[0.5px] border-line-3 bg-elevated px-3 text-[14px] font-medium leading-[22px] text-label-1 transition-colors hover:bg-hover-solid"
+          className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 text-[13px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover dark:bg-sidebar-control-surface/70 dark:hover:bg-sidebar-row-active"
           onClick={() => {
             navigate("/");
             onNavigate?.();
           }}
         >
-          <SquarePen className="size-3.5 shrink-0" strokeWidth={1.8} />
+          <SquarePen className="size-3.5 shrink-0 text-sidebar-muted-foreground" strokeWidth={1.75} />
           <span className="truncate">新聊天</span>
         </button>
       </div>
 
-      <div className="flex h-9 shrink-0 items-center gap-1 pr-0.5 pl-2">
-        <span className="min-w-0 flex-1 text-[12px] font-medium leading-5 text-label-3">工作区</span>
+      <div className="flex h-8 shrink-0 items-center gap-0.5 pl-2 pr-0.5">
+        <span className="min-w-0 flex-1 text-xs font-medium text-sidebar-muted-foreground">工作区</span>
         <button
           type="button"
           aria-label="搜索会话"
           title="搜索会话"
           aria-pressed={searchOpen}
           className={cn(
-            "flex size-7 shrink-0 items-center justify-center rounded-[8px] transition-colors hover:bg-hover hover:text-label-1",
-            searchOpen ? "bg-hover text-label-1" : "text-label-3",
+            "flex size-7 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+            searchOpen ? "bg-sidebar-row-active text-sidebar-foreground" : "text-sidebar-muted-foreground",
           )}
           onClick={() => {
             setSearchOpen((open) => !open);
             if (searchOpen) setQuery("");
           }}
         >
-          <Search className="size-4" strokeWidth={1.8} />
+          <Search className="size-3.5" strokeWidth={1.75} />
         </button>
         <button
           type="button"
           aria-label="创建工作区"
           title="创建工作区"
-          className="flex size-7 shrink-0 items-center justify-center rounded-[8px] text-label-3 transition-colors hover:bg-hover hover:text-label-1"
+          className="flex size-7 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
           onClick={() => setAddOpen(true)}
         >
-          <FolderPlus className="size-4" strokeWidth={1.8} />
+          <FolderPlus className="size-3.5" strokeWidth={1.75} />
         </button>
       </div>
 
       {searchOpen && (
-        <div className="mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-[10px] border-[0.5px] border-line-3 px-2 focus-within:border-[var(--ds-label-caption)]">
-          <Search className="size-3.5 shrink-0 text-label-caption" strokeWidth={1.8} />
+        <div className="mb-1.5 flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-border bg-background/60 px-2 focus-within:border-ring/70 focus-within:ring-1 focus-within:ring-ring/40">
+          <Search className="size-3.5 shrink-0 text-sidebar-muted-foreground" strokeWidth={1.75} />
           <input
             autoFocus
             value={query}
             onChange={(event) => setQuery(event.target.value)}
             placeholder="搜索会话"
             aria-label="搜索会话"
-            className="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-label-1 outline-none placeholder:text-label-3"
+            className="min-w-0 flex-1 bg-transparent text-xs leading-5 text-sidebar-foreground outline-none placeholder:text-sidebar-muted-foreground/80"
           />
           {query && (
             <button
               type="button"
               aria-label="清空搜索"
-              className="flex size-4 shrink-0 items-center justify-center rounded-[4px] text-label-3 hover:text-label-1"
+              className="flex size-4 shrink-0 items-center justify-center rounded-sm text-sidebar-muted-foreground hover:text-sidebar-foreground"
               onClick={() => setQuery("")}
             >
-              <X className="size-3" strokeWidth={1.8} />
+              <X className="size-3" strokeWidth={1.75} />
             </button>
           )}
         </div>
       )}
 
       {actionError && (
-        <div role="alert" className="mx-1 mb-1.5 rounded-[8px] bg-red-50 px-2 py-1.5 text-[12px] leading-4 text-red-700 dark:bg-red-950/40 dark:text-red-300">
+        <div role="alert" className="mx-1 mb-1.5 rounded-md border border-destructive/20 bg-destructive/10 px-2 py-1.5 text-xs leading-4 text-destructive">
           {actionError}
         </div>
       )}
 
-      <div className="min-h-0 flex-1 overflow-y-auto pb-3">
+      <div className="sidebar-scroll -mx-2.5 min-h-0 flex-1 overflow-y-auto pl-2.5 pr-1.5 pb-3 [scrollbar-gutter:stable]">
         {visibleProjects.map((project) => {
             const matchedThreads = projectThreadMap.get(project.id) ?? [];
             const collapsed = !keyword && collapsedProjects.has(project.id);
@@ -369,7 +369,7 @@ export function Sidebar({
                     aria-keyshortcuts="Alt+ArrowUp Alt+ArrowDown"
                     title={`${project.name}（拖动排序，或按 Alt + ↑ / ↓ 移动）`}
                     draggable={projects.length > 1}
-                    className="flex h-[34px] w-full cursor-grab items-center gap-1.5 rounded-[12px] py-0 pl-2 pr-8 text-left text-[14px] leading-5 text-label-1 transition-colors hover:bg-hover active:cursor-grabbing"
+                    className="flex h-8 w-full cursor-grab items-center gap-2 rounded-md py-0 pl-2 pr-8 text-left text-[13px] font-medium leading-5 text-sidebar-foreground/90 transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground active:cursor-grabbing"
                     onClick={() => toggleProject(project.id)}
                     onDragStart={(event) => {
                       event.dataTransfer.effectAllowed = "move";
@@ -390,10 +390,10 @@ export function Sidebar({
                       if (target) reorderWorkspaces(project.id, target.id, movingUp ? "before" : "after");
                     }}
                   >
-                    <span className="relative flex size-4 shrink-0 items-center justify-center text-[var(--ds-label-caption)]">
+                    <span className="relative flex size-4 shrink-0 items-center justify-center text-sidebar-muted-foreground">
                       <Folder
-                        className="size-4 transition-opacity group-hover/workspace:opacity-0"
-                        strokeWidth={1.6}
+                        className="size-3.5 transition-opacity group-hover/workspace:opacity-0"
+                        strokeWidth={1.75}
                       />
                       {collapsed ? (
                         <ChevronRight className="absolute size-3.5 opacity-0 transition-opacity group-hover/workspace:opacity-100" />
@@ -405,8 +405,8 @@ export function Sidebar({
                     {projects.length > 1 && (
                       <GripVertical
                         aria-hidden="true"
-                        className="size-3.5 shrink-0 text-label-3 opacity-0 transition-opacity group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100"
-                        strokeWidth={1.8}
+                        className="size-3.5 shrink-0 text-sidebar-muted-foreground opacity-0 transition-opacity group-hover/workspace:opacity-100 group-focus-within/workspace:opacity-100"
+                        strokeWidth={1.75}
                       />
                     )}
                   </button>
@@ -414,10 +414,10 @@ export function Sidebar({
                     type="button"
                     aria-label={`移除工作区 ${project.name}`}
                     title="移除工作区"
-                    className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-label-3 opacity-0 transition-colors hover:bg-hover hover:text-label-1 group-hover/workspace:opacity-100"
+                    className="absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-sidebar-muted-foreground opacity-0 transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground group-hover/workspace:opacity-100"
                     onClick={() => setConfirmTarget({ kind: "project", id: project.id, name: project.name })}
                   >
-                    <Trash2 className="size-3.5" strokeWidth={1.8} />
+                    <Trash2 className="size-3.5" strokeWidth={1.75} />
                   </button>
                 </div>
                 {!collapsed && projectThreads.map((thread) => renderThread(thread, { manage: thread.access === "owner" }))}
@@ -425,25 +425,25 @@ export function Sidebar({
                   <button
                     type="button"
                     aria-expanded={expanded}
-                    className="flex h-7 w-full items-center gap-1 rounded-[10px] py-1 pl-[30px] pr-2 text-left text-[12px] leading-5 text-label-3 transition-colors hover:bg-hover hover:text-label-1"
+                    className="flex h-7 w-full items-center gap-1 rounded-md py-1 pl-[28px] pr-2 text-left text-xs leading-5 text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
                     onClick={() => toggleExpanded(project.id)}
                   >
                     {expanded
-                      ? <><ChevronUp className="size-3.5" strokeWidth={1.8} />收起</>
-                      : <><ChevronDown className="size-3.5" strokeWidth={1.8} />显示更多（{hiddenCount}）</>}
+                      ? <><ChevronUp className="size-3.5" strokeWidth={1.75} />收起</>
+                      : <><ChevronDown className="size-3.5" strokeWidth={1.75} />显示更多（{hiddenCount}）</>}
                   </button>
                 )}
                 {!collapsed && matchedThreads.length === 0 && !keyword && (
-                  <div className="px-2 py-1 pl-[30px] text-[12px] leading-5 text-label-3">还没有会话</div>
+                  <div className="px-2 py-1 pl-[28px] text-xs leading-5 text-sidebar-muted-foreground/75">还没有会话</div>
                 )}
               </section>
             );
           })}
 
         {sharedThreads.length > 0 && (
-          <section className="mt-1 border-t border-line-2 pt-2">
-            <div className="flex h-9 items-center gap-1.5 px-2 text-[12px] font-medium leading-5 text-label-3">
-              <MessagesSquare className="size-3.5" strokeWidth={1.8} />
+          <section className="mt-1 border-t border-sidebar-border pt-2">
+            <div className="flex h-8 items-center gap-1.5 px-2 text-xs font-medium leading-5 text-sidebar-muted-foreground">
+              <MessagesSquare className="size-3.5" strokeWidth={1.75} />
               共享会话
             </div>
             {sharedThreads.map((thread) => renderThread(thread, { manage: false }))}
@@ -452,11 +452,11 @@ export function Sidebar({
 
         {projects.length === 0 && sharedThreads.length === 0 && (
           <div className="flex flex-col items-center gap-2 px-4 pt-16 text-center">
-            <FolderPlus className="size-5 text-label-caption" strokeWidth={1.6} />
-            <p className="text-[13px] leading-5 text-label-3">还没有工作区</p>
+            <FolderPlus className="size-5 text-sidebar-muted-foreground/70" strokeWidth={1.6} />
+            <p className="text-xs leading-5 text-sidebar-muted-foreground">还没有工作区</p>
             <button
               type="button"
-              className="text-[13px] leading-5 text-[var(--ds-link)] hover:underline"
+              className="text-xs font-medium leading-5 text-info-foreground hover:underline"
               onClick={() => setAddOpen(true)}
             >
               创建工作区
@@ -465,33 +465,33 @@ export function Sidebar({
         )}
 
         {keyword && visibleProjectCount === 0 && sharedThreads.length === 0 && (
-          <div className="px-2 py-6 text-center text-[12px] leading-5 text-label-3">
+          <div className="px-2 py-6 text-center text-xs leading-5 text-sidebar-muted-foreground">
             没有匹配的会话
           </div>
         )}
       </div>
 
-      <div className="shrink-0 pb-0.5 pt-1">
-        <div className="flex h-9 items-center gap-2 rounded-[12px] px-2 text-[14px] leading-5 text-label-1 transition-colors hover:bg-hover">
-          <User className="size-4 shrink-0 text-label-3" strokeWidth={1.8} />
+      <div className="shrink-0 border-t border-sidebar-border py-1.5">
+        <div className="flex h-8 items-center gap-2 rounded-md px-2 text-[13px] leading-5 text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover">
+          <User className="size-3.5 shrink-0 text-sidebar-muted-foreground" strokeWidth={1.75} />
           <span className="min-w-0 flex-1 truncate">{user?.username}</span>
           {user?.role === "admin" && (
             <span title="管理员" className="flex size-4 shrink-0 items-center justify-center">
-              <ShieldCheck className="size-3.5 text-[var(--ds-link)]" strokeWidth={1.8} />
+              <ShieldCheck className="size-3.5 text-info-foreground" strokeWidth={1.75} />
             </span>
           )}
           <button
             type="button"
             aria-label="退出登录"
             title="退出登录"
-            className="flex size-7 shrink-0 items-center justify-center rounded-[8px] text-label-3 transition-colors hover:bg-hover hover:text-label-1"
+            className="flex size-6 shrink-0 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground"
             onClick={() => {
               logout();
               navigate("/");
               onNavigate?.();
             }}
           >
-            <LogOut className="size-4" strokeWidth={1.8} />
+            <LogOut className="size-3.5" strokeWidth={1.75} />
           </button>
         </div>
       </div>

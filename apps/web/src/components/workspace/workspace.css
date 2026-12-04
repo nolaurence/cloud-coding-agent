@@ -1,9 +1,5 @@
 .workspace-terminal {
-  background: #fff;
-}
-
-.dark .workspace-terminal {
-  background: #09090b;
+  background: var(--background);
 }
 
 .workspace-terminal .xterm {
@@ -14,22 +10,13 @@
 /* xterm.css 默认黑色背景且按需加载、优先级相同,需提高选择器优先级压过它 */
 .workspace-terminal .xterm .xterm-viewport {
   background-color: transparent;
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
 
 .workspace-terminal .xterm .composition-view {
-  background: #fff;
-  color: #27272a;
-}
-
-.dark .workspace-terminal .xterm .composition-view {
-  background: #09090b;
-  color: #e4e4e7;
-}
-
-.dark .workspace-terminal .xterm .xterm-viewport {
-  scrollbar-color: #52525b transparent;
+  background: var(--background);
+  color: var(--foreground);
 }
 
 .workspace-terminal .xterm-helper-textarea:focus {
@@ -37,8 +24,8 @@
 }
 
 .workspace-file-editor {
-  background: #fff;
-  scrollbar-color: #d4d4d8 transparent;
+  background: var(--background);
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
 
@@ -49,16 +36,11 @@
   min-height: 100%;
 }
 
-.dark .workspace-file-editor {
-  background: #09090b;
-  scrollbar-color: #52525b transparent;
-}
-
 .workspace-diff-viewer {
   display: block;
   height: 100%;
   background: var(--background);
-  scrollbar-color: #d4d4d8 transparent;
+  scrollbar-color: var(--app-scrollbar-thumb) transparent;
   scrollbar-width: thin;
 }
 
@@ -66,10 +48,6 @@
 .workspace-diff-viewer diffs-container {
   display: block;
   min-width: 100%;
-}
-
-.dark .workspace-diff-viewer {
-  scrollbar-color: #52525b transparent;
 }
 
 .git-workspace {

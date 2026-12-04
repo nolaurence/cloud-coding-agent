@@ -199,7 +199,7 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
   return <aside aria-label="会话概览" className={`flex min-h-0 flex-col ${inline ? "max-h-full" : "h-full bg-background"}`}>
     <div className={`min-h-0 overflow-y-auto [scrollbar-width:thin] ${inline ? "" : "flex-1 p-3"}`}>
       {error && <p role="alert" className="mb-2 rounded-lg border border-destructive/20 p-2 text-[12px] text-destructive">{error}</p>}
-      <div data-slot="overview-surface" className="divide-y divide-line-2 overflow-hidden rounded-xl border border-line-2 bg-background shadow-[0_1px_4px_rgb(0_0_0/0.06)] dark:shadow-none">
+      <div data-slot="overview-surface" className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card/40">
       <OverviewSection title="当前概况" actions={
         <>
           <span title={status} aria-label={status} className="flex size-7 items-center justify-center text-label-3"><Activity className={`size-3.5 ${running ? "animate-pulse text-label-1" : ""}`} /></span>

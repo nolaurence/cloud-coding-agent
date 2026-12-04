@@ -216,7 +216,7 @@ export function ChatView({
           className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain [scrollbar-gutter:stable]"
         >
           <div
-            className="mx-auto flex min-h-full w-full max-w-[min(100%,calc(clamp(680px,64%,920px)+32px))] flex-col gap-4 px-4 pt-4"
+            className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 px-4 pt-5"
             style={{ paddingBottom: Math.max(24, bottomInset + 16) }}
           >
             {selectedSubagent ? (
@@ -237,8 +237,10 @@ export function ChatView({
                 {blocks.map((block) => {
                   if (block.kind === "system") {
                     return (
-                      <div key={block.id} className="py-2 text-center text-[12px] leading-5 text-label-3">
-                        {block.message.text}
+                      <div key={block.id} className="flex items-center gap-3 py-1 text-xs text-muted-foreground">
+                        <span aria-hidden="true" className="h-px flex-1 bg-border" />
+                        <span className="shrink-0">{block.message.text}</span>
+                        <span aria-hidden="true" className="h-px flex-1 bg-border" />
                       </div>
                     );
                   }
@@ -299,7 +301,7 @@ export function ChatView({
             type="button"
             aria-label="回到最新消息"
             title="回到最新消息"
-            className="absolute right-[max(16px,calc((100%-clamp(680px,64%,920px))/2))] z-10 flex size-[34px] items-center justify-center rounded-full border border-line-3 bg-elevated text-label-1 shadow-[0_4px_16px_rgb(0_0_0_/_10%)] transition-colors hover:bg-hover-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60"
+            className="absolute right-[max(16px,calc((100%-var(--chat-content-max-width))/2))] z-10 flex size-8 items-center justify-center rounded-full border border-border bg-popover/90 text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
             style={{ bottom: bottomInset + 16 }}
             onClick={scrollToBottom}
           >

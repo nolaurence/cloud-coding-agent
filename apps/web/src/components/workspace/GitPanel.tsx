@@ -416,9 +416,9 @@ export function GitPanel({
       </div>
 
       {error ? (
-        <div className="shrink-0 border-b border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300">{error}</div>
+        <div className="shrink-0 border-b border-destructive/20 bg-destructive/10 px-3 py-2 text-xs text-destructive">{error}</div>
       ) : notice ? (
-        <div className="shrink-0 border-b border-emerald-200 bg-emerald-50 px-3 py-2 text-xs text-emerald-700 dark:border-emerald-950 dark:bg-emerald-950/30 dark:text-emerald-300">{notice}</div>
+        <div className="shrink-0 border-b border-emerald-500/20 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300">{notice}</div>
       ) : null}
 
       {view === "changes" ? (
@@ -548,7 +548,7 @@ function GitFileRow({
   const previewStaged = Boolean(file.staged && !file.unstaged);
 
   return (
-    <div className={cn("flex w-full items-center px-2 hover:bg-muted/70", selectedStaged !== undefined && "bg-muted")}>
+    <div className={cn("mx-1 flex items-center rounded-md px-2 transition-colors hover:bg-accent/60", selectedStaged !== undefined && "bg-accent")}>
       {editable && (
         <input
           type="checkbox"
@@ -698,7 +698,7 @@ function CommitRow({ row, selected, onSelect }: { row: GitGraphRow; selected: bo
   }, []);
 
   return (
-    <div ref={rowRef} className={cn("relative flex w-full items-stretch px-2 py-2 text-left hover:bg-muted/60", selected && "bg-muted")}>
+    <div ref={rowRef} className={cn("relative flex w-full items-stretch px-2 py-2 text-left transition-colors hover:bg-accent/60", selected && "bg-accent")}>
       <svg width={graphWidth} height={rowHeight} className="pointer-events-none absolute left-2 top-0 overflow-visible" aria-hidden="true">
         {row.passingLanes.map((lane) => (
           <line key={`passing-${lane}`} x1={laneX(lane)} y1="0" x2={laneX(lane)} y2={rowHeight} stroke={GRAPH_COLORS[lane % GRAPH_COLORS.length]} strokeWidth="1.5" opacity="0.65" />

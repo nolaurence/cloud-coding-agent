@@ -73,65 +73,65 @@ export function ImagePreviewPanel({ image }: { image: ImagePreviewTarget }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-background">
-      <div className="flex min-h-11 shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 py-1.5">
-        <div className="min-w-28 flex-1 truncate px-1.5 text-xs text-muted-foreground" title={image.displayName}>
+      <div className="flex min-h-9 shrink-0 flex-wrap items-center gap-1 border-b border-border px-2 py-1">
+        <div className="min-w-28 flex-1 truncate px-1 text-xs text-muted-foreground" title={image.displayName}>
           {image.displayName}
         </div>
         <div className="flex shrink-0 items-center gap-0.5">
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon-xs"
             disabled={!naturalSize || scale <= MIN_SCALE}
             aria-label="缩小图片"
             title="缩小"
             onClick={() => zoomBy(0.8)}
           >
-            <ZoomOut className="h-4 w-4" />
+            <ZoomOut className="size-3.5" />
           </Button>
-          <span className="w-12 text-center text-[11px] tabular-nums text-muted-foreground">
+          <span className="w-11 text-center text-[11px] tabular-nums text-muted-foreground">
             {Math.round(scale * 100)}%
           </span>
           <Button
             type="button"
             variant="ghost"
-            size="icon-sm"
+            size="icon-xs"
             disabled={!naturalSize || scale >= MAX_SCALE}
             aria-label="放大图片"
             title="放大"
             onClick={() => zoomBy(1.25)}
           >
-            <ZoomIn className="h-4 w-4" />
+            <ZoomIn className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant={fitToViewport ? "secondary" : "ghost"}
-            size="icon-sm"
+            size="icon-xs"
             disabled={!naturalSize}
             aria-label="使图片适应窗口"
             aria-pressed={fitToViewport}
             title="适应窗口"
             onClick={fitImage}
           >
-            <Maximize2 className="h-4 w-4" />
+            <Maximize2 className="size-3.5" />
           </Button>
           <Button
             type="button"
             variant={originalSizeActive ? "secondary" : "ghost"}
-            size="icon-sm"
+            size="icon-xs"
             disabled={!naturalSize}
             aria-label="按原始大小显示图片"
             aria-pressed={originalSizeActive}
             title="原始大小"
             onClick={showOriginalSize}
           >
-            <Scan className="h-4 w-4" />
+            <Scan className="size-3.5" />
           </Button>
         </div>
       </div>
       <div
         ref={viewportRef}
-        className="min-h-0 flex-1 overflow-auto bg-zinc-100/70 dark:bg-zinc-900/70"
+        className="min-h-0 flex-1 overflow-auto bg-muted/60"
         onWheel={(event) => {
           if (!event.ctrlKey && !event.metaKey) return;
           event.preventDefault();

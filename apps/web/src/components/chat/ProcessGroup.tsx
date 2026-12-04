@@ -56,7 +56,7 @@ export function ProcessEntries({
     }
   }
 
-  return <div className="flex min-w-0 flex-col gap-2">{rows}</div>;
+  return <div className="flex min-w-0 flex-col gap-0.5">{rows}</div>;
 }
 
 /** 回合过程行的标题:24px 行高,[图标] 标题 [点] 摘要。 */
@@ -79,7 +79,7 @@ function ProcessGroupHeader({
 }) {
   const content = (
     <>
-      <span className="relative flex size-4 shrink-0 items-center justify-center text-label-3">
+      <span className="relative flex size-5 shrink-0 items-center justify-center text-muted-foreground">
         <span className={cn("transition-opacity duration-100", onToggle && (
           open ? "opacity-0" : "group-hover/process:opacity-0 group-focus-visible/process:opacity-0"
         ))}>
@@ -98,29 +98,29 @@ function ProcessGroupHeader({
       </span>
       <span
         className={cn(
-          "min-w-0 truncate text-[13px] leading-6 text-label-2 transition-colors",
+          "min-w-0 truncate text-sm leading-relaxed text-secondary-label transition-colors",
           running && "text-shimmer",
-          onToggle && "group-hover/process:text-label-1",
+          onToggle && "group-hover/process:text-foreground",
         )}
       >
         {label}
       </span>
       {detail && (
         <>
-          <span aria-hidden="true" className="mx-2 size-0.5 shrink-0 rounded-full bg-label-caption" />
-          <span className="min-w-0 flex-1 truncate text-[13px] leading-6 text-label-3">{detail}</span>
+          <span aria-hidden="true" className="mx-1 size-0.5 shrink-0 rounded-full bg-muted-foreground/50" />
+          <span className="min-w-0 flex-1 truncate text-xs leading-relaxed text-muted-foreground/80">{detail}</span>
         </>
       )}
     </>
   );
-  const className = "group/process flex h-6 w-full min-w-0 select-none items-center gap-1.5 text-left";
+  const className = "group/process flex min-h-6 w-full min-w-0 select-none items-center gap-1.5 rounded-md px-0.5 py-0.5 text-left transition-colors";
   return onToggle ? (
     <button
       type="button"
       aria-expanded={open}
       aria-controls={bodyId}
       onClick={onToggle}
-      className={cn(className, "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60")}
+      className={cn(className, "cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70")}
     >
       {content}
     </button>
@@ -139,13 +139,15 @@ export function WorkingIndicator({ startedAt }: { startedAt: number | null }) {
   }, [startedAt]);
 
   return (
-    <div
-      className="flex h-6 items-center text-[13px] leading-6 tabular-nums text-label-3"
-      aria-live="polite"
-    >
-      <span className="text-shimmer text-label-2">
-        {startedAt ? `已工作 ${formatDuration(now - startedAt)}` : "正在工作"}
-      </span>
+    <div className="border-b border-border/60 pb-2 pt-1">
+      <div
+        className="flex h-6 min-w-0 items-baseline gap-2 px-1 text-sm leading-relaxed tabular-nums text-muted-foreground"
+        aria-live="polite"
+      >
+        <span className="text-shimmer text-muted-foreground">
+          {startedAt ? `已工作 ${formatDuration(now - startedAt)}` : "正在工作…"}
+        </span>
+      </div>
     </div>
   );
 }
@@ -229,7 +231,7 @@ export const ToolProcessGroup = memo(function ToolProcessGroup({
           updateEdges();
         }}
         className={cn(
-          "tool-process-body mt-4 max-h-[min(400px,50vh)] overflow-y-auto [scrollbar-gutter:stable]",
+          "tool-process-body mt-1.5 max-h-[min(18rem,50dvh)] overflow-y-auto rounded-md ps-1 [scrollbar-gutter:stable]",
           !open && "hidden",
           edges.top && "tool-process-fade-top",
           edges.bottom && "tool-process-fade-bottom",

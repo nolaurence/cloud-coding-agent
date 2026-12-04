@@ -150,7 +150,7 @@ export function DiffViewer({
         </div>
       )}
       {renderable && (
-        <div className="flex h-9 shrink-0 items-center justify-end gap-1 border-b border-zinc-200 px-2 dark:border-zinc-800">
+        <div className="flex h-9 shrink-0 items-center justify-end gap-1 border-b border-border px-2">
           <Button
             type="button"
             variant={viewMode === "unified" ? "secondary" : "ghost"}
@@ -187,7 +187,7 @@ export function DiffViewer({
         </div>
       )}
       {renderable && unrenderedUntrackedCount > 0 && (
-        <details className="shrink-0 border-b border-zinc-200 bg-zinc-50 px-3 py-1.5 text-[11px] text-zinc-600 dark:border-zinc-800 dark:bg-zinc-900/50 dark:text-zinc-400">
+        <details className="shrink-0 border-b border-border bg-muted/50 px-3 py-1.5 text-[11px] text-muted-foreground">
           <summary className="cursor-pointer">
             另有 {unrenderedUntrackedCount} 个未跟踪文件无法生成文本差异
           </summary>
@@ -200,13 +200,13 @@ export function DiffViewer({
         </details>
       )}
       {!renderable ? (
-        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6 text-center text-xs text-zinc-500">
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6 text-center text-xs text-muted-foreground">
           {loading ? (
             "正在读取 Git 差异…"
           ) : untrackedTotal > 0 ? (
             <div className="max-w-full space-y-2">
               <p>没有可预览的 UTF-8 文本差异</p>
-              <div className="max-h-48 overflow-auto rounded-md border border-zinc-200 p-2 text-left font-mono dark:border-zinc-800">
+              <div className="max-h-48 overflow-auto rounded-md border border-border p-2 text-left font-mono">
                 {untrackedFiles.map((file) => <div key={file} className="truncate">{file}</div>)}
                 {untrackedTotal > untrackedFiles.length && (
                   <div>…另有 {untrackedTotal - untrackedFiles.length} 个文件</div>
@@ -219,8 +219,8 @@ export function DiffViewer({
         </div>
       ) : renderable.kind === "raw" ? (
         <div className="min-h-0 flex-1 overflow-auto p-2">
-          <p className="mb-2 text-[11px] text-zinc-500">{renderable.reason}</p>
-          <pre className={`rounded-md border border-zinc-200 p-3 font-mono text-[11px] leading-5 dark:border-zinc-800 ${wordWrap ? "whitespace-pre-wrap break-words" : "overflow-auto whitespace-pre"}`}>
+          <p className="mb-2 text-[11px] text-muted-foreground">{renderable.reason}</p>
+          <pre className={`rounded-md border border-border p-3 font-mono text-[11px] leading-5 ${wordWrap ? "whitespace-pre-wrap break-words" : "overflow-auto whitespace-pre"}`}>
             {renderable.text}
           </pre>
         </div>
@@ -246,7 +246,7 @@ export function DiffViewer({
               return (
                 <button
                   type="button"
-                  className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-zinc-500/10 ${fileColor(item.fileDiff)}`}
+                  className={`inline-flex size-5 shrink-0 items-center justify-center rounded-sm hover:bg-accent/60 ${fileColor(item.fileDiff)}`}
                   aria-label={collapsed ? `展开 ${filePath}` : `折叠 ${filePath}`}
                   aria-expanded={!collapsed}
                   onClick={(event) => {

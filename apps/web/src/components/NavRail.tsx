@@ -12,8 +12,8 @@ type RailItem = {
 
 function railItemClass(active: boolean) {
   return cn(
-    "flex size-9 items-center justify-center rounded-[12px] text-label-2 transition-colors hover:bg-hover hover:text-label-1",
-    active && "bg-hover text-label-1",
+    "flex size-8 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+    active && "bg-sidebar-row-active text-sidebar-foreground",
   );
 }
 
@@ -64,10 +64,9 @@ export function NavRail({
 
   return (
     <nav
-      className="flex h-full w-11 shrink-0 flex-col items-center gap-1 bg-panel px-1 pt-1.5 pb-2 max-md:border-r max-md:border-line-1 md:w-[52px] md:px-2"
+      className="flex h-full w-11 shrink-0 flex-col items-center gap-1 border-r border-sidebar-border bg-sidebar px-1 py-2.5 md:w-12 md:px-2"
       aria-label="主导航"
     >
-      <div className="flex w-full shrink-0 items-center justify-center pb-1" />
       {onToggleSidebar && (
         <button
           type="button"
@@ -77,7 +76,7 @@ export function NavRail({
           title={`${sidebarToggleLabel} (⌘B)`}
           onClick={onToggleSidebar}
         >
-          <SidebarIcon className="size-[18px]" strokeWidth={1.8} />
+          <SidebarIcon className="size-4" strokeWidth={1.75} />
         </button>
       )}
       {items.map((item) => (
@@ -89,7 +88,7 @@ export function NavRail({
           aria-label={item.label}
           title={item.label}
         >
-          <item.icon className="size-[18px]" strokeWidth={1.8} />
+          <item.icon className="size-4" strokeWidth={1.75} />
         </Link>
       ))}
       <div className="min-h-0 flex-1" />
@@ -100,7 +99,7 @@ export function NavRail({
         title="设置"
         onClick={() => go("/settings/general")}
       >
-        <Settings className="size-[18px]" strokeWidth={1.8} />
+        <Settings className="size-4" strokeWidth={1.75} />
       </button>
     </nav>
   );

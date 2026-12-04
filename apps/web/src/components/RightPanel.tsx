@@ -2,8 +2,6 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react
 import {
   ExternalLink,
   FileDiff,
-  FileSpreadsheet,
-  FileText,
   FolderTree,
   Gauge,
   Globe2,
@@ -13,7 +11,6 @@ import {
   Loader2,
   PanelRightClose,
   Plus,
-  Presentation,
   RefreshCw,
   SquareTerminal,
   X,
@@ -38,14 +35,11 @@ const GitPanel = lazy(() =>
 const TerminalPanel = lazy(() =>
   import("./workspace/TerminalPanel").then((m) => ({ default: m.TerminalPanel })),
 );
-const DocumentPanel = lazy(() =>
-  import("./workspace/DocumentPanel").then((m) => ({ default: m.DocumentPanel })),
-);
 const ImagePreviewPanel = lazy(() =>
   import("./ImagePreviewPanel").then((m) => ({ default: m.ImagePreviewPanel })),
 );
 
-type StaticPanelTab = "overview" | "browser" | "terminal" | "files" | "diff" | "context" | "word" | "excel" | "powerpoint";
+type StaticPanelTab = "overview" | "browser" | "terminal" | "files" | "diff" | "context";
 
 type PanelTab =
   | { id: StaticPanelTab; kind: "static"; label: string; icon: typeof Globe2 }
@@ -61,12 +55,9 @@ const panelOptions: {
   { id: "overview", label: "会话概览", description: "查看当前目标、结论、任务进度与资源用量。", icon: ListChecks },
   { id: "browser", label: "浏览器", description: "查看 Agent 操作的浏览器。", icon: Globe2 },
   { id: "terminal", label: "终端", description: "在此工作区运行 Shell。", icon: SquareTerminal },
-  { id: "files", label: "文件", description: "浏览和编辑工作区文件。", icon: FolderTree },
+  { id: "files", label: "文件", description: "浏览和编辑工作区文件，支持图片与 Office 文档预览。", icon: FolderTree },
   { id: "diff", label: "差异", description: "检查并提交代码更改。", icon: FileDiff },
   { id: "context", label: "上下文", description: "查看会话消息与工具统计。", icon: Gauge },
-  { id: "word", label: "Word", description: "预览 DOCX 文档。", icon: FileText },
-  { id: "excel", label: "Excel", description: "预览 XLSX 工作簿。", icon: FileSpreadsheet },
-  { id: "powerpoint", label: "PowerPoint", description: "预览 PPTX 演示文稿。", icon: Presentation },
 ];
 
 function PanelLoading() {
@@ -226,12 +217,6 @@ export function RightPanel({
         ) : <Empty text="项目不存在" />;
       case "context":
         return <ContextPanel threadId={threadId} />;
-      case "word":
-        return projectId ? <DocumentPanel projectId={projectId} kind="word" /> : <Empty text="项目不存在" />;
-      case "excel":
-        return projectId ? <DocumentPanel projectId={projectId} kind="excel" /> : <Empty text="项目不存在" />;
-      case "powerpoint":
-        return projectId ? <DocumentPanel projectId={projectId} kind="powerpoint" /> : <Empty text="项目不存在" />;
     }
   };
 
@@ -241,42 +226,53 @@ export function RightPanel({
       onValueChange={setActiveTab}
       className="flex h-full min-h-0 w-full flex-col gap-0 bg-background"
     >
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
+      <div className="flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 border-b border-border pl-2 pr-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
-          <TabsList variant="line" className="h-10 min-w-0 max-w-[calc(100%_-_2rem)] flex-none justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
+          <TabsList variant="line" className="h-full min-w-0 max-w-[calc(100%_-_1.75rem)] flex-none justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {visibleTabs.map((item) => {
               const selected = activeTab === item.id;
               return (
                 <div
                   key={item.id}
-                  className={`group flex h-8 shrink-0 items-center rounded-md transition-colors ${selected ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"}`}
+                  data-active-tab={selected}
+                  className={`group/tab flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-2 text-xs transition-colors ${selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
                 >
-                  <TabsTrigger
-                    value={item.id}
-                    aria-label={item.label}
-                    title={item.label}
-                    className="h-8 flex-none rounded-r-none px-2 text-xs after:hidden data-active:bg-transparent dark:data-active:bg-transparent"
-                  >
-                    <item.icon className="h-3.5 w-3.5" />
-                    <span className="max-w-32 truncate">{item.label}</span>
-                  </TabsTrigger>
                   <button
                     type="button"
-                    className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-hover-solid hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
                     aria-label={`关闭${item.label}标签`}
                     title={`关闭${item.label}`}
                     onClick={() => closeTab(item.id)}
                   >
-                    <X className="h-3 w-3" />
+                    <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
+                      <item.icon className="size-3 shrink-0" />
+                    </span>
+                    <X className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
                   </button>
+                  <TabsTrigger
+                    value={item.id}
+                    aria-label={item.label}
+                    title={item.label}
+                    className="h-6 min-w-0 flex-none cursor-pointer justify-start rounded-none border-0 bg-transparent px-0.5 text-xs font-normal text-inherit shadow-none after:hidden hover:text-inherit data-active:bg-transparent data-active:text-inherit dark:text-inherit dark:hover:text-inherit dark:data-active:bg-transparent"
+                  >
+                    <span className="max-w-28 truncate">{item.label}</span>
+                  </TabsTrigger>
                 </div>
               );
             })}
           </TabsList>
           <PanelPicker openTabs={visibleTabs} options={options} onSelect={openTab} />
         </div>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="关闭面板" title="关闭面板" onClick={onClose}>
-          <PanelRightClose className="h-4 w-4" />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label="关闭面板"
+          title="关闭面板"
+          onClick={onClose}
+        >
+          <PanelRightClose className="size-3.5" />
         </Button>
       </div>
       <div className="min-h-0 flex-1">
@@ -317,23 +313,30 @@ function PanelPicker({
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <Button type="button" variant="ghost" size="icon-sm" aria-label="添加面板" title="添加面板">
-          <Plus className="h-4 w-4" />
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon-xs"
+          className="shrink-0 text-muted-foreground hover:text-foreground"
+          aria-label="添加面板"
+          title="添加面板"
+        >
+          <Plus className="size-3.5" />
         </Button>
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
           sideOffset={6}
           align="start"
-          className="z-50 min-w-44 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none"
+          className="z-50 min-w-44 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none"
         >
           {options.map((item) => (
             <DropdownMenu.Item
               key={item.id}
-              className="flex h-9 cursor-default select-none items-center gap-2 rounded-md px-2 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+              className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
               onSelect={() => onSelect(item.id)}
             >
-              <item.icon className="h-4 w-4 shrink-0 text-muted-foreground" />
+              <item.icon className="size-3.5 shrink-0 text-muted-foreground" />
               <span className="flex-1">{item.label}</span>
               {openTabs.some((tab) => tab.id === item.id) && <span className="text-[10px] text-muted-foreground">已打开</span>}
             </DropdownMenu.Item>
@@ -346,23 +349,20 @@ function PanelPicker({
 
 function PanelEmptyState({ options, onSelect }: { options: typeof panelOptions; onSelect: (tab: StaticPanelTab) => void }) {
   return (
-    <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto p-5 sm:p-8">
-      <div className="w-full max-w-2xl">
-        <div className="mb-6 text-center">
-          <h2 className="text-base text-foreground">打开面板</h2>
-          <p className="mt-1 text-xs text-muted-foreground">选择要在右侧显示的内容</p>
-        </div>
-        <div className="grid grid-cols-[repeat(auto-fit,minmax(min(13rem,100%),1fr))] gap-2.5">
+    <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-6 pb-[var(--workspace-topbar-height)]">
+      <div className="w-full max-w-xs py-6">
+        <h2 className="mb-3 text-center text-sm font-medium text-foreground">打开面板</h2>
+        <div className="flex flex-col gap-0.5">
           {options.map((item) => (
             <button
               key={item.id}
               type="button"
-              className="group min-h-28 rounded-lg border border-border p-4 text-left transition-colors hover:border-line-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              title={item.description}
+              className="group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--control-radius)] px-2.5 text-left text-sm text-foreground transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
               onClick={() => onSelect(item.id)}
             >
-              <item.icon className="mb-3 h-5 w-5 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <div className="text-sm text-foreground">{item.label}</div>
-              <div className="mt-1 text-xs leading-5 text-muted-foreground">{item.description}</div>
+              <item.icon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
             </button>
           ))}
         </div>
@@ -422,24 +422,24 @@ function BrowserPanel({ threadId }: { threadId: string }) {
   };
   const url = browser?.ticket ? browserUrl(browser.ticket) : "";
   return (
-    <div className="flex h-full flex-col">
-      <div className="flex items-center gap-1 border-b border-border p-2">
-        <div className="min-w-0 flex-1 truncate px-2 text-xs text-muted-foreground">Agent 浏览器</div>
-        <Button type="button" variant="ghost" size="icon" onClick={() => setReloadKey((value) => value + 1)} aria-label="重新连接" title="重新连接">
-          <RefreshCw className="h-3.5 w-3.5" />
+    <div className="flex h-full flex-col bg-background">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
+        <div className="min-w-0 flex-1 truncate px-1 text-xs text-muted-foreground">Agent 浏览器</div>
+        <Button type="button" variant="ghost" size="icon-xs" onClick={() => setReloadKey((value) => value + 1)} aria-label="重新连接" title="重新连接">
+          <RefreshCw className="size-3.5" />
         </Button>
-        <Button type="button" variant="ghost" size="icon" disabled={!browser?.ready} onClick={openInNewWindow} aria-label="在新窗口打开" title="在新窗口打开">
-          <ExternalLink className="h-3.5 w-3.5" />
+        <Button type="button" variant="ghost" size="icon-xs" disabled={!browser?.ready} onClick={openInNewWindow} aria-label="在新窗口打开" title="在新窗口打开">
+          <ExternalLink className="size-3.5" />
         </Button>
       </div>
       {browser?.ready && url ? (
         <iframe key={reloadKey} src={url} title="Agent 浏览器" className="min-h-0 flex-1 bg-black" allow="clipboard-read; clipboard-write" />
       ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
           {browser?.error || "浏览器正在启动…"}
         </div>
       )}
-      <div className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">
+      <div className="border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">
         这里显示 Agent 通过 browser_use 操作的同一个 Chromium 会话。
       </div>
     </div>
@@ -464,8 +464,8 @@ function ContextPanel({ threadId }: { threadId: string }) {
     [messages],
   );
   return (
-    <div className="space-y-3 overflow-auto p-4 text-sm">
-      <h3>会话上下文</h3>
+    <div className="space-y-3 overflow-auto p-3 text-sm">
+      <h3 className="text-xs font-medium text-foreground">会话上下文</h3>
       <div className="grid grid-cols-2 gap-2">
         {[
           ["消息", messages.length],
@@ -473,9 +473,9 @@ function ContextPanel({ threadId }: { threadId: string }) {
           ["字符数", characters],
           ["状态", running ? "运行中" : "空闲"],
         ].map(([label, value]) => (
-          <div key={label} className="rounded-lg border border-border p-3">
-            <div className="text-xs text-muted-foreground">{label}</div>
-            <div className="mt-1 font-medium">{value}</div>
+          <div key={label} className="rounded-lg border border-border bg-card/50 p-3">
+            <div className="text-[11px] text-muted-foreground">{label}</div>
+            <div className="mt-1 text-sm font-medium tabular-nums text-foreground">{value}</div>
           </div>
         ))}
       </div>

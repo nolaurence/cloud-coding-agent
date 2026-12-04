@@ -166,10 +166,10 @@ function lineCount(text: string): number {
   return text.split("\n").length;
 }
 
-/** 工具卡片外壳:与 harness TerminalBlock/IO 卡片同款圆角与底色。 */
+/** 工具卡片外壳：对齐 t3code-chinese 轻量边框与圆角规范。 */
 function ToolCard({ children }: { children: React.ReactNode }) {
   return (
-    <div className="mb-1 ml-1 overscroll-contain overflow-hidden rounded-[16px] border-[0.5px] border-line-1 bg-code">
+    <div className="my-1 ml-6 overscroll-contain overflow-hidden rounded-lg border border-border bg-muted/50">
       {children}
     </div>
   );
@@ -177,10 +177,10 @@ function ToolCard({ children }: { children: React.ReactNode }) {
 
 function CardHeader({ prefix, title, meta }: { prefix?: string; title: string; meta?: string }) {
   return (
-    <div className="flex items-start gap-2 px-3.5 py-2.5 font-mono text-[12px] leading-[20px]">
-      {prefix && <span className="shrink-0 select-none text-label-3">{prefix}</span>}
-      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-label-1">{title}</span>
-      {meta && <span className="shrink-0 text-[11px] leading-5 text-label-3">{meta}</span>}
+    <div className="flex items-start gap-2 px-3 py-2 font-mono text-[11px] leading-relaxed">
+      {prefix && <span className="shrink-0 select-none text-muted-foreground">{prefix}</span>}
+      <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">{title}</span>
+      {meta && <span className="shrink-0 text-[11px] leading-relaxed text-muted-foreground">{meta}</span>}
     </div>
   );
 }
@@ -191,11 +191,11 @@ function CommandBody({ command, output, failed }: { command: string; output: str
       <CardHeader prefix="$" title={command} meta={output ? `${lineCount(output)} 行输出` : undefined} />
       {output && (
         <>
-          <div className="h-[0.5px] bg-line-2" />
+          <div className="h-px bg-border" />
           <pre
             className={cn(
-              "max-h-[224px] overflow-auto whitespace-pre-wrap break-words px-3.5 py-2.5 font-mono text-[12px] leading-[18px]",
-              failed ? "text-destructive" : "text-label-2",
+              "max-h-64 select-text overflow-auto whitespace-pre-wrap break-words px-3 py-2 font-mono text-[11px] leading-relaxed",
+              failed ? "text-destructive" : "text-secondary-label",
             )}
           >
             {output}
@@ -212,20 +212,20 @@ function ReadBody({ path, content, failed }: { path: string; content: string; fa
   return (
     <ToolCard>
       <CardHeader title={path} meta={`${lines.length} 行`} />
-      <div className="h-[0.5px] bg-line-2" />
-      <div className="max-h-[260px] overflow-auto px-3.5 py-2.5 font-mono text-[12px] leading-[18px]">
+      <div className="h-px bg-border" />
+      <div className="max-h-64 select-text overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
         {shown.map((line, index) => (
           <div key={index} className="flex min-w-0">
-            <span className="w-9 shrink-0 select-none pr-3 text-right text-label-3 tabular-nums">
+            <span className="w-9 shrink-0 select-none pr-3 text-right text-muted-foreground/70 tabular-nums">
               {index + 1}
             </span>
-            <span className={cn("min-w-0 whitespace-pre-wrap break-words", failed ? "text-destructive" : "text-label-1")}>
+            <span className={cn("min-w-0 whitespace-pre-wrap break-words", failed ? "text-destructive" : "text-foreground/90")}>
               {line || " "}
             </span>
           </div>
         ))}
         {lines.length > shown.length && (
-          <div className="mt-1 pl-9 text-[11px] text-label-3">还有 {lines.length - shown.length} 行未显示</div>
+          <div className="mt-1 pl-9 text-[11px] text-muted-foreground">还有 {lines.length - shown.length} 行未显示</div>
         )}
       </div>
     </ToolCard>
@@ -250,12 +250,12 @@ function TextBody({
       <CardHeader title={title} meta={meta} />
       {content && (
         <>
-          <div className="h-[0.5px] bg-line-2" />
+          <div className="h-px bg-border" />
           <div
             className={cn(
-              "max-h-[260px] overflow-auto whitespace-pre-wrap break-words px-3.5 py-2.5",
-              mono ? "font-mono text-[12px] leading-[18px]" : "text-[13px] leading-5",
-              failed ? "text-destructive" : "text-label-2",
+              "max-h-64 select-text overflow-auto whitespace-pre-wrap break-words px-3 py-2",
+              mono ? "font-mono text-[11px] leading-relaxed" : "text-xs leading-relaxed",
+              failed ? "text-destructive" : "text-secondary-label",
             )}
           >
             {content}
@@ -269,16 +269,16 @@ function TextBody({
 function IoBody({ input, output, failed }: { input: string; output: string; failed: boolean }) {
   return (
     <ToolCard>
-      <div className="grid max-h-[150px] grid-cols-[max-content_1fr] items-baseline gap-x-3.5 overflow-auto px-4 py-3 font-mono text-[12px] leading-[20px]">
-        <span className="sticky top-0 self-start text-[11px] text-label-3">IN</span>
-        <span className="min-w-0 whitespace-pre-wrap break-words text-label-2">{input}</span>
+      <div className="grid max-h-40 select-text grid-cols-[max-content_1fr] items-baseline gap-x-3 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
+        <span className="sticky top-0 self-start text-[10px] text-muted-foreground">IN</span>
+        <span className="min-w-0 whitespace-pre-wrap break-words text-secondary-label">{input}</span>
       </div>
       {output && (
         <>
-          <div className="h-[0.5px] bg-line-2" />
-          <div className="grid max-h-[150px] grid-cols-[max-content_1fr] items-baseline gap-x-3.5 overflow-auto px-4 py-3 font-mono text-[12px] leading-[20px]">
-            <span className="sticky top-0 self-start text-[11px] text-label-3">OUT</span>
-            <span className={cn("min-w-0 whitespace-pre-wrap break-words", failed ? "text-destructive" : "text-label-2")}>
+          <div className="h-px bg-border" />
+          <div className="grid max-h-40 select-text grid-cols-[max-content_1fr] items-baseline gap-x-3 overflow-auto px-3 py-2 font-mono text-[11px] leading-relaxed">
+            <span className="sticky top-0 self-start text-[10px] text-muted-foreground">OUT</span>
+            <span className={cn("min-w-0 whitespace-pre-wrap break-words", failed ? "text-destructive" : "text-secondary-label")}>
               {output}
             </span>
           </div>
@@ -336,14 +336,14 @@ export const ToolCallRow = memo(function ToolCallRow({ activity }: { activity: T
           }
           : {})}
         className={cn(
-          "flex h-6 select-none items-center gap-1.5 rounded-[6px]",
-          canExpand && "cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60",
+          "flex min-h-6 select-none items-center gap-1.5 rounded-md px-0.5 text-sm leading-relaxed transition-colors",
+          canExpand && "cursor-pointer hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
         )}
       >
         <span
           className={cn(
-            "relative flex size-4 shrink-0 items-center justify-center",
-            failed ? "text-destructive" : "text-label-3",
+            "relative flex size-5 shrink-0 items-center justify-center",
+            failed ? "text-destructive" : "text-muted-foreground",
           )}
         >
           <span className={cn(
@@ -365,8 +365,8 @@ export const ToolCallRow = memo(function ToolCallRow({ activity }: { activity: T
         </span>
         <span
           className={cn(
-            "shrink-0 text-[13px] leading-6 transition-colors",
-            failed ? "text-destructive" : "text-label-2 group-hover/tool:text-label-1",
+            "shrink-0 text-sm leading-relaxed transition-colors",
+            failed ? "text-destructive" : "text-secondary-label group-hover/tool:text-foreground",
             running && !failed && "text-shimmer",
           )}
         >
@@ -374,11 +374,11 @@ export const ToolCallRow = memo(function ToolCallRow({ activity }: { activity: T
         </span>
         {summary && (
           <>
-            <span aria-hidden="true" className="mx-2 size-0.5 shrink-0 rounded-full bg-label-caption" />
+            <span aria-hidden="true" className="mx-1 size-0.5 shrink-0 rounded-full bg-muted-foreground/50" />
             <span
               className={cn(
-                "min-w-0 flex-1 truncate text-[13px] leading-6 transition-colors",
-                failed ? "text-destructive" : "text-label-3 group-hover/tool:text-label-1",
+                "min-w-0 flex-1 truncate text-xs leading-relaxed transition-colors",
+                failed ? "text-destructive" : "text-muted-foreground/80 group-hover/tool:text-foreground",
               )}
             >
               {summary}

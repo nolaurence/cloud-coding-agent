@@ -25,9 +25,9 @@ function isTypingTarget(target: EventTarget | null): boolean {
 
 function Shortcut({ keys }: { keys: string[] }) {
   return (
-    <span className="ml-auto flex shrink-0 items-center gap-0.5 text-label-3">
+    <span className="ml-auto flex shrink-0 items-center gap-0.5 text-muted-foreground">
       {keys.map((key) => (
-        <Kbd key={key} className="h-4 min-w-4 bg-transparent px-0.5 text-[10px] text-label-3">
+        <Kbd key={key} className="h-4 min-w-4 bg-transparent px-0.5 text-[10px] text-muted-foreground">
           {key}
         </Kbd>
       ))}
@@ -82,11 +82,11 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
   }, [renaming, thread.title]);
 
   const status = running
-    ? <Loader2 className="size-3.5 animate-spin text-[var(--ds-link)]" strokeWidth={1.8} />
+    ? <Loader2 className="size-3.5 animate-spin text-info-foreground" strokeWidth={1.75} />
     : thread.access === "readonly"
-      ? <Eye className="size-3.5 text-label-3" strokeWidth={1.8} />
+      ? <Eye className="size-3.5 text-sidebar-muted-foreground" strokeWidth={1.75} />
       : thread.access === "collaborate"
-        ? <MessagesSquare className="size-3.5 text-label-3" strokeWidth={1.8} />
+        ? <MessagesSquare className="size-3.5 text-sidebar-muted-foreground" strokeWidth={1.75} />
         : null;
 
   const run = async (kind: "pin" | "archive" | "rename" | "fork", task: () => Promise<void>) => {
@@ -131,7 +131,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
       }}
     >
       {renaming ? (
-        <div className="flex h-8 items-center gap-1.5 rounded-[12px] bg-hover px-2">
+        <div className="flex h-8 items-center gap-1.5 rounded-md bg-sidebar-row-active px-2 ring-1 ring-inset ring-ring/60">
           <span className="flex size-4 shrink-0 items-center justify-center">{status}</span>
           <input
             ref={inputRef}
@@ -139,7 +139,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
             maxLength={THREAD_TITLE_MAX_LENGTH}
             aria-label="会话标题"
             disabled={busy === "rename"}
-            className="min-w-0 flex-1 bg-transparent text-[14px] leading-5 text-label-1 outline-none"
+            className="min-w-0 flex-1 bg-transparent text-[13px] leading-5 text-sidebar-foreground outline-none"
             onChange={(event) => setDraft(event.target.value)}
             onBlur={() => {
               if (skipBlurSave.current) {
@@ -172,8 +172,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
                 : thread.title
           }
           className={cn(
-            "flex h-8 items-center gap-1.5 rounded-[12px] px-2 text-[14px] leading-5 text-label-1 transition-colors hover:bg-hover",
-            active && "bg-hover",
+            "flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] leading-5 transition-colors",
+            active
+              ? "bg-sidebar-row-active font-medium text-sidebar-foreground"
+              : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
           )}
         >
           <span className="flex size-4 shrink-0 items-center justify-center">{status}</span>
@@ -181,17 +183,17 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
           {pinned && (
             <Pin
               className={cn(
-                "size-3 shrink-0 text-label-3 transition-opacity",
+                "size-3 shrink-0 text-sidebar-muted-foreground transition-opacity",
                 manage && !active && "group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
                 (active || menuOpen) && "opacity-0",
               )}
-              strokeWidth={1.8}
+              strokeWidth={1.75}
               aria-label="已置顶"
             />
           )}
           <span
             className={cn(
-              "shrink-0 text-[11px] leading-4 tabular-nums text-label-3 transition-opacity",
+              "shrink-0 text-[11px] leading-4 tabular-nums text-sidebar-muted-foreground/80 transition-opacity",
               manage && !active && "group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
               (active || menuOpen) && "opacity-0",
             )}
@@ -208,7 +210,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
               aria-label={`会话操作 ${thread.title}`}
               title="会话操作"
               className={cn(
-                "absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-[6px] text-label-3 transition-colors hover:bg-hover hover:text-label-1",
+                "absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground",
                 active || menuOpen
                   ? "pointer-events-auto opacity-100"
                   : "pointer-events-none opacity-0 group-hover/thread:pointer-events-auto group-hover/thread:opacity-100 group-focus-within/thread:pointer-events-auto group-focus-within/thread:opacity-100",
@@ -216,9 +218,9 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
               disabled={busy !== null}
             >
               {busy ? (
-                <Loader2 className="size-3.5 animate-spin" strokeWidth={1.8} />
+                <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
               ) : (
-                <Ellipsis className="size-3.5" strokeWidth={1.8} />
+                <Ellipsis className="size-3.5" strokeWidth={1.75} />
               )}
             </button>
           </DropdownMenu.Trigger>
@@ -227,10 +229,10 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
               sideOffset={6}
               align="end"
               collisionPadding={8}
-              className="z-50 min-w-[220px] rounded-[12px] border-[0.5px] border-line-3 bg-elevated p-1.5 text-label-1 shadow-[0_8px_24px_rgb(15_23_42/0.12)] outline-none dark:shadow-[0_8px_24px_rgb(0_0_0/0.4)]"
+              className="z-50 min-w-[200px] rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none"
             >
               <DropdownMenu.Item
-                className="flex h-8 cursor-default select-none items-center gap-2 rounded-[8px] px-2 text-[13px] leading-5 outline-none data-[highlighted]:bg-hover"
+                className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs leading-5 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
                 disabled={busy !== null}
                 onSelect={() => {
                   void run("pin", async () => {
@@ -238,30 +240,30 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
                   });
                 }}
               >
-                <Pin className={cn("size-3.5 text-label-3", pinned && "fill-current text-[var(--ds-link)]")} strokeWidth={1.8} />
+                <Pin className={cn("size-3.5 text-muted-foreground", pinned && "fill-current text-info-foreground")} strokeWidth={1.75} />
                 <span className="flex-1">{pinned ? "取消置顶" : "置顶会话"}</span>
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                className="flex h-8 cursor-default select-none items-center gap-2 rounded-[8px] px-2 text-[13px] leading-5 outline-none data-[highlighted]:bg-hover"
+                className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs leading-5 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
                 disabled={busy !== null}
                 onSelect={() => onRenameStart(thread.id)}
               >
-                <Pencil className="size-3.5 text-label-3" strokeWidth={1.8} />
+                <Pencil className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
                 <span className="flex-1">重命名</span>
                 <Shortcut keys={["Ctrl", "Alt", "G"]} />
               </DropdownMenu.Item>
               <DropdownMenu.Item
-                className="flex h-8 cursor-default select-none items-center gap-2 rounded-[8px] px-2 text-[13px] leading-5 outline-none data-[highlighted]:bg-hover"
+                className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs leading-5 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
                 disabled={busy !== null}
                 onSelect={() => void fork()}
               >
-                <GitFork className="size-3.5 text-label-3" strokeWidth={1.8} />
+                <GitFork className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
                 <span className="flex-1">分叉会话</span>
                 <Shortcut keys={["Ctrl", "Alt", "F"]} />
               </DropdownMenu.Item>
-              <DropdownMenu.Separator className="mx-1 my-1 h-px bg-line-2" />
+              <DropdownMenu.Separator className="mx-1 my-1 h-px bg-border" />
               <DropdownMenu.Item
-                className="flex h-8 cursor-default select-none items-center gap-2 rounded-[8px] px-2 text-[13px] leading-5 outline-none data-[highlighted]:bg-hover"
+                className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs leading-5 outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
                 disabled={busy !== null}
                 onSelect={() => {
                   void run("archive", async () => {
@@ -273,7 +275,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
                   });
                 }}
               >
-                <Archive className="size-3.5 text-label-3" strokeWidth={1.8} />
+                <Archive className="size-3.5 text-muted-foreground" strokeWidth={1.75} />
                 <span className="flex-1">归档会话</span>
               </DropdownMenu.Item>
             </DropdownMenu.Content>

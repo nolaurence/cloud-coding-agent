@@ -47,7 +47,7 @@ export function ProjectImagePreview({ projectId, path }: { projectId: string; pa
 
   if (state.loading) {
     return (
-      <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-zinc-500">
+      <div className="flex min-h-0 flex-1 items-center justify-center text-xs text-muted-foreground">
         <LoaderCircle className="mr-2 h-4 w-4 animate-spin" />加载图片中…
       </div>
     );
@@ -56,8 +56,8 @@ export function ProjectImagePreview({ projectId, path }: { projectId: string; pa
   if (state.error) {
     return (
       <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center">
-        <ImageOff className="h-5 w-5 text-red-500" />
-        <div className="max-w-sm text-xs text-red-600 dark:text-red-400">{state.error}</div>
+        <ImageOff className="h-5 w-5 text-destructive" />
+        <div className="max-w-sm text-xs text-destructive">{state.error}</div>
         <Button type="button" variant="outline" size="sm" onClick={() => setReload((value) => value + 1)}>
           <RefreshCw className="mr-1.5 h-3.5 w-3.5" />重试
         </Button>
@@ -66,13 +66,13 @@ export function ProjectImagePreview({ projectId, path }: { projectId: string; pa
   }
 
   return (
-    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-zinc-100/70 p-6 dark:bg-zinc-900/70">
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto bg-muted/60 p-6">
       <img
         src={state.src}
         alt={path.split("/").at(-1) ?? path}
         draggable={false}
         decoding="async"
-        className="max-h-full max-w-full rounded-sm object-contain shadow-sm"
+        className="max-h-full max-w-full rounded-md object-contain shadow-sm"
       />
     </div>
   );

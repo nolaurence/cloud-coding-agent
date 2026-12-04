@@ -19,10 +19,10 @@ function getTerminalTheme(): ITheme {
   const dark = document.documentElement.classList.contains("dark");
   return dark
     ? {
-        background: "#09090b",
+        background: "#151517",
         foreground: "#e4e4e7",
         cursor: "#fafafa",
-        cursorAccent: "#09090b",
+        cursorAccent: "#151517",
         selectionBackground: "#3f3f4680",
         black: "#18181b",
         brightBlack: "#71717a",

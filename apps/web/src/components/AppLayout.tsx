@@ -82,7 +82,7 @@ export function AppLayout() {
   }, []);
 
   return (
-    <div className="relative flex h-dvh overflow-hidden bg-panel">
+    <div className="relative flex h-dvh overflow-hidden bg-sidebar">
       <div className="hidden h-full min-h-0 shrink-0 md:flex">
         <NavRail
           sidebarCollapsed={sidebarCollapsed}
@@ -111,14 +111,14 @@ export function AppLayout() {
         </SheetContent>
       </Sheet>
 
-      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background md:my-0 md:mr-0 md:rounded-[12px] md:border md:border-line-2 md:shadow-[0_2px_12px_rgba(15,23,42,0.08)] md:dark:shadow-[0_2px_12px_rgba(0,0,0,0.32)]">
+      <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden bg-background">
         {showSidebar && !sidebarCollapsed && (
           <div className="hidden h-full min-h-0 shrink-0 md:flex">
             <Sidebar />
           </div>
         )}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex h-12 shrink-0 items-center gap-3 border-b-[0.5px] border-line-3 bg-background px-3 md:hidden">
+          <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:hidden">
             <Button
               type="button"
               variant="ghost"

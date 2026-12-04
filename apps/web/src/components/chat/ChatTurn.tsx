@@ -65,9 +65,9 @@ export const ChatTurn = memo(function ChatTurn({
   const bodyId = useId();
 
   return (
-    <section className="flex min-w-0 flex-col gap-4" data-turn-id={turnId}>
+    <section className="flex min-w-0 flex-col gap-3" data-turn-id={turnId}>
       {firstUser && <UserMessage message={firstUser.message} />}
-      <div className={cn("flex min-w-0 flex-col", !running && hasProcess && !expanded ? "gap-2" : "gap-4")}>
+      <div className={cn("flex min-w-0 flex-col", !running && hasProcess && !expanded ? "gap-1.5" : "gap-3")}>
         {!running && hasProcess && (
           <button
             type="button"
@@ -80,7 +80,7 @@ export const ChatTurn = memo(function ChatTurn({
             <ChevronDown aria-hidden="true" className="turn-process-chevron" />
           </button>
         )}
-        <div id={bodyId} className="flex min-w-0 flex-col gap-4">
+        <div id={bodyId} className="flex min-w-0 flex-col gap-3">
           {content.filter((block) => block !== firstUser).map((block) => {
             const independent =
               (block.kind === "message" && block.message.role === "user") ||

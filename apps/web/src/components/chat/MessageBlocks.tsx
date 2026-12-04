@@ -1,6 +1,6 @@
 import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Brain,
+  Bot,
   Check,
   ChevronRight,
   Copy,
@@ -18,7 +18,14 @@ import { Markdown } from "../Markdown";
 import { cn } from "../../lib/utils";
 import { firstLine, MessageContext, shortTimeFormatter } from "./MessageContext";
 
-/** 对话流里的紧凑展开行：24px 行高、16px 图标槽、13px 次级文字。 */
+/** 对齐 t3code-chinese 的媒体内描边：深色截图在深色背景上保持清晰边界。 */
+const MEDIA_EDGE_CLASS_NAME =
+  "relative overflow-hidden rounded-2xl after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
+
+const ACTIONS_REVEAL_CLASS_NAME =
+  "flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground opacity-100 transition-opacity duration-200 sm:opacity-0 sm:focus-within:opacity-100";
+
+/** 对齐 t3code-chinese AssistantReasoningBlock 的紧凑可折叠思考块。 */
 export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const [open, setOpen] = useState(streaming);
 
@@ -29,47 +36,33 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
   const preview = streaming ? reasoningPreview(text) : firstLine(text);
 
   return (
-    <div className="min-w-0">
+    <div
+      className="min-w-0 rounded-md border border-border/50 bg-muted/30"
+      data-reasoning-streaming={streaming ? "true" : "false"}
+      data-reasoning-open={open ? "true" : "false"}
+    >
       <button
         type="button"
         aria-expanded={open}
-        className="group/think flex h-6 w-full min-w-0 items-center gap-1.5 text-left"
+        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
         onClick={() => setOpen((value) => !value)}
       >
-        <span className="relative flex size-4 shrink-0 items-center justify-center text-label-3">
-          <Brain
-            className={cn(
-              "size-3.5 transition-opacity duration-100",
-              open ? "opacity-0" : "opacity-100 group-hover/think:opacity-0",
-            )}
-            strokeWidth={1.8}
-          />
-          <ChevronRight
-            className={cn(
-              "absolute size-3.5 transition-transform duration-100",
-              open ? "rotate-90 opacity-100" : "opacity-0 group-hover/think:opacity-100",
-            )}
-          />
-        </span>
-        <span
-          className={cn(
-            "shrink-0 text-[13px] leading-6 text-label-2",
-            streaming && "text-shimmer",
-          )}
-        >
-          {streaming ? "正在思考" : "思考"}
+        <ChevronRight
+          className={cn("size-3.5 shrink-0 transition-transform duration-150", open && "rotate-90")}
+          aria-hidden="true"
+        />
+        <Bot className="size-3.5 shrink-0" aria-hidden="true" />
+        <span className={cn("shrink-0", streaming && "text-shimmer")}>
+          {streaming ? "正在思考" : "思考过程"}
         </span>
         {preview && !open && (
-          <>
-            <span aria-hidden="true" className="mx-2 size-0.5 shrink-0 rounded-full bg-label-caption" />
-            <span className="min-w-0 flex-1 truncate text-[13px] leading-6 text-label-3">
-              {preview}
-            </span>
-          </>
+          <span className="min-w-0 flex-1 truncate font-normal text-secondary-label">
+            · {preview}
+          </span>
         )}
       </button>
       {open && (
-        <div className="markdown-compact min-w-0 pb-1 pl-[22px] pt-1">
+        <div className="markdown-compact ms-2.5 min-w-0 border-s-2 border-border/50 pb-2.5 pe-2.5 ps-2.5 pt-0.5 text-sm text-muted-foreground/90">
           <Markdown>{text}</Markdown>
         </div>
       )}
@@ -77,7 +70,6 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
   );
 }
 
-/** 28px 的图标动作：对话流与气泡下方共用。 */
 function IconAction({
   label,
   onClick,
@@ -93,7 +85,7 @@ function IconAction({
     <button
       type="button"
       className={cn(
-        "flex size-7 items-center justify-center rounded-[8px] text-label-3 transition-colors hover:bg-hover hover:text-label-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/60",
+        "flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
         className,
       )}
       aria-label={label}
@@ -154,7 +146,7 @@ function CopyAction({
       onClick={() => void copy()}
       className={className}
     >
-      {copied ? <Check className="size-[15px]" /> : <Copy className="size-[15px]" />}
+      {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
     </IconAction>
   );
 }
@@ -185,27 +177,29 @@ function MessageImage({
 
   if (error) {
     return (
-      <div className="flex h-28 w-44 items-center justify-center rounded-[14px] bg-hover px-3 text-center text-[12px] leading-5 text-label-3">
+      <div className="flex h-28 w-44 items-center justify-center rounded-2xl border border-border bg-muted px-3 text-center text-xs leading-5 text-muted-foreground">
         {error}
       </div>
     );
   }
   if (loading || !src) {
-    return <div className="h-28 w-44 animate-pulse rounded-[14px] bg-hover" />;
+    return <div className="h-28 w-44 animate-pulse rounded-2xl bg-muted" />;
   }
 
   const thumbnail = (
-    <img
-      src={src}
-      alt={name}
-      className="max-h-64 max-w-full rounded-[14px] object-contain"
-    />
+    <span className={cn("block", MEDIA_EDGE_CLASS_NAME)}>
+      <img
+        src={src}
+        alt={name}
+        className="max-h-64 max-w-full rounded-2xl object-contain"
+      />
+    </span>
   );
 
   return onOpenImage ? (
     <button
       type="button"
-      className="cursor-zoom-in rounded-[14px] text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className="cursor-zoom-in rounded-2xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       aria-label={`在右侧栏打开图片：${name}`}
       title={`打开图片：${name}`}
       onClick={() => onOpenImage(image)}
@@ -219,10 +213,19 @@ function MessageImage({
   );
 }
 
-function MessageFile({ id, name }: { id: string; name: string }) {
+function MessageFile({
+  id,
+  name,
+  variant = "assistant",
+}: {
+  id: string;
+  name: string;
+  variant?: "user" | "assistant";
+}) {
   const { threadId, shareToken } = useContext(MessageContext);
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
+  const ext = /\.([a-z0-9]{1,8})$/i.exec(name)?.[1]?.toUpperCase();
   const download = async () => {
     if (downloading) return;
     setDownloading(true);
@@ -239,24 +242,36 @@ function MessageFile({ id, name }: { id: string; name: string }) {
     <div className="max-w-full">
       <button
         type="button"
-        className="flex h-16 w-60 max-w-full items-center gap-3 rounded-xl border border-line-2 bg-card px-3 text-left transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+        className={cn(
+          "group/file flex w-64 max-w-full items-center gap-2.5 rounded-2xl py-2 ps-2 pe-2.5 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70 disabled:opacity-60",
+          variant === "user"
+            ? "bg-message text-message-foreground hover:brightness-97 dark:hover:brightness-110"
+            : "border border-border bg-card text-card-foreground hover:bg-accent/50",
+        )}
         aria-label={`下载文件 ${name}`}
         title={name}
         disabled={downloading}
         onClick={() => void download()}
       >
-        <FileText className="size-7 shrink-0 text-label-2" strokeWidth={1.5} />
-        <span className="min-w-0 flex-1">
-          <span className="block truncate text-[13px] font-medium text-label-1">{name}</span>
-          <span className="block text-[11px] leading-5 text-label-3">{downloading ? "正在下载…" : "点击下载文件"}</span>
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-background/60 text-muted-foreground">
+          <FileText className="size-4" strokeWidth={1.75} />
         </span>
-        {downloading ? <Loader2 className="size-4 shrink-0 animate-spin text-label-3" /> : <Download className="size-4 shrink-0 text-label-3" />}
+        <span className="min-w-0 flex-1">
+          <span className="block truncate text-sm font-medium group-hover/file:underline">{name}</span>
+          <span className="block text-xs text-muted-foreground tabular-nums">
+            {downloading ? "正在下载…" : ext ? `${ext} · 点击下载` : "点击下载"}
+          </span>
+        </span>
+        {downloading
+          ? <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
+          : <Download className="size-4 shrink-0 text-muted-foreground" />}
       </button>
       {error && <p className="mt-1 text-xs text-destructive" role="alert">{error}</p>}
     </div>
   );
 }
 
+/** 对齐 t3code-chinese AssistantTimelineRow */
 export const AssistantMessage = memo(function AssistantMessage({
   message,
   streaming = false,
@@ -273,7 +288,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
   return (
     <article
-      className="assistant-message group/assistant flex min-w-0 flex-col gap-4"
+      className="assistant-message group/assistant relative flex min-w-0 flex-col gap-3 px-1 py-0.5"
       aria-live={streaming ? "polite" : undefined}
     >
       {showReasoning && message.reasoning && (
@@ -289,21 +304,20 @@ export const AssistantMessage = memo(function AssistantMessage({
       )}
       {files.length > 0 && threadId && (
         <div className="flex max-w-full flex-wrap gap-2">
-          {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} />)}
+          {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} variant="assistant" />)}
         </div>
       )}
       {showMeta && !streaming && (message.text || images.length > 0 || files.length > 0) && (
-        <div className="-ml-1.5 flex h-7 items-center gap-2 text-label-3 opacity-100 transition-opacity duration-150 sm:opacity-0 sm:group-hover/assistant:opacity-100 sm:group-focus-within/assistant:opacity-100">
+        <div className={cn("mt-0.5 -ml-1 h-6 sm:group-hover/assistant:opacity-100", ACTIONS_REVEAL_CLASS_NAME)}>
           {message.text && <CopyAction text={message.text} label="复制回复" />}
-          <span className="text-[13px] leading-6 tabular-nums">
-            <MessageTime at={message.createdAt} />
-          </span>
+          <MessageTime at={message.createdAt} />
         </div>
       )}
     </article>
   );
 });
 
+/** 对齐 t3code-chinese TimelineUserMessageRow */
 export const UserMessage = memo(function UserMessage({ message }: { message: ChatMessage }) {
   const { threadId, shareToken, showAuthors } = useContext(MessageContext);
   const currentUsername = useApp((state) => state.user?.username);
@@ -314,15 +328,16 @@ export const UserMessage = memo(function UserMessage({ message }: { message: Cha
   const content = skillMatch?.[2] ?? message.text;
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
+  const mediaAboveText = images.length > 0 && Boolean(content || skills.length > 0);
 
   return (
-    <article className="group/user flex flex-col items-end gap-1.5">
+    <article className="group/user flex flex-col items-end gap-1">
       {message.authorId && showAuthors && (
-        <div className="mb-1 px-2 text-[11px] text-muted-foreground">
+        <div className="me-1 text-[11px] text-muted-foreground/80">
           {message.authorId === currentUsername ? "你" : message.authorId}
         </div>
       )}
-      <div className="flex min-w-0 max-w-[min(82%,525px)] flex-col items-end gap-2">
+      <div className="flex min-w-0 max-w-[80%] flex-col items-end gap-1.5">
         {images.length > 0 && (
           <div className={cn("grid gap-2", images.length > 1 && "grid-cols-2")}>
             {images.map((image) => (
@@ -339,33 +354,33 @@ export const UserMessage = memo(function UserMessage({ message }: { message: Cha
           </div>
         )}
         {files.length > 0 && threadId && (
-          <div className="flex max-w-full flex-wrap justify-end gap-2">
-            {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} />)}
+          <div className="flex max-w-full flex-wrap justify-end gap-1.5">
+            {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} variant="user" />)}
           </div>
         )}
         {(content || skills.length > 0) && (
-          <div className="chat-bubble max-w-full rounded-[20px] bg-bubble px-4 py-[10px] text-[14px] leading-[22px] text-label-1">
+          <div
+            data-user-message-bubble=""
+            className={cn(
+              "chat-bubble relative min-w-0 max-w-full rounded-2xl bg-message p-3 text-message-foreground",
+              mediaAboveText && "rounded-tr-md",
+            )}
+          >
             {skills.length > 0 && (
-              <div className="flex flex-wrap gap-1.5 text-[12px] leading-5 text-label-3">
+              <div className="mb-1 flex flex-wrap gap-1.5 text-xs leading-5 text-muted-foreground">
                 {skills.map((skill) => (
-                  <span key={skill} className="inline-flex items-center gap-1">
+                  <span key={skill} className="inline-flex items-center gap-1 rounded-md bg-background/50 px-1.5 py-0.5">
                     <Sparkles className="h-3 w-3" />/{skill}
                   </span>
                 ))}
               </div>
             )}
-            {content && (
-              <div className={cn(skills.length > 0 && "mt-1")}>
-                <Markdown>{content}</Markdown>
-              </div>
-            )}
+            {content && <Markdown>{content}</Markdown>}
           </div>
         )}
       </div>
-      <div className="flex h-7 items-center gap-2 text-label-3 opacity-100 transition-opacity duration-150 md:opacity-0 md:group-hover/user:opacity-100 md:group-focus-within/user:opacity-100">
-        <span className="text-[13px] leading-6 tabular-nums">
-          <MessageTime at={message.createdAt} />
-        </span>
+      <div className={cn("h-6 pe-1 sm:group-hover/user:opacity-100", ACTIONS_REVEAL_CLASS_NAME)}>
+        <MessageTime at={message.createdAt} />
         <CopyAction text={message.text} label="复制消息" />
       </div>
     </article>
