@@ -1,8 +1,7 @@
 import { useState } from "react";
 import { useApp } from "../../lib/store";
 import { THEME_OPTIONS, useTheme, type ThemePreference } from "../../lib/theme";
-import { ModelPicker } from "../../components/ModelPicker";
-import { ReasoningEffortPicker } from "../../components/ReasoningEffortPicker";
+import { ComposerModelPicker } from "../../components/ComposerModelPicker";
 import { Button } from "@/components/ui/button";
 import { Switch } from "@/components/ui/switch";
 import {
@@ -41,10 +40,10 @@ export function GeneralSettings() {
     <div className="flex flex-col gap-6">
       <section>
         <h2 className="mb-3 text-base">外观</h2>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
           <div>
             <div className="text-sm">界面主题</div>
-            <div className="text-xs text-zinc-500">
+            <div className="text-xs text-muted-foreground">
               当前显示：{resolvedTheme === "dark" ? "深色" : "浅色"}
             </div>
           </div>
@@ -73,30 +72,18 @@ export function GeneralSettings() {
       {user?.role === "admin" && (
         <section>
           <h2 className="mb-3 text-base">默认模型</h2>
-          <div className="flex flex-col gap-3 rounded-lg border border-zinc-200 px-4 py-3 xl:flex-row xl:items-center xl:justify-between dark:border-zinc-800">
+          <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3 xl:flex-row xl:items-center xl:justify-between">
             <div>
               <div className="text-sm">新会话默认使用的模型</div>
-              <div className="text-xs text-zinc-500">
+              <div className="text-xs text-muted-foreground">
                 可在「模型」页添加 OpenAI / OpenAI Responses 协议的服务
               </div>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <ModelPicker
+              <ComposerModelPicker
                 value={settings.defaultModel}
-                direction="down"
+                side="bottom"
                 onChange={(ref) => void updateSettings({ ...settings, defaultModel: ref })}
-              />
-              <ReasoningEffortPicker
-                model={settings.defaultModel}
-                direction="down"
-                onChange={(reasoningEffort) => {
-                  if (settings.defaultModel) {
-                    void updateSettings({
-                      ...settings,
-                      defaultModel: { ...settings.defaultModel, reasoningEffort },
-                    });
-                  }
-                }}
               />
             </div>
           </div>
@@ -106,10 +93,10 @@ export function GeneralSettings() {
       {user?.role === "admin" && (
         <section>
           <h2 className="mb-3 text-base">图片生成</h2>
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
             <div>
               <label htmlFor="image-generation-enabled" className="text-sm">启用生图功能</label>
-              <div id="image-generation-description" className="text-xs text-zinc-500">
+              <div id="image-generation-description" className="text-xs text-muted-foreground">
                 使用 Codex 原生生图工具。自定义模型服务会把图片请求转到「模型」页配置的 GPT Image 模型；原生 Codex 账号使用 ChatGPT 生图能力。修改前请先停止正在运行的任务。
               </div>
             </div>
@@ -122,14 +109,14 @@ export function GeneralSettings() {
             />
           </div>
           {imageGenerationError && (
-            <p role="alert" className="mt-2 text-sm text-red-500">{imageGenerationError}</p>
+            <p role="alert" className="mt-2 text-sm text-destructive">{imageGenerationError}</p>
           )}
         </section>
       )}
 
       <section>
         <h2 className="mb-3 text-base">运行环境</h2>
-        <div className="rounded-lg border border-zinc-200 px-4 py-3 text-sm text-zinc-500 dark:border-zinc-800">
+        <div className="rounded-lg border border-border px-4 py-3 text-sm text-muted-foreground">
           Agent 工具调用(读写文件、执行命令)由服务端自动批准并在服务器工作目录内执行,适合云端部署场景。
         </div>
       </section>

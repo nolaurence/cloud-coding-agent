@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ComponentProps, type ReactNode } from "react";
 import { Activity, ArrowUpRight, Check, CheckCheck, ChevronDown, CircleCheck, CircleDashed, FileText, FolderOutput, Loader2, Pencil, Pin, Plus, RefreshCw, X } from "lucide-react";
 import type { RuntimeResources, ThreadOverviewAnnotations, ThreadOverviewNote } from "@cca/protocol";
-import { useApp, useThreadState } from "../lib/store";
+import { useApp, useThreadSelector } from "../lib/store";
 import { request } from "../lib/client";
 import { currentOverviewStep, overviewArtifacts, overviewChecks, overviewCommand, overviewPlan, shortOverviewText } from "../lib/sessionOverview";
 import { Button } from "./ui/button";
@@ -122,7 +122,14 @@ function ResourceCard({ threadId }: { threadId: string }) {
 export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inline = false }: {
   threadId: string; onClose?: () => void; onJump: (turnId: string) => void; onOpenChanges: () => void; inline?: boolean;
 }) {
-  const state = useThreadState(threadId);
+  const messages = useThreadSelector(threadId, (s) => s.messages);
+  const activities = useThreadSelector(threadId, (s) => s.activities);
+  const subagents = useThreadSelector(threadId, (s) => s.subagents);
+  const contextUsage = useThreadSelector(threadId, (s) => s.contextUsage);
+  const running = useThreadSelector(threadId, (s) => s.running);
+  const loaded = useThreadSelector(threadId, (s) => s.loaded);
+  const pendingPermission = useThreadSelector(threadId, (s) => s.pendingPermission);
+  const threadError = useThreadSelector(threadId, (s) => s.error);
   const thread = useApp((app) => app.threads.find((candidate) => candidate.id === threadId));
   const connected = useApp((app) => app.connected);
   const updateOverview = useApp((app) => app.updateThreadOverview);
@@ -133,16 +140,42 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [responding, setResponding] = useState(false);
-  const plan = useMemo(() => overviewPlan(state.messages, state.activities), [state.messages, state.activities]);
-  const artifacts = useMemo(() => overviewArtifacts(state.activities), [state.activities]);
-  const checks = useMemo(() => overviewChecks(state.activities), [state.activities]);
-  const firstRequest = state.messages.find((message) => message.role === "user");
-  const latestRequest = [...state.messages].reverse().find((message) => message.role === "user");
-  const latestReply = [...state.messages].reverse().find((message) => message.role === "assistant" && !message.streaming && message.text.trim());
-  const awaitingReview = !state.running && latestReply && (!latestRequest || latestReply.createdAt >= latestRequest.createdAt);
+  const plan = useMemo(() => overviewPlan(messages, activities), [messages, activities]);
+  const artifacts = useMemo(() => overviewArtifacts(activities), [activities]);
+  const checks = useMemo(() => overviewChecks(activities), [activities]);
+  const { firstRequest, latestRequest, latestReply, assistantAttachments } = useMemo(() => {
+    let first: (typeof messages)[number] | undefined;
+    let latestUser: (typeof messages)[number] | undefined;
+    let latestAssistant: (typeof messages)[number] | undefined;
+    const attachments: Array<{ key: string; turnId: string; displayName: string }> = [];
+    for (const message of messages) {
+      if (message.role === "user") {
+        if (!first) first = message;
+        latestUser = message;
+      } else if (message.role === "assistant") {
+        if (!message.streaming && message.text.trim()) latestAssistant = message;
+        if (message.attachments?.length) {
+          for (const attachment of message.attachments) {
+            attachments.push({
+              key: `${message.id}:${attachment.id}`,
+              turnId: message.turnId,
+              displayName: attachment.displayName,
+            });
+          }
+        }
+      }
+    }
+    return {
+      firstRequest: first,
+      latestRequest: latestUser,
+      latestReply: latestAssistant,
+      assistantAttachments: attachments,
+    };
+  }, [messages]);
+  const awaitingReview = !running && latestReply && (!latestRequest || latestReply.createdAt >= latestRequest.createdAt);
   const excerpt = latestReply ? shortOverviewText(latestReply.text, 300) : "";
   const completed = plan.steps.filter((step) => step.status === "completed").length;
-  const status = !connected ? "已断开" : !state.loaded ? "加载中" : state.pendingPermission ? "等待授权" : state.error ? "执行异常" : state.running ? "运行中" : awaitingReview ? "待验收" : "空闲";
+  const status = !connected ? "已断开" : !loaded ? "加载中" : pendingPermission ? "等待授权" : threadError ? "执行异常" : running ? "运行中" : awaitingReview ? "待验收" : "空闲";
   const goal = annotations?.goal || firstRequest?.text || thread?.title || "尚未设置目标";
   const save = async (change: Partial<ThreadOverviewAnnotations>) => {
     if (saving) return;
@@ -156,7 +189,7 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
   };
   const saveNote = (note: ThreadOverviewNote) => void save({ notes: notes.some((entry) => entry.id === note.id) ? notes.map((entry) => entry.id === note.id ? note : entry) : [...notes, note] });
   const decide = async (decision: "accept" | "decline") => {
-    const pending = state.pendingPermission;
+    const pending = pendingPermission;
     if (!pending || responding) return;
     setResponding(true); setError("");
     try { await respondPermission(threadId, pending.requestId, decision); }
@@ -169,23 +202,23 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
       <div data-slot="overview-surface" className="divide-y divide-line-2 overflow-hidden rounded-xl border border-line-2 bg-background shadow-[0_1px_4px_rgb(0_0_0/0.06)] dark:shadow-none">
       <OverviewSection title="当前概况" actions={
         <>
-          <span title={status} aria-label={status} className="flex size-7 items-center justify-center text-label-3"><Activity className={`size-3.5 ${state.running ? "animate-pulse text-label-1" : ""}`} /></span>
+          <span title={status} aria-label={status} className="flex size-7 items-center justify-center text-label-3"><Activity className={`size-3.5 ${running ? "animate-pulse text-label-1" : ""}`} /></span>
           <OverviewAction disabled={saving || !connected} aria-label="编辑任务目标" onClick={() => setEditing("goal")}><Pencil /></OverviewAction>
           {onClose && <OverviewAction aria-label="关闭会话概览" onClick={onClose}><X /></OverviewAction>}
         </>
       }>
         {editing === "goal" ? <Editor initial={goal} label="任务目标" saving={saving} onSave={(text) => void save({ goal: text })} onCancel={() => setEditing(null)} /> : <p className="line-clamp-2 whitespace-pre-wrap break-words text-label-1" title={goal}>{goal}</p>}
-        <div className="flex items-start gap-2"><CircleDashed className={`mt-1 size-3.5 shrink-0 ${status === "运行中" ? "animate-spin text-label-1" : "text-label-3"}`} /><span className="line-clamp-2">{status === "运行中" ? currentOverviewStep(plan.steps, state.activities, state.subagents, state.running) : status === "待验收" ? "本轮回复已结束" : status === "空闲" ? "当前空闲" : status}</span></div>
-        {state.contextUsage && <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] leading-4 text-label-3"><span>上下文</span><span className="tabular-nums">{state.contextUsage.usedTokens.toLocaleString()} / {state.contextUsage.maxTokens.toLocaleString()} tokens</span></div>}
+        <div className="flex items-start gap-2"><CircleDashed className={`mt-1 size-3.5 shrink-0 ${status === "运行中" ? "animate-spin text-label-1" : "text-label-3"}`} /><span className="line-clamp-2">{status === "运行中" ? currentOverviewStep(plan.steps, activities, subagents, running) : status === "待验收" ? "本轮回复已结束" : status === "空闲" ? "当前空闲" : status}</span></div>
+        {contextUsage && <div className="flex flex-wrap items-center justify-between gap-x-2 text-[11px] leading-4 text-label-3"><span>上下文</span><span className="tabular-nums">{contextUsage.usedTokens.toLocaleString()} / {contextUsage.maxTokens.toLocaleString()} tokens</span></div>}
       </OverviewSection>
 
-      {(state.pendingPermission || state.error || awaitingReview) && <OverviewSection title="需要你处理" badge={state.pendingPermission ? "待授权" : state.error ? "有阻塞" : undefined}>
-        {state.pendingPermission ? <>
-          <p>{state.pendingPermission.reason || "Agent 正在等待你的授权"}</p>
-          {state.pendingPermission.command && <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-[11px]">{state.pendingPermission.command}</pre>}
-          {state.pendingPermission.cwd && <p className="break-all text-[10px] text-label-3">目录：{state.pendingPermission.cwd}</p>}
+      {(pendingPermission || threadError || awaitingReview) && <OverviewSection title="需要你处理" badge={pendingPermission ? "待授权" : threadError ? "有阻塞" : undefined}>
+        {pendingPermission ? <>
+          <p>{pendingPermission.reason || "Agent 正在等待你的授权"}</p>
+          {pendingPermission.command && <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded-md bg-muted p-2 text-[11px]">{pendingPermission.command}</pre>}
+          {pendingPermission.cwd && <p className="break-all text-[10px] text-label-3">目录：{pendingPermission.cwd}</p>}
           <div className="flex justify-end gap-2"><Button type="button" size="sm" variant="outline" disabled={responding || !connected} onClick={() => void decide("decline")}>拒绝</Button><Button type="button" size="sm" disabled={responding || !connected} onClick={() => void decide("accept")}>允许</Button></div>
-        </> : state.error ? <p className="break-words text-destructive">{state.error}</p> : <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"><span>查看最新回复与验证记录</span><Source turnId={latestReply?.turnId} onJump={onJump} /></div>}
+        </> : threadError ? <p className="break-words text-destructive">{threadError}</p> : <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1"><span>查看最新回复与验证记录</span><Source turnId={latestReply?.turnId} onJump={onJump} /></div>}
       </OverviewSection>}
 
       <OverviewSection title="关键结论" badge={notes.length ? String(notes.length) : undefined} actions={
@@ -212,7 +245,7 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
       <OverviewSection title="任务进度" badge={plan.steps.length ? `${completed}/${plan.steps.length}` : undefined} description={`${plan.origin === "native" ? "来自 Agent 原生计划" : "来自答复中的勾选清单"}；步骤数不代表精确完成百分比。`}>
         {plan.steps.length ? <>
           <ol className="space-y-2">{plan.steps.map((step, index) => <li key={`${index}:${step.text}`} className="flex items-start gap-2">
-            {step.status === "completed" ? <CircleCheck className="mt-1 size-3.5 shrink-0 text-label-3" /> : step.status === "in_progress" ? <Loader2 className={`mt-1 size-3.5 shrink-0 text-label-1 ${state.running ? "animate-spin" : ""}`} /> : <CircleDashed className="mt-1 size-3.5 shrink-0 text-label-3" />}
+            {step.status === "completed" ? <CircleCheck className="mt-1 size-3.5 shrink-0 text-label-3" /> : step.status === "in_progress" ? <Loader2 className={`mt-1 size-3.5 shrink-0 text-label-1 ${running ? "animate-spin" : ""}`} /> : <CircleDashed className="mt-1 size-3.5 shrink-0 text-label-3" />}
             <button type="button" onClick={() => onJump(step.turnId)} className="min-w-0 break-words text-left outline-none hover:text-label-1 focus-visible:underline" title="查看计划所在回合">{step.text}<span className="sr-only"> · {step.status === "completed" ? "已完成" : step.status === "in_progress" ? "进行中" : "待办"}</span></button>
           </li>)}</ol>
         </> : <p className="flex items-center gap-2 text-label-3"><CircleDashed className="size-3.5" />还没有任务计划</p>}
@@ -221,7 +254,7 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
       <OverviewSection title="成果与验证" badge={artifacts.length ? String(artifacts.length) : undefined} description="已成功执行的文件操作不等同于当前 Git 差异。文档和命令行生成的文件也可在工作区中查看。">
         {artifacts.length > 0 && <div className="space-y-1"><ul className="max-h-40 space-y-1 overflow-y-auto">{artifacts.map((artifact) => <li key={artifact.path}><button type="button" title={`${artifact.path} · 查看操作所在回合`} onClick={() => onJump(artifact.turnId)} className="flex w-full items-center gap-2 rounded-sm text-left outline-none hover:text-label-1 focus-visible:ring-2 focus-visible:ring-ring/50"><FileText className="size-3.5 shrink-0 text-label-3" /><span className="truncate font-mono text-[11px]">{artifact.path}</span></button></li>)}</ul>
           <button type="button" onClick={onOpenChanges} className="inline-flex min-h-6 items-center gap-1 text-[11px] text-label-3 hover:text-label-1">查看当前 Git 差异<ArrowUpRight className="size-3" /></button></div>}
-        {state.messages.some((message) => message.role === "assistant" && message.attachments?.length) && <div className="space-y-1"><p className="text-[10px] text-label-3">生成的附件</p>{state.messages.filter((message) => message.role === "assistant").flatMap((message) => (message.attachments ?? []).map((attachment) => <button type="button" key={`${message.id}:${attachment.id}`} onClick={() => onJump(message.turnId)} className="block w-full truncate text-left text-[11px] hover:text-primary">{attachment.displayName} ↗</button>))}</div>}
+        {assistantAttachments.length > 0 && <div className="space-y-1"><p className="text-[10px] text-label-3">生成的附件</p>{assistantAttachments.map((attachment) => <button type="button" key={attachment.key} onClick={() => onJump(attachment.turnId)} className="block w-full truncate text-left text-[11px] hover:text-primary">{attachment.displayName} ↗</button>)}</div>}
         {!artifacts.length && <p className="flex items-center gap-2 text-label-3"><FolderOutput className="size-3.5" />还没有文件输出</p>}
         <div className="space-y-2" title="验证记录来自真实执行的测试、构建或类型检查。没有记录不代表验证通过。">
           {checks.length ? <><p className="text-[11px] text-label-3">验证记录</p><ul className="max-h-48 space-y-2 overflow-y-auto">{[...checks].reverse().map((check) => <li key={check.id}><button type="button" onClick={() => onJump(check.turnId)} className="flex w-full items-start gap-2 text-left outline-none hover:text-label-1 focus-visible:underline" title="查看命令执行所在回合">

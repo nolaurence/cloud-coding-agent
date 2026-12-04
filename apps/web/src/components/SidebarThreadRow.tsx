@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { Link, useNavigate } from "react-router-dom";
 import {
   Archive,
@@ -35,7 +35,7 @@ function Shortcut({ keys }: { keys: string[] }) {
   );
 }
 
-export function SidebarThreadRow({
+export const SidebarThreadRow = memo(function SidebarThreadRow({
   thread,
   manage,
   active,
@@ -44,17 +44,17 @@ export function SidebarThreadRow({
   onRenameStart,
   onRenameEnd,
   onNavigate,
-  relativeTime,
+  updatedLabel,
 }: {
   thread: ThreadMeta;
   manage: boolean;
   active: boolean;
   running: boolean;
   renaming: boolean;
-  onRenameStart: () => void;
-  onRenameEnd: () => void;
+  onRenameStart: (threadId: string) => void;
+  onRenameEnd: (threadId: string) => void;
   onNavigate?: () => void;
-  relativeTime: (at: number) => string;
+  updatedLabel: string;
 }) {
   const navigate = useNavigate();
   const setThreadPinned = useApp((s) => s.setThreadPinned);
@@ -105,12 +105,12 @@ export function SidebarThreadRow({
   const saveRename = () => {
     const title = draft.replace(/\s+/g, " ").trim();
     if (!title || title === thread.title) {
-      onRenameEnd();
+      onRenameEnd(thread.id);
       return;
     }
     void run("rename", async () => {
       await renameThread(thread.id, title);
-      onRenameEnd();
+      onRenameEnd(thread.id);
     });
   };
 
@@ -155,7 +155,7 @@ export function SidebarThreadRow({
               } else if (event.key === "Escape") {
                 event.preventDefault();
                 skipBlurSave.current = true;
-                onRenameEnd();
+                onRenameEnd(thread.id);
               }
             }}
           />
@@ -196,7 +196,7 @@ export function SidebarThreadRow({
               (active || menuOpen) && "opacity-0",
             )}
           >
-            {relativeTime(thread.updatedAt)}
+            {updatedLabel}
           </span>
         </Link>
       )}
@@ -244,7 +244,7 @@ export function SidebarThreadRow({
               <DropdownMenu.Item
                 className="flex h-8 cursor-default select-none items-center gap-2 rounded-[8px] px-2 text-[13px] leading-5 outline-none data-[highlighted]:bg-hover"
                 disabled={busy !== null}
-                onSelect={() => onRenameStart()}
+                onSelect={() => onRenameStart(thread.id)}
               >
                 <Pencil className="size-3.5 text-label-3" strokeWidth={1.8} />
                 <span className="flex-1">重命名</span>
@@ -281,13 +281,13 @@ export function SidebarThreadRow({
         </DropdownMenu.Root>
       )}
       {error && (
-        <div role="alert" className="px-2 pb-1 text-[11px] leading-4 text-red-600 dark:text-red-400">
+        <div role="alert" className="px-2 pb-1 text-[11px] leading-4 text-destructive">
           {error}
         </div>
       )}
     </div>
   );
-}
+});
 
 export function isSessionShortcutTarget(target: EventTarget | null): boolean {
   return isTypingTarget(target);

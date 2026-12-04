@@ -61,15 +61,21 @@ function shortPath(file: GitFileChange) {
   return { name: parts.pop() || file.path, directory: parts.join("/") };
 }
 
+const relativeTimeFormatter = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
+const commitDateFormatter = new Intl.DateTimeFormat("zh-CN", {
+  year: "numeric",
+  month: "short",
+  day: "numeric",
+});
+
 function relativeDate(timestamp: number) {
   const elapsed = timestamp - Date.now();
   const absolute = Math.abs(elapsed);
-  const formatter = new Intl.RelativeTimeFormat("zh-CN", { numeric: "auto" });
-  if (absolute < 60_000) return formatter.format(Math.round(elapsed / 1_000), "second");
-  if (absolute < 3_600_000) return formatter.format(Math.round(elapsed / 60_000), "minute");
-  if (absolute < 86_400_000) return formatter.format(Math.round(elapsed / 3_600_000), "hour");
-  if (absolute < 2_592_000_000) return formatter.format(Math.round(elapsed / 86_400_000), "day");
-  return new Intl.DateTimeFormat("zh-CN", { year: "numeric", month: "short", day: "numeric" }).format(timestamp);
+  if (absolute < 60_000) return relativeTimeFormatter.format(Math.round(elapsed / 1_000), "second");
+  if (absolute < 3_600_000) return relativeTimeFormatter.format(Math.round(elapsed / 60_000), "minute");
+  if (absolute < 86_400_000) return relativeTimeFormatter.format(Math.round(elapsed / 3_600_000), "hour");
+  if (absolute < 2_592_000_000) return relativeTimeFormatter.format(Math.round(elapsed / 86_400_000), "day");
+  return commitDateFormatter.format(timestamp);
 }
 
 function statusColor(status: GitFileStatus) {

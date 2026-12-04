@@ -25,7 +25,7 @@ import {
   reasoningSliderProgress,
   type MorphRect,
   type SizeBox,
-} from "./composerModelPicker";
+} from "../lib/composerModelPicker";
 import "./composer.css";
 
 const effortLabels: Record<ReasoningEffort, string> = {
@@ -57,6 +57,7 @@ export function ComposerModelPicker({
   lockedProviderId,
   agentMode = "standard",
   onAgentModeChange,
+  side = "top",
 }: {
   value: ModelRef | undefined;
   onChange: (model: ModelRef) => void;
@@ -65,6 +66,7 @@ export function ComposerModelPicker({
   lockedProviderId?: string;
   agentMode?: AgentMode;
   onAgentModeChange?: (mode: AgentMode) => boolean | void | Promise<boolean | void>;
+  side?: "top" | "bottom";
 }) {
   const models = useApp((state) => state.models);
   const settings = useApp((state) => state.settings);
@@ -308,7 +310,7 @@ export function ComposerModelPicker({
       <Popover.Portal>
         <Popover.Content
           className={`composer-popover composer-model-panel${showModels ? " is-models" : ""}`}
-          side="top"
+          side={side}
           align="end"
           sideOffset={8}
           collisionPadding={12}

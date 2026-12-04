@@ -20,8 +20,7 @@ function readSidebarCollapsed(): boolean {
 
 export function AppLayout() {
   const connected = useApp((s) => s.connected);
-  const threads = useApp((s) => s.threads);
-  const projects = useApp((s) => s.projects);
+  const hasProjects = useApp((s) => s.projects.length > 0);
   const workspacePanelOpen = useApp((s) => s.workspacePanelOpen);
   const setWorkspacePanelOpen = useApp((s) => s.setWorkspacePanelOpen);
   const setShareDialogOpen = useApp((s) => s.setShareDialogOpen);
@@ -46,12 +45,14 @@ export function AppLayout() {
   const routeThreadId = threadPathMatch?.[1]
     ? decodeURIComponent(threadPathMatch[1])
     : undefined;
-  const routeThread = threads.find((thread) => thread.id === routeThreadId);
+  const routeThread = useApp((s) =>
+    routeThreadId ? s.threads.find((thread) => thread.id === routeThreadId) : undefined,
+  );
   const appName = "Kloud Coding Agent";
   const mobileTitle = routeThread?.title ?? appName;
   const canManageThread = routeThread?.access === "owner";
   const onNewChat = location.pathname === "/";
-  const canOpenWorkspacePanel = Boolean(routeThreadId && canManageThread) || (onNewChat && projects.length > 0);
+  const canOpenWorkspacePanel = Boolean(routeThreadId && canManageThread) || (onNewChat && hasProjects);
 
   useEffect(() => {
     setSidebarOpen(false);

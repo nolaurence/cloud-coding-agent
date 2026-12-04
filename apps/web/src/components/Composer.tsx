@@ -1,17 +1,15 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUp,
-  FileText,
   FolderSearch,
   ImagePlus,
   Loader2,
-  Minimize2,
   Plus,
   Sparkles,
   Square,
   Upload,
 } from "lucide-react";
-import { DropdownMenu, Popover } from "radix-ui";
+import { DropdownMenu } from "radix-ui";
 import { buildFileMentionPayload } from "../lib/composerDrafts";
 import {
   useComposerAttachments,
@@ -22,11 +20,11 @@ import {
   revokeOptimisticImagePreview,
 } from "../lib/optimisticAttachments";
 import { ComposerAttachments } from "./ComposerAttachments";
-import { ContextBreakdownPanel } from "./ContextBreakdownPanel";
+import { ComposerCompletionMenu, type ComposerCompletionItem } from "./ComposerCompletionMenu";
+import { ContextUsageIndicator } from "./ContextUsageIndicator";
 import type { ContextCompactionResult, ContextUsage, TurnAttachment } from "@cca/protocol";
 import { useApp } from "../lib/store";
 import { cn } from "../lib/utils";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
 import "./composer.css";
 
 interface Trigger {
@@ -35,23 +33,9 @@ interface Trigger {
   query: string;
 }
 
-interface CompletionItem {
-  key: string;
-  label: string;
-  hint?: string;
-  kind: "file" | "skill" | "command";
-}
-
 const actionButtonClass = "composer-primary-button";
-
-const CONTEXT_RING_RADIUS = 7;
-const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS;
 const tokenFormatter = new Intl.NumberFormat("zh-CN");
-const compactTokenFormatter = new Intl.NumberFormat("en-US", {
-  notation: "compact",
-  maximumFractionDigits: 0,
-});
-const SLASH_COMMANDS: CompletionItem[] = [
+const SLASH_COMMANDS: ComposerCompletionItem[] = [
   {
     key: "compact",
     label: "主动压缩",
@@ -59,122 +43,6 @@ const SLASH_COMMANDS: CompletionItem[] = [
     kind: "command",
   },
 ];
-
-function ContextRing({ ratio }: { ratio: number }) {
-  return (
-    <svg className="h-4 w-4" viewBox="0 0 20 20" aria-hidden="true">
-      <circle
-        cx="10"
-        cy="10"
-        r={CONTEXT_RING_RADIUS}
-        fill="none"
-        stroke="currentColor"
-        strokeWidth="3"
-        className="text-zinc-200 dark:text-zinc-700"
-      />
-      {ratio > 0 && (
-        <circle
-          cx="10"
-          cy="10"
-          r={CONTEXT_RING_RADIUS}
-          fill="none"
-          stroke="currentColor"
-          strokeWidth="3"
-          strokeLinecap="round"
-          strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-          strokeDashoffset={CONTEXT_RING_CIRCUMFERENCE * (1 - ratio)}
-          transform="rotate(-90 10 10)"
-          className="text-zinc-700 transition-[stroke-dashoffset] dark:text-zinc-300"
-        />
-      )}
-    </svg>
-  );
-}
-
-function ContextUsageIndicator({
-  usage,
-  interactive,
-}: {
-  usage: ContextUsage | null;
-  interactive: boolean;
-}) {
-  const usedTokens = usage ? Math.max(0, usage.usedTokens) : 0;
-  const maxTokens = usage && usage.maxTokens > 0 ? usage.maxTokens : 0;
-  const ratio = maxTokens > 0 ? Math.min(usedTokens / maxTokens, 1) : 0;
-  const roundedPercentage = Math.round(ratio * 100);
-  const percentage = ratio > 0 && ratio < 0.01 ? "<1" : String(roundedPercentage);
-  const remainingPercentage = Math.max(0, 100 - roundedPercentage);
-  const label = usage
-    ? `上下文已使用 ${tokenFormatter.format(usedTokens)} / ${tokenFormatter.format(maxTokens)} 个 token（${percentage}%）`
-    : "上下文用量暂不可用";
-
-  if (interactive && usage) {
-    return (
-      <Popover.Root>
-        <Popover.Trigger asChild>
-          <button
-            type="button"
-            className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-colors hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
-            aria-label={`${label}，查看上下文明细`}
-            aria-haspopup="dialog"
-            title={label}
-          >
-            <ContextRing ratio={ratio} />
-          </button>
-        </Popover.Trigger>
-        <Popover.Portal>
-          <Popover.Content
-            side="top"
-            align="end"
-            sideOffset={8}
-            collisionPadding={12}
-            className="z-50 rounded-xl border border-zinc-200 bg-white p-3 text-zinc-950 shadow-lg dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-            aria-label="上下文明细"
-          >
-            <ContextBreakdownPanel usage={usage} />
-          </Popover.Content>
-        </Popover.Portal>
-      </Popover.Root>
-    );
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          className="flex h-7 w-7 shrink-0 cursor-default items-center justify-center rounded-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-500"
-          role="img"
-          aria-label={label}
-          tabIndex={0}
-        >
-          <ContextRing ratio={ratio} />
-        </span>
-      </TooltipTrigger>
-      <TooltipContent
-        side="top"
-        sideOffset={8}
-        showArrow={false}
-        className="max-w-none flex-col items-stretch gap-0.5 rounded-xl border border-zinc-200 bg-white px-3 py-2 text-zinc-950 shadow-sm dark:border-zinc-700 dark:bg-zinc-900 dark:text-zinc-100"
-      >
-        <div className="text-center text-xs font-medium text-zinc-400 dark:text-zinc-500">
-          上下文窗口：
-        </div>
-        {usage ? (
-          <>
-            <div className="whitespace-nowrap text-sm leading-5">
-              {percentage}% 已用（剩余 {remainingPercentage}%）
-            </div>
-            <div className="whitespace-nowrap text-sm leading-5">
-              已用 {compactTokenFormatter.format(usedTokens).toLowerCase()} 标记，共 {compactTokenFormatter.format(maxTokens).toLowerCase()}
-            </div>
-          </>
-        ) : (
-          <div className="whitespace-nowrap text-sm leading-5 text-zinc-500">用量暂不可用</div>
-        )}
-      </TooltipContent>
-    </Tooltip>
-  );
-}
 
 function detectTrigger(text: string, caret: number): Trigger | null {
   const before = text.slice(0, caret);
@@ -334,7 +202,7 @@ export function Composer({
         })
       : [];
 
-  const items: CompletionItem[] =
+  const items: ComposerCompletionItem[] =
     trigger?.kind === "file"
       ? fileResults.slice(0, 30).map((file) => ({ key: file, label: file, kind: "file" }))
       : [
@@ -559,64 +427,15 @@ export function Composer({
   return (
     <div className="relative" data-thread-id={threadId}>
       {popupVisible && (
-        <div
+        <ComposerCompletionMenu
           id={completionId}
-          role="listbox"
-          aria-label={trigger.kind === "file" ? "引用文件" : "命令与技能"}
-          className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 shadow-lg"
-        >
-          <div className="flex items-center gap-2 px-2 py-1.5 text-[11px] font-medium text-zinc-500">
-            {trigger.kind === "file" ? (
-              <>
-                <FileText className="h-3.5 w-3.5" /> 引用文件
-              </>
-            ) : (
-              <>
-                <Sparkles className="h-3.5 w-3.5" /> 命令与技能
-              </>
-            )}
-            {searchingFiles && <Loader2 className="ml-auto h-3.5 w-3.5 animate-spin" />}
-          </div>
-          {items.map((item, index) => (
-            <button
-              type="button"
-              key={`${item.kind}-${item.key}`}
-              id={`${completionId}-${index}`}
-              role="option"
-              aria-selected={index === activeIndex}
-              className={cn(
-                "flex w-full items-center gap-2 rounded-md px-2 py-2 text-left text-xs",
-                index === activeIndex
-                  ? "bg-zinc-100 dark:bg-zinc-800"
-                  : "hover:bg-zinc-50 dark:hover:bg-zinc-800/60",
-              )}
-              onMouseDown={(event) => {
-                event.preventDefault();
-              }}
-              onClick={() => {
-                applyItem(item.key);
-              }}
-              onMouseEnter={() => setActiveIndex(index)}
-            >
-              {item.kind === "file" ? (
-                <FileText className="h-3.5 w-3.5 shrink-0 text-zinc-400" />
-              ) : item.kind === "command" ? (
-                <Minimize2 className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-              ) : (
-                <Sparkles className="h-3.5 w-3.5 shrink-0 text-violet-500" />
-              )}
-              <span className="mono min-w-0 flex-1 truncate">{item.label}</span>
-              {item.hint && (
-                <span className="hidden max-w-52 truncate text-zinc-400 sm:block">{item.hint}</span>
-              )}
-            </button>
-          ))}
-          {!searchingFiles && items.length === 0 && (
-            <div className="px-2 py-4 text-center text-xs text-zinc-400">
-              {trigger.kind === "file" ? "未找到匹配文件" : "未找到匹配命令或技能"}
-            </div>
-          )}
-        </div>
+          kind={trigger.kind}
+          items={items}
+          activeIndex={activeIndex}
+          searching={searchingFiles}
+          onSelect={applyItem}
+          onHover={setActiveIndex}
+        />
       )}
 
       <div
@@ -705,7 +524,7 @@ export function Composer({
           </div>
         )}
         {submitError && (
-          <div className="px-4 pb-2 text-xs text-red-600 dark:text-red-400" role="alert">
+          <div className="px-4 pb-2 text-xs text-destructive" role="alert">
             {submitError}
           </div>
         )}
@@ -715,7 +534,7 @@ export function Composer({
           </div>
         )}
         {footerError && (
-          <div className="px-4 pb-2 text-xs text-red-600 dark:text-red-400" role="alert">
+          <div className="px-4 pb-2 text-xs text-destructive" role="alert">
             {footerError}
           </div>
         )}
@@ -881,7 +700,7 @@ export function Composer({
           </div>
         </div>
         {statusBar && (
-          <div className="border-t border-zinc-200/70 dark:border-zinc-800/80">{statusBar}</div>
+          <div className="border-t border-border/70">{statusBar}</div>
         )}
       </div>
     </div>

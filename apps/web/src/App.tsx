@@ -1,22 +1,60 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect, type ReactNode } from "react";
 import { Navigate, Route, Routes } from "react-router-dom";
 import { Loader2 } from "lucide-react";
 import { AppLayout } from "./components/AppLayout";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { NewChatPage } from "./pages/NewChatPage";
 import { ThreadPage } from "./pages/ThreadPage";
 import { LoginPage } from "./pages/LoginPage";
-import { SettingsLayout } from "./pages/settings/SettingsLayout";
-import { GeneralSettings } from "./pages/settings/GeneralSettings";
-import { ProvidersSettings } from "./pages/settings/ProvidersSettings";
-import { ConnectorsSettings } from "./pages/settings/ConnectorsSettings";
-import { McpSettings } from "./pages/settings/McpSettings";
-import { SkillsSettings } from "./pages/settings/SkillsSettings";
-import { PluginsPage } from "./pages/PluginsPage";
-import { UsersSettings } from "./pages/settings/UsersSettings";
-import { ArchivedThreadsSettings } from "./pages/settings/ArchivedThreadsSettings";
-import { ShareThreadPage } from "./pages/ShareThreadPage";
 import { useApp } from "./lib/store";
 import { useTheme } from "./lib/theme";
+
+const SettingsLayout = lazy(() =>
+  import("./pages/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
+);
+const GeneralSettings = lazy(() =>
+  import("./pages/settings/GeneralSettings").then((m) => ({ default: m.GeneralSettings })),
+);
+const ProvidersSettings = lazy(() =>
+  import("./pages/settings/ProvidersSettings").then((m) => ({ default: m.ProvidersSettings })),
+);
+const ConnectorsSettings = lazy(() =>
+  import("./pages/settings/ConnectorsSettings").then((m) => ({ default: m.ConnectorsSettings })),
+);
+const McpSettings = lazy(() =>
+  import("./pages/settings/McpSettings").then((m) => ({ default: m.McpSettings })),
+);
+const SkillsSettings = lazy(() =>
+  import("./pages/settings/SkillsSettings").then((m) => ({ default: m.SkillsSettings })),
+);
+const PluginsPage = lazy(() =>
+  import("./pages/PluginsPage").then((m) => ({ default: m.PluginsPage })),
+);
+const UsersSettings = lazy(() =>
+  import("./pages/settings/UsersSettings").then((m) => ({ default: m.UsersSettings })),
+);
+const ArchivedThreadsSettings = lazy(() =>
+  import("./pages/settings/ArchivedThreadsSettings").then((m) => ({ default: m.ArchivedThreadsSettings })),
+);
+const ShareThreadPage = lazy(() =>
+  import("./pages/ShareThreadPage").then((m) => ({ default: m.ShareThreadPage })),
+);
+
+function RouteFallback() {
+  return (
+    <div className="flex h-full items-center justify-center">
+      <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+    </div>
+  );
+}
+
+function LazyRoute({ children }: { children: ReactNode }) {
+  return (
+    <ErrorBoundary>
+      <Suspense fallback={<RouteFallback />}>{children}</Suspense>
+    </ErrorBoundary>
+  );
+}
 
 export default function App() {
   useTheme();
@@ -30,102 +68,146 @@ export default function App() {
   if (!authReady) {
     return (
       <div className="flex h-full items-center justify-center">
-        <Loader2 className="h-6 w-6 animate-spin text-zinc-400" />
+        <Loader2 className="h-6 w-6 animate-spin text-muted-foreground" />
       </div>
     );
   }
 
   if (!user) {
     return (
-      <Routes>
-        <Route path="*" element={<LoginPage />} />
-      </Routes>
+      <ErrorBoundary>
+        <Routes>
+          <Route path="*" element={<LoginPage />} />
+        </Routes>
+      </ErrorBoundary>
     );
   }
 
   return (
-    <Routes>
-      <Route path="share/:token" element={<ShareThreadPage />} />
-      <Route element={<AppLayout />}>
-        <Route index element={<NewChatPage />} />
-        <Route path="thread/:threadId" element={<ThreadPage />} />
+    <ErrorBoundary>
+      <Routes>
         <Route
-          path="skills"
+          path="share/:token"
           element={
-            user.role === "admin" ? (
-              <div className="h-full overflow-y-auto p-4 sm:p-6">
-                <div className="mx-auto max-w-2xl">
-                  <SkillsSettings />
-                </div>
-              </div>
-            ) : (
-              <Navigate to="/" replace />
-            )
+            <LazyRoute>
+              <ShareThreadPage />
+            </LazyRoute>
           }
         />
-        <Route
-          path="plugins"
-          element={
-            user.role === "admin" ? (
-              <div className="h-full overflow-y-auto p-4 sm:p-6">
-                <div className="mx-auto max-w-4xl">
-                  <PluginsPage />
+        <Route element={<AppLayout />}>
+          <Route index element={<NewChatPage />} />
+          <Route path="thread/:threadId" element={<ThreadPage />} />
+          <Route
+            path="skills"
+            element={
+              user.role === "admin" ? (
+                <div className="h-full overflow-y-auto p-4 sm:p-6">
+                  <div className="mx-auto max-w-2xl">
+                    <LazyRoute>
+                      <SkillsSettings />
+                    </LazyRoute>
+                  </div>
                 </div>
-              </div>
-            ) : (
-              <Navigate to="/" replace />
-            )
-          }
-        />
-        <Route path="settings" element={<SettingsLayout />}>
-          <Route index element={<Navigate to="general" replace />} />
-          <Route path="general" element={<GeneralSettings />} />
-          <Route path="archived" element={<ArchivedThreadsSettings />} />
-          <Route
-            path="providers"
-            element={
-              user.role === "admin" ? (
-                <ProvidersSettings />
               ) : (
-                <Navigate to="/settings/general" replace />
+                <Navigate to="/" replace />
               )
             }
           />
           <Route
-            path="connectors"
+            path="plugins"
             element={
               user.role === "admin" ? (
-                <ConnectorsSettings />
+                <div className="h-full overflow-y-auto p-4 sm:p-6">
+                  <div className="mx-auto max-w-4xl">
+                    <LazyRoute>
+                      <PluginsPage />
+                    </LazyRoute>
+                  </div>
+                </div>
               ) : (
-                <Navigate to="/settings/general" replace />
+                <Navigate to="/" replace />
               )
             }
           />
           <Route
-            path="mcp"
+            path="settings"
             element={
-              user.role === "admin" ? (
-                <McpSettings />
-              ) : (
-                <Navigate to="/settings/general" replace />
-              )
+              <LazyRoute>
+                <SettingsLayout />
+              </LazyRoute>
             }
-          />
-          <Route
-            path="users"
-            element={
-              user.role === "admin" ? (
-                <UsersSettings />
-              ) : (
-                <Navigate to="/settings/general" replace />
-              )
-            }
-          />
-          <Route path="skills" element={<Navigate to="/skills" replace />} />
-          <Route path="git" element={<Navigate to="/settings/general" replace />} />
+          >
+            <Route index element={<Navigate to="general" replace />} />
+            <Route
+              path="general"
+              element={
+                <LazyRoute>
+                  <GeneralSettings />
+                </LazyRoute>
+              }
+            />
+            <Route
+              path="archived"
+              element={
+                <LazyRoute>
+                  <ArchivedThreadsSettings />
+                </LazyRoute>
+              }
+            />
+            <Route
+              path="providers"
+              element={
+                user.role === "admin" ? (
+                  <LazyRoute>
+                    <ProvidersSettings />
+                  </LazyRoute>
+                ) : (
+                  <Navigate to="/settings/general" replace />
+                )
+              }
+            />
+            <Route
+              path="connectors"
+              element={
+                user.role === "admin" ? (
+                  <LazyRoute>
+                    <ConnectorsSettings />
+                  </LazyRoute>
+                ) : (
+                  <Navigate to="/settings/general" replace />
+                )
+              }
+            />
+            <Route
+              path="mcp"
+              element={
+                user.role === "admin" ? (
+                  <LazyRoute>
+                    <McpSettings />
+                  </LazyRoute>
+                ) : (
+                  <Navigate to="/settings/general" replace />
+                )
+              }
+            />
+            <Route
+              path="users"
+              element={
+                user.role === "admin" ? (
+                  <LazyRoute>
+                    <UsersSettings />
+                  </LazyRoute>
+                ) : (
+                  <Navigate to="/settings/general" replace />
+                )
+              }
+            />
+            <Route path="skills" element={<Navigate to="/skills" replace />} />
+            <Route path="git" element={<Navigate to="/settings/general" replace />} />
+          </Route>
         </Route>
-      </Route>
-      <Route path="*" element={<Navigate to="/" replace />} />
-    </Routes>
+        <Route path="*" element={<Navigate to="/" replace />} />
+      </Routes>
+    </ErrorBoundary>
   );
 }

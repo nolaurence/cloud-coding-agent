@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
 import {
   ExternalLink,
   FileDiff,
@@ -10,6 +10,7 @@ import {
   Image as ImageIcon,
   LayoutGrid,
   ListChecks,
+  Loader2,
   PanelRightClose,
   Plus,
   Presentation,
@@ -18,18 +19,31 @@ import {
   X,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { useApp, useThreadState } from "../lib/store";
+import { fetchBrowserStatus, issueBrowserTicket } from "../lib/client";
+import { useApp, useThreadSelector } from "../lib/store";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { FilesPanel } from "./workspace/FilesPanel";
-import { GitPanel } from "./workspace/GitPanel";
-import { TerminalPanel } from "./workspace/TerminalPanel";
 import "./workspace/workspace.css";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
-import { ImagePreviewPanel } from "./ImagePreviewPanel";
 import { HtmlRenderPanel, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
-import { DocumentPanel } from "./workspace/DocumentPanel";
+import { ErrorBoundary } from "./ErrorBoundary";
 import { SessionOverview } from "./SessionOverview";
+
+const FilesPanel = lazy(() =>
+  import("./workspace/FilesPanel").then((m) => ({ default: m.FilesPanel })),
+);
+const GitPanel = lazy(() =>
+  import("./workspace/GitPanel").then((m) => ({ default: m.GitPanel })),
+);
+const TerminalPanel = lazy(() =>
+  import("./workspace/TerminalPanel").then((m) => ({ default: m.TerminalPanel })),
+);
+const DocumentPanel = lazy(() =>
+  import("./workspace/DocumentPanel").then((m) => ({ default: m.DocumentPanel })),
+);
+const ImagePreviewPanel = lazy(() =>
+  import("./ImagePreviewPanel").then((m) => ({ default: m.ImagePreviewPanel })),
+);
 
 type StaticPanelTab = "overview" | "browser" | "terminal" | "files" | "diff" | "context" | "word" | "excel" | "powerpoint";
 
@@ -54,6 +68,15 @@ const panelOptions: {
   { id: "excel", label: "Excel", description: "预览 XLSX 工作簿。", icon: FileSpreadsheet },
   { id: "powerpoint", label: "PowerPoint", description: "预览 PPTX 演示文稿。", icon: Presentation },
 ];
+
+function PanelLoading() {
+  return (
+    <div role="status" className="flex h-full items-center justify-center gap-2 text-xs text-muted-foreground">
+      <Loader2 className="h-4 w-4 animate-spin" />
+      正在加载面板…
+    </div>
+  );
+}
 
 export function RightPanel({
   threadId,
@@ -88,14 +111,14 @@ export function RightPanel({
   const options = panelOptions.filter((option) => option.id !== "overview" || overviewInTab);
   const visibleTabs = openTabs.filter((tab) => tab.id !== "overview" || overviewInTab);
 
-  const openTab = (tabId: StaticPanelTab) => {
+  const openTab = useCallback((tabId: StaticPanelTab) => {
     const option = panelOptions.find((candidate) => candidate.id === tabId);
     if (!option) return;
     setOpenTabs((current) => current.some((tab) => tab.id === tabId)
       ? current
       : [...current, { id: option.id, kind: "static", label: option.label, icon: option.icon }]);
     setActiveTab(tabId);
-  };
+  }, []);
 
   useEffect(() => {
     if (!imageToOpen) return;
@@ -152,7 +175,7 @@ export function RightPanel({
 
   useEffect(() => {
     if (tabToOpen) openTab(tabToOpen.id);
-  }, [tabToOpen]);
+  }, [openTab, tabToOpen]);
 
   useEffect(() => {
     if (!overviewInTab) return;
@@ -216,9 +239,9 @@ export function RightPanel({
     <Tabs
       value={activeTab ?? ""}
       onValueChange={setActiveTab}
-      className="flex h-full min-h-0 w-full flex-col gap-0 bg-white dark:bg-zinc-950"
+      className="flex h-full min-h-0 w-full flex-col gap-0 bg-background"
     >
-      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-zinc-200 px-2 dark:border-zinc-800">
+      <div className="flex h-12 shrink-0 items-center gap-1 border-b border-border px-2">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
           <TabsList variant="line" className="h-10 min-w-0 max-w-[calc(100%_-_2rem)] flex-none justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {visibleTabs.map((item) => {
@@ -226,7 +249,7 @@ export function RightPanel({
               return (
                 <div
                   key={item.id}
-                  className={`group flex h-8 shrink-0 items-center rounded-md transition-colors ${selected ? "bg-zinc-100 text-zinc-950 dark:bg-zinc-800 dark:text-zinc-50" : "text-zinc-500 hover:bg-zinc-50 hover:text-zinc-900 dark:hover:bg-zinc-900 dark:hover:text-zinc-100"}`}
+                  className={`group flex h-8 shrink-0 items-center rounded-md transition-colors ${selected ? "bg-muted text-foreground" : "text-muted-foreground hover:bg-hover hover:text-foreground"}`}
                 >
                   <TabsTrigger
                     value={item.id}
@@ -239,7 +262,7 @@ export function RightPanel({
                   </TabsTrigger>
                   <button
                     type="button"
-                    className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-zinc-400 hover:bg-zinc-200 hover:text-zinc-700 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:hover:bg-zinc-700 dark:hover:text-zinc-100"
+                    className="mr-1 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-muted-foreground hover:bg-hover-solid hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     aria-label={`关闭${item.label}标签`}
                     title={`关闭${item.label}`}
                     onClick={() => closeTab(item.id)}
@@ -266,7 +289,15 @@ export function RightPanel({
             forceMount
             className="h-full data-[state=inactive]:hidden"
           >
-            {renderPanel(tab)}
+            <ErrorBoundary
+              compact
+              resetKey={`${threadId}:${tab.id}`}
+              title={`「${tab.label}」面板渲染失败`}
+            >
+              <Suspense fallback={<PanelLoading />}>
+                {renderPanel(tab)}
+              </Suspense>
+            </ErrorBoundary>
           </TabsContent>
         ))}
       </div>
@@ -294,17 +325,17 @@ function PanelPicker({
         <DropdownMenu.Content
           sideOffset={6}
           align="start"
-          className="z-50 min-w-44 rounded-lg bg-white p-1.5 text-zinc-900 shadow-lg ring-1 ring-zinc-950/10 outline-none dark:bg-zinc-900 dark:text-zinc-100 dark:ring-white/10"
+          className="z-50 min-w-44 rounded-lg border border-border bg-popover p-1.5 text-popover-foreground shadow-lg outline-none"
         >
           {options.map((item) => (
             <DropdownMenu.Item
               key={item.id}
-              className="flex h-9 cursor-default select-none items-center gap-2 rounded-md px-2 text-sm outline-none data-[highlighted]:bg-zinc-100 dark:data-[highlighted]:bg-zinc-800"
+              className="flex h-9 cursor-default select-none items-center gap-2 rounded-md px-2 text-sm outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
               onSelect={() => onSelect(item.id)}
             >
-              <item.icon className="h-4 w-4 shrink-0 text-zinc-500" />
+              <item.icon className="h-4 w-4 shrink-0 text-muted-foreground" />
               <span className="flex-1">{item.label}</span>
-              {openTabs.some((tab) => tab.id === item.id) && <span className="text-[10px] text-zinc-400">已打开</span>}
+              {openTabs.some((tab) => tab.id === item.id) && <span className="text-[10px] text-muted-foreground">已打开</span>}
             </DropdownMenu.Item>
           ))}
         </DropdownMenu.Content>
@@ -318,20 +349,20 @@ function PanelEmptyState({ options, onSelect }: { options: typeof panelOptions; 
     <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto p-5 sm:p-8">
       <div className="w-full max-w-2xl">
         <div className="mb-6 text-center">
-          <h2 className="text-base text-zinc-900 dark:text-zinc-100">打开面板</h2>
-          <p className="mt-1 text-xs text-zinc-500">选择要在右侧显示的内容</p>
+          <h2 className="text-base text-foreground">打开面板</h2>
+          <p className="mt-1 text-xs text-muted-foreground">选择要在右侧显示的内容</p>
         </div>
         <div className="grid grid-cols-[repeat(auto-fit,minmax(min(13rem,100%),1fr))] gap-2.5">
           {options.map((item) => (
             <button
               key={item.id}
               type="button"
-              className="group min-h-28 rounded-lg border border-zinc-200 p-4 text-left transition-colors hover:border-zinc-300 hover:bg-zinc-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-zinc-400 dark:border-zinc-800 dark:hover:border-zinc-700 dark:hover:bg-zinc-900"
+              className="group min-h-28 rounded-lg border border-border p-4 text-left transition-colors hover:border-line-3 hover:bg-hover focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
               onClick={() => onSelect(item.id)}
             >
-              <item.icon className="mb-3 h-5 w-5 text-zinc-500 transition-colors group-hover:text-zinc-800 dark:group-hover:text-zinc-200" />
-              <div className="text-sm text-zinc-900 dark:text-zinc-100">{item.label}</div>
-              <div className="mt-1 text-xs leading-5 text-zinc-500">{item.description}</div>
+              <item.icon className="mb-3 h-5 w-5 text-muted-foreground transition-colors group-hover:text-foreground" />
+              <div className="text-sm text-foreground">{item.label}</div>
+              <div className="mt-1 text-xs leading-5 text-muted-foreground">{item.description}</div>
             </button>
           ))}
         </div>
@@ -341,43 +372,48 @@ function PanelEmptyState({ options, onSelect }: { options: typeof panelOptions; 
 }
 
 function Empty({ text }: { text: string }) {
-  return <div className="flex h-full items-center justify-center p-6 text-sm text-zinc-500">{text}</div>;
+  return <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">{text}</div>;
 }
 
 function BrowserPanel({ threadId }: { threadId: string }) {
-  const token = localStorage.getItem("cca-token") ?? "";
+  const connected = useApp((s) => s.connected);
   const [reloadKey, setReloadKey] = useState(0);
   const [browser, setBrowser] = useState<{ ready: boolean; ticket?: string; error?: string } | null>(null);
-  const issueTicket = async (signal?: AbortSignal) => {
-    const response = await fetch("/api/browser/ticket", {
-      method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ threadId }), signal,
-    });
-    const data = await response.json() as { ticket?: string; error?: string };
-    if (!response.ok || !data.ticket) throw new Error(data.error || "无法连接浏览器");
-    return { ticket: data.ticket };
-  };
   useEffect(() => {
-    const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
+    if (!connected) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
     const load = async () => {
       try {
-        const response = await fetch(`/api/browser/status?threadId=${encodeURIComponent(threadId)}`, { headers: { Authorization: `Bearer ${token}` }, signal: controller.signal });
-        const data = await response.json() as { ready?: boolean; error?: string };
-        if (!response.ok) throw new Error(data.error || "无法获取浏览器状态");
-        if (data.ready) { const access = await issueTicket(controller.signal); setBrowser({ ready: true, ...access }); }
-        else { setBrowser({ ready: false, error: data.error }); timer = setTimeout(() => void load(), 1_000); }
-      } catch (error) { if (!controller.signal.aborted) setBrowser({ ready: false, error: error instanceof Error ? error.message : String(error) }); }
+        const data = await fetchBrowserStatus(threadId, controller.signal);
+        if (data.ready) {
+          const access = await issueBrowserTicket(threadId, controller.signal);
+          setBrowser({ ready: true, ...access });
+        } else {
+          setBrowser({ ready: false, error: data.error });
+          timer = setTimeout(() => void load(), 1_000);
+        }
+      } catch (error) {
+        if (!controller.signal.aborted) {
+          setBrowser({ ready: false, error: error instanceof Error ? error.message : String(error) });
+        }
+      }
     };
-    setBrowser(null); void load();
-    return () => { controller.abort(); if (timer) clearTimeout(timer); };
-  }, [reloadKey, threadId, token]);
+    setBrowser(null);
+    void load();
+    return () => {
+      controller.abort();
+      if (timer) clearTimeout(timer);
+    };
+  }, [connected, reloadKey, threadId]);
+
   const openInNewWindow = () => {
     const popup = window.open("about:blank", "_blank", "noopener,noreferrer");
     if (!popup) {
       setBrowser((current) => ({ ready: false, error: current?.error || "浏览器阻止了新窗口" }));
       return;
     }
-    void issueTicket().then((access) => {
+    void issueBrowserTicket(threadId).then((access) => {
       popup.location.href = browserUrl(access.ticket);
     }).catch((error) => {
       popup.close();
@@ -385,13 +421,30 @@ function BrowserPanel({ threadId }: { threadId: string }) {
     });
   };
   const url = browser?.ticket ? browserUrl(browser.ticket) : "";
-  return <div className="flex h-full flex-col">
-    <div className="flex items-center gap-1 border-b border-zinc-200 p-2 dark:border-zinc-800"><div className="min-w-0 flex-1 truncate px-2 text-xs text-zinc-500">Agent 浏览器</div><Button type="button" variant="ghost" size="icon" onClick={() => setReloadKey((value) => value + 1)} aria-label="重新连接" title="重新连接"><RefreshCw className="h-3.5 w-3.5" /></Button><Button type="button" variant="ghost" size="icon" disabled={!browser?.ready} onClick={openInNewWindow} aria-label="在新窗口打开" title="在新窗口打开"><ExternalLink className="h-3.5 w-3.5" /></Button></div>
-    {browser?.ready && url ? <iframe key={reloadKey} src={url} title="Agent 浏览器" className="min-h-0 flex-1 bg-black" allow="clipboard-read; clipboard-write" /> : <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-zinc-500">{browser?.error || "浏览器正在启动…"}</div>}
-    <div className="border-t border-zinc-200 px-2 py-1 text-[10px] text-zinc-400 dark:border-zinc-800">这里显示 Agent 通过 browser_use 操作的同一个 Chromium 会话。</div>
-  </div>;
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex items-center gap-1 border-b border-border p-2">
+        <div className="min-w-0 flex-1 truncate px-2 text-xs text-muted-foreground">Agent 浏览器</div>
+        <Button type="button" variant="ghost" size="icon" onClick={() => setReloadKey((value) => value + 1)} aria-label="重新连接" title="重新连接">
+          <RefreshCw className="h-3.5 w-3.5" />
+        </Button>
+        <Button type="button" variant="ghost" size="icon" disabled={!browser?.ready} onClick={openInNewWindow} aria-label="在新窗口打开" title="在新窗口打开">
+          <ExternalLink className="h-3.5 w-3.5" />
+        </Button>
+      </div>
+      {browser?.ready && url ? (
+        <iframe key={reloadKey} src={url} title="Agent 浏览器" className="min-h-0 flex-1 bg-black" allow="clipboard-read; clipboard-write" />
+      ) : (
+        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-sm text-muted-foreground">
+          {browser?.error || "浏览器正在启动…"}
+        </div>
+      )}
+      <div className="border-t border-border px-2 py-1 text-[10px] text-muted-foreground">
+        这里显示 Agent 通过 browser_use 操作的同一个 Chromium 会话。
+      </div>
+    </div>
+  );
 }
-
 
 function browserUrl(ticket: string) {
   return `/novnc/vnc.html?${new URLSearchParams({
@@ -403,7 +456,32 @@ function browserUrl(ticket: string) {
 }
 
 function ContextPanel({ threadId }: { threadId: string }) {
-  const state = useThreadState(threadId);
-  const characters = state.messages.reduce((sum, message) => sum + message.text.length + (message.reasoning?.length ?? 0), 0);
-  return <div className="space-y-3 overflow-auto p-4 text-sm"><h3>会话上下文</h3><div className="grid grid-cols-2 gap-2">{[["消息", state.messages.length], ["工具调用", state.activities.length], ["字符数", characters], ["状态", state.running ? "运行中" : "空闲"]].map(([label, value]) => <div key={label} className="rounded-lg border border-zinc-200 p-3 dark:border-zinc-800"><div className="text-xs text-zinc-500">{label}</div><div className="mt-1 font-medium">{value}</div></div>)}</div><div className="text-xs leading-5 text-zinc-500">字符数是当前可见历史的近似统计，不代表模型精确 token 用量。</div></div>;
+  const messages = useThreadSelector(threadId, (s) => s.messages);
+  const activitiesCount = useThreadSelector(threadId, (s) => s.activities.length);
+  const running = useThreadSelector(threadId, (s) => s.running);
+  const characters = useMemo(
+    () => messages.reduce((sum, message) => sum + message.text.length + (message.reasoning?.length ?? 0), 0),
+    [messages],
+  );
+  return (
+    <div className="space-y-3 overflow-auto p-4 text-sm">
+      <h3>会话上下文</h3>
+      <div className="grid grid-cols-2 gap-2">
+        {[
+          ["消息", messages.length],
+          ["工具调用", activitiesCount],
+          ["字符数", characters],
+          ["状态", running ? "运行中" : "空闲"],
+        ].map(([label, value]) => (
+          <div key={label} className="rounded-lg border border-border p-3">
+            <div className="text-xs text-muted-foreground">{label}</div>
+            <div className="mt-1 font-medium">{value}</div>
+          </div>
+        ))}
+      </div>
+      <div className="text-xs leading-5 text-muted-foreground">
+        字符数是当前可见历史的近似统计，不代表模型精确 token 用量。
+      </div>
+    </div>
+  );
 }

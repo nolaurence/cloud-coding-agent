@@ -1,4 +1,4 @@
-import { useMemo, useState, type KeyboardEvent } from "react";
+import { memo, useMemo, useState, type KeyboardEvent } from "react";
 import {
   Brain,
   ChevronRight,
@@ -289,7 +289,7 @@ function IoBody({ input, output, failed }: { input: string; output: string; fail
 }
 
 /** 一条工具调用:24px 摘要行 + 可展开的卡片正文。 */
-export function ToolCallRow({ activity }: { activity: ToolActivity }) {
+export const ToolCallRow = memo(function ToolCallRow({ activity }: { activity: ToolActivity }) {
   const [expanded, setExpanded] = useState(false);
   const args = useMemo(() => parseArgs(activity.args), [activity.args]);
   const target = useMemo(() => toolTarget(args), [args]);
@@ -389,4 +389,4 @@ export function ToolCallRow({ activity }: { activity: ToolActivity }) {
       {expanded && canExpand && body}
     </div>
   );
-}
+});

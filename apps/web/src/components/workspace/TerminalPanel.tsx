@@ -284,20 +284,20 @@ export function TerminalPanel({ threadId, projectId }: { threadId: string; proje
   }[status];
 
   return (
-    <div className="flex h-full min-h-0 flex-col bg-white dark:bg-zinc-950">
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-zinc-200 px-2 dark:border-zinc-800">
-        <div className="flex min-w-0 flex-1 items-center gap-2 text-[11px] text-zinc-500">
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border px-2">
+        <div className="flex min-w-0 flex-1 items-center gap-2 text-[11px] text-muted-foreground">
           <span
             className={`h-1.5 w-1.5 shrink-0 rounded-full ${
               status === "running"
                 ? "bg-emerald-500"
                 : status === "opening"
                   ? "animate-pulse bg-amber-500"
-                  : "bg-zinc-400"
+                  : "bg-muted-foreground/50"
             }`}
           />
           <span className="shrink-0">{statusLabel}</span>
-          {cwd && <span className="truncate font-mono text-zinc-400" title={cwd}>{cwd}</span>}
+          {cwd && <span className="truncate font-mono text-muted-foreground/80" title={cwd}>{cwd}</span>}
         </div>
         {status !== "running" && status !== "opening" && (
           <Button
@@ -321,7 +321,7 @@ export function TerminalPanel({ threadId, projectId }: { threadId: string; proje
           type="button"
           variant="ghost"
           size="icon-xs"
-          className="text-zinc-500 hover:text-red-600 dark:hover:text-red-400"
+          className="text-muted-foreground hover:text-destructive"
           aria-label="关闭终端"
           title="关闭终端"
           disabled={status === "closed" || status === "opening"}
@@ -338,14 +338,14 @@ export function TerminalPanel({ threadId, projectId }: { threadId: string; proje
           onClick={() => terminalRef.current?.focus()}
         />
         {status === "opening" && (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-white/70 text-xs text-zinc-500 dark:bg-zinc-950/70">
+          <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-background/70 text-xs text-muted-foreground">
             <LoaderCircle className="mr-2 h-3.5 w-3.5 animate-spin" />
             正在连接终端…
           </div>
         )}
       </div>
       {error && (
-        <div className="shrink-0 border-t border-red-200 bg-red-50 px-3 py-1.5 text-xs text-red-700 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300">
+        <div className="shrink-0 border-t border-destructive/20 bg-destructive/10 px-3 py-1.5 text-xs text-destructive">
           {error}
         </div>
       )}

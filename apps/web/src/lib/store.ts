@@ -141,7 +141,7 @@ interface PendingSendState {
   baselineMessageIds: readonly string[];
 }
 
-interface ThreadState {
+export interface ThreadState {
   messages: ChatMessage[];
   activities: ToolActivity[];
   subagents: SubagentActivity[];
@@ -764,9 +764,73 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
   }
 }
 
+const STREAMING_DELTA_KINDS = new Set<ThreadEvent["kind"]>([
+  "assistant.delta",
+  "assistant.reasoning_delta",
+  "subagent.message_delta",
+  "subagent.reasoning_delta",
+]);
+
+function syncRunningThreadIds(
+  runningThreadIds: readonly string[],
+  threadId: string,
+  running: boolean,
+): string[] {
+  const exists = runningThreadIds.includes(threadId);
+  if (running) return exists ? (runningThreadIds as string[]) : [...runningThreadIds, threadId];
+  return exists ? runningThreadIds.filter((id) => id !== threadId) : (runningThreadIds as string[]);
+}
+
 export const useApp = create<AppState>((set, get) => {
+  let pendingDeltaQueue: Array<{ threadId: string; event: ThreadEvent }> = [];
+  let deltaFlushHandle: number | ReturnType<typeof setTimeout> | null = null;
+
+  function cancelDeltaFlush() {
+    if (deltaFlushHandle === null) return;
+    if (typeof cancelAnimationFrame === "function" && typeof deltaFlushHandle === "number") {
+      cancelAnimationFrame(deltaFlushHandle);
+    } else {
+      clearTimeout(deltaFlushHandle);
+    }
+    deltaFlushHandle = null;
+  }
+
+  function flushPendingDeltas() {
+    cancelDeltaFlush();
+    if (pendingDeltaQueue.length === 0) return;
+    const batch = pendingDeltaQueue;
+    pendingDeltaQueue = [];
+    set((s) => {
+      let threadStates = s.threadStates;
+      let runningThreadIds = s.runningThreadIds;
+      for (const { threadId, event } of batch) {
+        const prev = threadStates[threadId] ?? emptyThread;
+        const next = applyThreadEvent(prev, event);
+        if (next !== prev) {
+          if (threadStates === s.threadStates) threadStates = { ...s.threadStates };
+          threadStates[threadId] = next;
+        }
+        runningThreadIds = syncRunningThreadIds(runningThreadIds, threadId, next.running);
+      }
+      if (threadStates === s.threadStates && runningThreadIds === s.runningThreadIds) {
+        return s;
+      }
+      return { threadStates, runningThreadIds };
+    });
+  }
+
+  function scheduleDeltaFlush() {
+    if (deltaFlushHandle !== null) return;
+    if (typeof requestAnimationFrame === "function") {
+      deltaFlushHandle = requestAnimationFrame(flushPendingDeltas);
+    } else {
+      deltaFlushHandle = setTimeout(flushPendingDeltas, 16);
+    }
+  }
+
   function handleServerMessage(msg: ServerMessage) {
     if (msg.type === "shell") {
+      flushPendingDeltas();
       const data = msg.data as ShellState;
       set((state) => {
         const runningIds = new Set(data.runningThreadIds);
@@ -811,13 +875,18 @@ export const useApp = create<AppState>((set, get) => {
     } else if (msg.type === "auth.user") {
       set({ user: msg.user });
     } else if (msg.type === "thread.event") {
+      if (STREAMING_DELTA_KINDS.has(msg.event.kind)) {
+        pendingDeltaQueue.push({ threadId: msg.threadId, event: msg.event });
+        scheduleDeltaFlush();
+        return;
+      }
+      flushPendingDeltas();
       set((s) => {
         const prev = s.threadStates[msg.threadId] ?? emptyThread;
         const next = applyThreadEvent(prev, msg.event);
-        const threadStates = { ...s.threadStates, [msg.threadId]: next };
-        const runningThreadIds = next.running
-          ? [...new Set([...s.runningThreadIds, msg.threadId])]
-          : s.runningThreadIds.filter((id) => id !== msg.threadId);
+        const threadStates = next === prev ? s.threadStates : { ...s.threadStates, [msg.threadId]: next };
+        const runningThreadIds = syncRunningThreadIds(s.runningThreadIds, msg.threadId, next.running);
+        if (threadStates === s.threadStates && runningThreadIds === s.runningThreadIds) return s;
         return { threadStates, runningThreadIds };
       });
     }
@@ -826,6 +895,8 @@ export const useApp = create<AppState>((set, get) => {
   let initialized = false;
 
   function resetSessionState() {
+    cancelDeltaFlush();
+    pendingDeltaQueue = [];
     clearOptimisticImagePreviews();
     set({
       connected: false,
@@ -1402,4 +1473,11 @@ export const useApp = create<AppState>((set, get) => {
 
 export function useThreadState(threadId: string | undefined): ThreadState {
   return useApp((s) => (threadId ? (s.threadStates[threadId] ?? emptyThread) : emptyThread));
+}
+
+export function useThreadSelector<T>(
+  threadId: string | undefined,
+  selector: (state: ThreadState) => T,
+): T {
+  return useApp((s) => selector(threadId ? (s.threadStates[threadId] ?? emptyThread) : emptyThread));
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
   ChevronDown,
@@ -107,20 +107,45 @@ export function Sidebar({
   >(null);
 
   const keyword = query.trim().toLowerCase();
-  const orderedProjects = sortSidebarWorkspaces(projects, workspaceOrder);
-  const matches = (thread: ThreadMeta) => !keyword || thread.title.toLowerCase().includes(keyword);
-  const ownedProjectIds = new Set(projects.map((project) => project.id));
-  const threadsByProject = (projectId: string) =>
-    sortSidebarThreads(
-      threads.filter((thread) => thread.projectId === projectId && !thread.archived),
-    );
-  const sharedThreads = threads
-    .filter((thread) => !thread.archived && !ownedProjectIds.has(thread.projectId))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-    .filter(matches);
-  const visibleProjectCount = projects.filter(
-    (project) => threadsByProject(project.id).some(matches),
-  ).length;
+  const orderedProjects = useMemo(
+    () => sortSidebarWorkspaces(projects, workspaceOrder),
+    [projects, workspaceOrder],
+  );
+  const runningIdSet = useMemo(() => new Set(runningIds), [runningIds]);
+  const { projectThreadMap, sharedThreads } = useMemo(() => {
+    const ownedIds = new Set(projects.map((project) => project.id));
+    const grouped = new Map<string, ThreadMeta[]>();
+    const shared: ThreadMeta[] = [];
+    for (const thread of threads) {
+      if (thread.archived) continue;
+      if (keyword && !thread.title.toLowerCase().includes(keyword)) continue;
+      if (ownedIds.has(thread.projectId)) {
+        const list = grouped.get(thread.projectId);
+        if (list) list.push(thread);
+        else grouped.set(thread.projectId, [thread]);
+      } else {
+        shared.push(thread);
+      }
+    }
+    for (const [projectId, list] of grouped) {
+      grouped.set(projectId, sortSidebarThreads(list));
+    }
+    shared.sort((a, b) => b.updatedAt - a.updatedAt);
+    return { projectThreadMap: grouped, sharedThreads: shared };
+  }, [keyword, projects, threads]);
+  const visibleProjects = useMemo(
+    () => (keyword ? orderedProjects.filter((project) => (projectThreadMap.get(project.id)?.length ?? 0) > 0) : orderedProjects),
+    [keyword, orderedProjects, projectThreadMap],
+  );
+  const visibleProjectCount = visibleProjects.length;
+
+  const handleRenameStart = useCallback((threadId: string) => {
+    setRenamingId(threadId);
+  }, []);
+
+  const handleRenameEnd = useCallback((threadId: string) => {
+    setRenamingId((current) => (current === threadId ? null : current));
+  }, []);
 
   const toggleProject = (projectId: string) => {
     setCollapsedProjects((current) => {
@@ -191,12 +216,12 @@ export function Sidebar({
       thread={thread}
       manage={options.manage}
       active={location.pathname === `/thread/${thread.id}`}
-      running={runningIds.includes(thread.id)}
+      running={runningIdSet.has(thread.id)}
       renaming={renamingId === thread.id}
-      onRenameStart={() => setRenamingId(thread.id)}
-      onRenameEnd={() => setRenamingId((current) => (current === thread.id ? null : current))}
+      onRenameStart={handleRenameStart}
+      onRenameEnd={handleRenameEnd}
       onNavigate={onNavigate}
-      relativeTime={relativeTime}
+      updatedLabel={relativeTime(thread.updatedAt)}
     />
   );
 
@@ -294,10 +319,8 @@ export function Sidebar({
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-        {orderedProjects
-          .filter((project) => !keyword || threadsByProject(project.id).some(matches))
-          .map((project) => {
-            const matchedThreads = threadsByProject(project.id).filter(matches);
+        {visibleProjects.map((project) => {
+            const matchedThreads = projectThreadMap.get(project.id) ?? [];
             const collapsed = !keyword && collapsedProjects.has(project.id);
             const expanded = keyword !== "" || expandedProjects.has(project.id);
             const { visible: projectThreads, hiddenCount } = visibleSidebarThreads(

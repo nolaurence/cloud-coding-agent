@@ -361,3 +361,36 @@ export function mcpAppUpdateModelContext(
       : {}),
   });
 }
+
+export async function fetchBrowserStatus(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ ready?: boolean; error?: string }> {
+  if (!currentToken) throw new Error("未登录");
+  const response = await fetch(`/api/browser/status?threadId=${encodeURIComponent(threadId)}`, {
+    headers: { Authorization: `Bearer ${currentToken}` },
+    signal,
+  });
+  const data = (await response.json().catch(() => ({}))) as { ready?: boolean; error?: string };
+  if (!response.ok) throw new Error(data.error || "无法获取浏览器状态");
+  return data;
+}
+
+export async function issueBrowserTicket(
+  threadId: string,
+  signal?: AbortSignal,
+): Promise<{ ticket: string }> {
+  if (!currentToken) throw new Error("未登录");
+  const response = await fetch("/api/browser/ticket", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${currentToken}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ threadId }),
+    signal,
+  });
+  const data = (await response.json().catch(() => ({}))) as { ticket?: string; error?: string };
+  if (!response.ok || !data.ticket) throw new Error(data.error || "无法连接浏览器");
+  return { ticket: data.ticket };
+}
