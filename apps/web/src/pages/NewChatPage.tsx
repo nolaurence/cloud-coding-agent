@@ -237,8 +237,8 @@ export function NewChatPage() {
           </div>
         </header>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto px-4">
-        <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col justify-center py-10">
+      <div className="min-h-0 flex-1 overflow-y-auto">
+        <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col justify-center px-4 py-10">
           <div className="mb-7 text-center">
             <BrandLogo className="mx-auto mb-3.5 h-10 w-10" />
             {orderedProjects.length > 0 && effectiveProjectName ? (

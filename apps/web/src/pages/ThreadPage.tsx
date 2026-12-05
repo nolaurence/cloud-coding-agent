@@ -427,12 +427,15 @@ export function ThreadPage() {
             </div>
           )}
           {canInteract && (
-            <div ref={composerOverlayRef} className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-2">
+            <div
+              ref={composerOverlayRef}
+              className="pointer-events-none absolute bottom-0 left-0 right-[var(--app-scrollbar-width)] z-20 pt-2"
+            >
               <div
                 aria-hidden="true"
-                className="absolute inset-y-0 left-0 right-[var(--app-scrollbar-width)] bg-background [mask-image:linear-gradient(to_bottom,transparent_0,black_36px)]"
+                className="absolute inset-0 bg-background [mask-image:linear-gradient(to_bottom,transparent_0,black_36px)]"
               />
-              <div className="relative mx-auto w-full max-w-[min(100%,calc(clamp(680px,64%,920px)+64px))] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+              <div className="relative mx-auto w-full max-w-[var(--chat-content-max-width)] px-4 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
                 <div className="pointer-events-auto">
                   {pendingPermission && (
                     <div className="mx-auto mb-2 w-full rounded-[16px] border border-amber-200 bg-amber-50 p-3 text-amber-950 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-50">

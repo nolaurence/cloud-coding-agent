@@ -5,15 +5,16 @@ import { currentOverviewStep, overviewArtifacts, overviewChecks, overviewPlan } 
 import { inlineOverviewWidth } from "./sessionOverviewLayout.js";
 
 test("inline overview only uses the spare right gutter without narrowing the conversation", () => {
-  for (const width of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 390, 1024, 1280, 1440, 1567]) {
+  for (const width of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 390, 1024, 1280, 1319]) {
     assert.equal(inlineOverviewWidth(width), null, `width ${width}`);
   }
-  for (const width of [1648, 1680, 1920, 2560]) {
+  for (const width of [1400, 1440, 1680, 1920, 2560]) {
     assert.equal(inlineOverviewWidth(width), 300, `width ${width}`);
   }
-  assert.equal(inlineOverviewWidth(1568), 260);
-  assert.equal(inlineOverviewWidth(1600), 276);
-  assert.equal(inlineOverviewWidth(1920 - 540 - 8), null);
+  assert.equal(inlineOverviewWidth(1320), 260);
+  assert.equal(inlineOverviewWidth(1360), 280);
+  assert.equal(inlineOverviewWidth(1920 - 540 - 8), 286);
+  assert.equal(inlineOverviewWidth(1640 - 540 - 8), null);
   assert.equal(inlineOverviewWidth(2560 - 540 - 8), 300);
 });
 
