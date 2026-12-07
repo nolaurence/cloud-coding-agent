@@ -26,7 +26,9 @@ export interface UpsertSpec {
     | "threads"
     | "users"
     | "registration_settings"
-    | "thread_shares";
+    | "thread_shares"
+    | "bot_conversations"
+    | "bot_messages";
   values: Record<string, DbValue>;
   conflictColumns: string[];
   updateColumns?: string[];
@@ -87,6 +89,25 @@ const MYSQL_CREATE_TABLES = [
     created_at BIGINT NOT NULL,
     PRIMARY KEY (thread_id, render_id)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS bot_conversations (
+    user_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    summary MEDIUMTEXT NOT NULL,
+    compacted_count BIGINT NOT NULL DEFAULT 0,
+    last_compacted_at BIGINT NULL,
+    model_provider_id VARCHAR(191) NULL,
+    model_id VARCHAR(191) NULL,
+    updated_at BIGINT NOT NULL
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS bot_messages (
+    id VARCHAR(100) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    user_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    role VARCHAR(16) NOT NULL,
+    content MEDIUMTEXT NOT NULL,
+    reasoning MEDIUMTEXT NULL,
+    model_label VARCHAR(255) NULL,
+    created_at BIGINT NOT NULL,
+    KEY bot_messages_user_created (user_id, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 const SQLITE_CREATE_TABLES = `
@@ -144,6 +165,25 @@ const SQLITE_CREATE_TABLES = `
     created_at INTEGER NOT NULL,
     PRIMARY KEY (thread_id, render_id)
   );
+  CREATE TABLE IF NOT EXISTS bot_conversations (
+    user_id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
+    summary TEXT NOT NULL DEFAULT '',
+    compacted_count INTEGER NOT NULL DEFAULT 0,
+    last_compacted_at INTEGER NULL,
+    model_provider_id TEXT NULL,
+    model_id TEXT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE TABLE IF NOT EXISTS bot_messages (
+    id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
+    user_id TEXT COLLATE BINARY NOT NULL,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL,
+    reasoning TEXT NULL,
+    model_label TEXT NULL,
+    created_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_messages_user_created ON bot_messages (user_id, created_at);
 `;
 
 let dialect: DbDialect | null = null;

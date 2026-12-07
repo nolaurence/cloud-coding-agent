@@ -35,7 +35,7 @@ export function NavRail({
       to: "/",
       label: "首页",
       icon: House,
-      isActive: (p) => p === "/" || p.startsWith("/thread"),
+      isActive: (p) => p === "/" || p === "/bot" || p.startsWith("/thread"),
     },
     ...(user?.role === "admin"
       ? [

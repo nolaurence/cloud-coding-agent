@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type DragEvent } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import {
+  Bot,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -245,7 +246,7 @@ export function Sidebar({
         )}
       </div>
 
-      <div className="shrink-0 pb-2">
+      <div className="shrink-0 space-y-1.5 pb-2">
         <button
           type="button"
           className="flex h-8 w-full items-center justify-center gap-1.5 rounded-md border border-border bg-background/80 px-2.5 text-[13px] font-medium text-sidebar-foreground transition-colors hover:bg-sidebar-row-hover dark:bg-sidebar-control-surface/70 dark:hover:bg-sidebar-row-active"
@@ -256,6 +257,23 @@ export function Sidebar({
         >
           <SquarePen className="size-3.5 shrink-0 text-sidebar-muted-foreground" strokeWidth={1.75} />
           <span className="truncate">新聊天</span>
+        </button>
+        <button
+          type="button"
+          aria-current={location.pathname === "/bot" ? "page" : undefined}
+          className={cn(
+            "flex h-8 w-full items-center justify-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition-colors",
+            location.pathname === "/bot"
+              ? "border-border bg-sidebar-row-active text-sidebar-foreground"
+              : "border-transparent bg-transparent text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+          )}
+          onClick={() => {
+            navigate("/bot");
+            onNavigate?.();
+          }}
+        >
+          <Bot className="size-3.5 shrink-0" strokeWidth={1.75} />
+          <span className="truncate">个人助手</span>
         </button>
       </div>
 

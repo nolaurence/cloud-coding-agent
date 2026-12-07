@@ -27,6 +27,9 @@ import { store } from "./store.js";
 import { registerUploadRoutes } from "./uploadRoutes.js";
 import { registerProjectFileRoutes } from "./projectFileRoutes.js";
 import { registerHtmlRenderRoutes } from "./htmlRenderRoutes.js";
+import { botStore } from "./bot/botStore.js";
+import { registerBotRoutes } from "./bot/botRoutes.js";
+import { startBotCompactionScheduler, stopBotCompactionScheduler } from "./bot/botCompaction.js";
 import { initThreadShares } from "./threadShares.js";
 import { getThreadAccess } from "./threadAccess.js";
 import { browserPool, NOVNC_ROOT } from "./browser.js";
@@ -56,6 +59,8 @@ export async function startServer(options: { port?: number; host?: string; insta
   clearBootstrapCredentials();
   await store.migrateLegacyWorkspaceOwnership(getBootstrapAdminUsername());
   await initThreadShares();
+  await botStore.init();
+  startBotCompactionScheduler();
   console.log(`[cca] data dir: ${DATA_DIR}`);
 
   const app = Fastify({ logger: false });
@@ -64,6 +69,7 @@ export async function startServer(options: { port?: number; host?: string; insta
   registerUploadRoutes(app, authenticate);
   registerProjectFileRoutes(app, authenticate);
   registerHtmlRenderRoutes(app, authenticate);
+  registerBotRoutes(app, authenticate);
 
   const hub = new Hub();
 
@@ -264,6 +270,7 @@ export async function startServer(options: { port?: number; host?: string; insta
   const close = () => {
     if (!shuttingDown) {
       shuttingDown = (async () => {
+        stopBotCompactionScheduler();
         await hub.shutdown();
         await browserPool.stop();
         await app.close();

@@ -9,6 +9,10 @@ import { LoginPage } from "./pages/LoginPage";
 import { useApp } from "./lib/store";
 import { useTheme } from "./lib/theme";
 
+const BotPage = lazy(() =>
+  import("./pages/BotPage").then((m) => ({ default: m.BotPage })),
+);
+
 const SettingsLayout = lazy(() =>
   import("./pages/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
 );
@@ -96,6 +100,14 @@ export default function App() {
         />
         <Route element={<AppLayout />}>
           <Route index element={<NewChatPage />} />
+          <Route
+            path="bot"
+            element={
+              <LazyRoute>
+                <BotPage />
+              </LazyRoute>
+            }
+          />
           <Route path="thread/:threadId" element={<ThreadPage />} />
           <Route
             path="skills"

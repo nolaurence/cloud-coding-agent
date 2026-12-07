@@ -14,6 +14,7 @@ export const THREADS_FILE = path.join(root, "threads.json");
 export const USERS_FILE = path.join(root, "users.json");
 export const REGISTRATION_FILE = path.join(root, "registration.json");
 export const THREAD_SHARES_FILE = path.join(root, "thread-shares.json");
+export const BOT_STORE_FILE = path.join(root, "bot-conversations.json");
 export const GIT_BINDINGS_FILE = path.join(root, "git-bindings.json");
 export const SECRET_FILE = path.join(root, "secret.key");
 export const SKILLS_DIR = path.join(root, "skills");

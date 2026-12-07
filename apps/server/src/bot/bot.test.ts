@@ -1,0 +1,328 @@
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import test from "node:test";
+import Fastify from "fastify";
+import type { ModelProviderConfig } from "@cca/protocol";
+import { closeDb, initDb, query, usingDatabase } from "../db.js";
+import { BotStore } from "./botStore.js";
+import {
+  buildFallbackSummary,
+  compactExpiredBotMessages,
+  sweepExpiredBotConversations,
+} from "./botCompaction.js";
+import {
+  buildProviderEndpoint,
+  listBotModels,
+  streamBotCompletion,
+  type ResolvedBotTarget,
+} from "./botLlm.js";
+import { registerBotRoutes } from "./botRoutes.js";
+import { BOT_MESSAGE_RETENTION_MS } from "./botTypes.js";
+
+function makeTempDir(prefix: string): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+}
+
+function sseResponse(chunks: string[]): Response {
+  const encoder = new TextEncoder();
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers: { "Content-Type": "text/event-stream; charset=utf-8" },
+  });
+}
+
+test("BotStore isolates one single stream per user and persists in SQLite tables", async (t) => {
+  const dir = makeTempDir("cca-bot-db-");
+  const dbPath = path.join(dir, "bot.db").replaceAll(path.sep, "/");
+  t.after(async () => {
+    if (usingDatabase()) await closeDb();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await initDb(`sqlite:${dbPath}`);
+  const store = new BotStore(path.join(dir, "bot-conversations.json"));
+  await store.init();
+
+  const now = Date.now();
+  await store.appendMessage({
+    id: "m1",
+    userId: "alice",
+    role: "user",
+    content: "你好，我是 Alice",
+    createdAt: now - 1000,
+  });
+  await store.appendMessage({
+    id: "m2",
+    userId: "alice",
+    role: "assistant",
+    content: "你好 Alice！",
+    modelLabel: "DeepSeek / deepseek-chat",
+    createdAt: now,
+  });
+  await store.appendMessage({
+    id: "m3",
+    userId: "bob",
+    role: "user",
+    content: "我是 Bob",
+    createdAt: now,
+  });
+
+  const aliceMessages = await store.listMessages("alice");
+  const bobMessages = await store.listMessages("bob");
+  assert.equal(aliceMessages.length, 2);
+  assert.equal(bobMessages.length, 1);
+  assert.equal(bobMessages[0]?.content, "我是 Bob");
+
+  // Verify dedicated tables exist and hold the rows (completely separate from threads)
+  const convRows = await query<{ user_id: string }>("SELECT user_id FROM bot_conversations ORDER BY user_id ASC");
+  assert.deepEqual(convRows.rows.map((r) => r.user_id), ["alice", "bob"]);
+  const msgRows = await query<{ id: string }>("SELECT id FROM bot_messages ORDER BY id ASC");
+  assert.deepEqual(msgRows.rows.map((r) => r.id), ["m1", "m2", "m3"]);
+});
+
+test("compactExpiredBotMessages compacts messages older than 48h into summary and cleans them up", async (t) => {
+  const dir = makeTempDir("cca-bot-compact-");
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const store = new BotStore(path.join(dir, "bot-conversations.json"));
+  await store.init();
+
+  const now = 1_800_000_000_000;
+  const oldTs1 = now - BOT_MESSAGE_RETENTION_MS - 3_600_000; // 49h ago
+  const oldTs2 = now - BOT_MESSAGE_RETENTION_MS - 1_000;     // 48h + 1s ago
+  const freshTs = now - 60_000;                            // 1m ago
+
+  await store.appendMessage({ id: "old-1", userId: "alice", role: "user", content: "我喜欢喝美式咖啡", createdAt: oldTs1 });
+  await store.appendMessage({ id: "old-2", userId: "alice", role: "assistant", content: "记住了，你喜欢美式咖啡。", createdAt: oldTs2 });
+  await store.appendMessage({ id: "fresh-1", userId: "alice", role: "user", content: "今天天气怎么样？", createdAt: freshTs });
+
+  let capturedExpiredIds: string[] = [];
+  const first = await compactExpiredBotMessages("alice", {
+    store,
+    now,
+    summarizer: async ({ previousSummary, expiredMessages }) => {
+      assert.equal(previousSummary, "");
+      capturedExpiredIds = expiredMessages.map((m) => m.id);
+      return "- 用户偏好：喜欢喝美式咖啡";
+    },
+  });
+
+  assert.equal(first.compactedCount, 2);
+  assert.equal(first.totalCompactedCount, 2);
+  assert.equal(first.usedFallback, false);
+  assert.equal(first.summary, "- 用户偏好：喜欢喝美式咖啡");
+  assert.deepEqual(capturedExpiredIds, ["old-1", "old-2"]);
+
+  const remaining = await store.listMessages("alice");
+  assert.deepEqual(remaining.map((m) => m.id), ["fresh-1"]);
+
+  // Second run at same timestamp should be a no-op
+  const noop = await compactExpiredBotMessages("alice", {
+    store,
+    now,
+    summarizer: async () => {
+      throw new Error("should not be called when nothing expired");
+    },
+  });
+  assert.equal(noop.compactedCount, 0);
+  assert.equal(noop.totalCompactedCount, 2);
+
+  // Advance clock > 48h later; fresh-1 expires and merges with existing summary via fallback when summarizer fails
+  const later = now + BOT_MESSAGE_RETENTION_MS + 10_000;
+  const sweep = await sweepExpiredBotConversations({
+    store,
+    now: later,
+    summarizer: async () => {
+      throw new Error("upstream unavailable");
+    },
+  });
+  assert.equal(sweep.usersCompacted, 1);
+  assert.equal(sweep.messagesCompacted, 1);
+
+  const afterSweepMessages = await store.listMessages("alice");
+  assert.equal(afterSweepMessages.length, 0);
+
+  const conv = await store.getConversation("alice");
+  assert.equal(conv.compactedCount, 3);
+  assert.ok(conv.summary.includes("喜欢喝美式咖啡"));
+  assert.ok(conv.summary.includes("今天天气怎么样"));
+});
+
+test("buildProviderEndpoint and streamBotCompletion support OpenAI, Responses, Azure, and Anthropic", async () => {
+  const openaiProvider: ModelProviderConfig = {
+    id: "p-openai",
+    name: "OpenAI",
+    type: "openai",
+    baseUrl: "https://api.example.com/v1",
+    apiKey: "sk-test",
+    wireApi: "completions",
+    models: [{ id: "gpt-4o" }],
+  };
+  assert.equal(
+    buildProviderEndpoint(openaiProvider, "gpt-4o"),
+    "https://api.example.com/v1/chat/completions",
+  );
+  assert.equal(
+    buildProviderEndpoint({ ...openaiProvider, wireApi: "responses" }, "gpt-5"),
+    "https://api.example.com/v1/responses",
+  );
+  assert.equal(
+    buildProviderEndpoint(
+      { ...openaiProvider, type: "azure", baseUrl: "https://my-azure.openai.azure.com", azureApiVersion: "2024-10-21" },
+      "dep-1",
+    ),
+    "https://my-azure.openai.azure.com/openai/deployments/dep-1/chat/completions?api-version=2024-10-21",
+  );
+  assert.equal(
+    buildProviderEndpoint({ ...openaiProvider, type: "anthropic", baseUrl: "https://api.anthropic.com" }, "claude"),
+    "https://api.anthropic.com/v1/messages",
+  );
+  assert.equal(
+    buildProviderEndpoint({ ...openaiProvider, type: "anthropic", baseUrl: "https://api.deepseek.com/anthropic/v1" }, "ds"),
+    "https://api.deepseek.com/anthropic/v1/messages",
+  );
+
+  // Stream OpenAI Chat Completions with reasoning + text
+  const deltas: string[] = [];
+  const reasons: string[] = [];
+  const target: ResolvedBotTarget = {
+    provider: openaiProvider,
+    modelId: "gpt-4o",
+    label: "OpenAI / gpt-4o",
+  };
+  const result = await streamBotCompletion(
+    target,
+    [{ role: "user", content: "hi" }],
+    {
+      onDelta: (d) => deltas.push(d),
+      onReasoning: (r) => reasons.push(r),
+    },
+    {
+      fetchImpl: async () =>
+        sseResponse([
+          'data: {"choices":[{"delta":{"reasoning_content":"先想想"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"你好"}}]}\n\n',
+          'data: {"choices":[{"delta":{"content":"世界"}}]}\n\n',
+          "data: [DONE]\n\n",
+        ]),
+    },
+  );
+  assert.equal(result.reasoning, "先想想");
+  assert.equal(result.content, "你好世界");
+  assert.deepEqual(deltas, ["你好", "世界"]);
+  assert.deepEqual(reasons, ["先想想"]);
+
+  // Env bot provider discovery
+  const models = listBotModels({
+    getProviders: () => [openaiProvider],
+    env: { BOT_API_BASE_URL: "https://bot.example.com/v1", BOT_MODEL: "fast-bot" },
+  });
+  assert.equal(models.length, 2);
+  assert.equal(models[0]?.modelId, "fast-bot");
+});
+
+test("registerBotRoutes serves decoupled HTTP + SSE single-stream bot API", async (t) => {
+  const dir = makeTempDir("cca-bot-routes-");
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const store = new BotStore(path.join(dir, "bot-conversations.json"));
+  await store.init();
+
+  const provider: ModelProviderConfig = {
+    id: "deepseek",
+    name: "DeepSeek",
+    type: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-secret",
+    models: [{ id: "deepseek-chat", name: "DeepSeek Chat" }],
+  };
+
+  const app = Fastify({ logger: false });
+  registerBotRoutes(
+    app,
+    (header) => (header === "Bearer tok-alice" ? { username: "alice", role: "user" } : null),
+    {
+      store,
+      llmDeps: {
+        getProviders: () => [provider],
+        getDefaultModel: () => undefined,
+        fetchImpl: async () =>
+          sseResponse([
+            'data: {"choices":[{"delta":{"content":"快速"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"回复"}}]}\n\n',
+            "data: [DONE]\n\n",
+          ]),
+      },
+    },
+  );
+  t.after(() => app.close());
+
+  // Unauthenticated rejected
+  const unauth = await app.inject({ method: "GET", url: "/api/bot/stream" });
+  assert.equal(unauth.statusCode, 401);
+
+  // Initial GET stream
+  const initial = await app.inject({
+    method: "GET",
+    url: "/api/bot/stream",
+    headers: { authorization: "Bearer tok-alice" },
+  });
+  assert.equal(initial.statusCode, 200);
+  const snapshot = initial.json() as {
+    retentionHours: number;
+    messages: unknown[];
+    models: Array<{ modelId: string }>;
+  };
+  assert.equal(snapshot.retentionHours, 48);
+  assert.equal(snapshot.messages.length, 0);
+  assert.equal(snapshot.models[0]?.modelId, "deepseek-chat");
+
+  // POST message via SSE
+  const postRes = await app.inject({
+    method: "POST",
+    url: "/api/bot/messages",
+    headers: { authorization: "Bearer tok-alice" },
+    payload: { content: "给我一句问候" },
+  });
+  assert.equal(postRes.statusCode, 200);
+  assert.ok(postRes.headers["content-type"]?.includes("text/event-stream"));
+  assert.ok(postRes.body.includes("event: init"));
+  assert.ok(postRes.body.includes("event: delta"));
+  assert.ok(postRes.body.includes("event: done"));
+
+  // Reloading stream returns both persisted messages in the user's single stream
+  const after = await app.inject({
+    method: "GET",
+    url: "/api/bot/stream",
+    headers: { authorization: "Bearer tok-alice" },
+  });
+  const afterSnapshot = after.json() as {
+    messages: Array<{ role: string; content: string }>;
+  };
+  assert.equal(afterSnapshot.messages.length, 2);
+  assert.equal(afterSnapshot.messages[0]?.role, "user");
+  assert.equal(afterSnapshot.messages[0]?.content, "给我一句问候");
+  assert.equal(afterSnapshot.messages[1]?.role, "assistant");
+  assert.equal(afterSnapshot.messages[1]?.content, "快速回复");
+
+  // Fallback summary helper sanity check
+  const fallback = buildFallbackSummary("已有记忆", [
+    { id: "x", userId: "alice", role: "user", content: "测试内容", createdAt: Date.now() },
+  ]);
+  assert.ok(fallback.includes("已有记忆"));
+  assert.ok(fallback.includes("测试内容"));
+});

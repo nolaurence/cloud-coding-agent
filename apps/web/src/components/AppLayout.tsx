@@ -39,8 +39,11 @@ export function AppLayout() {
       }
       return next;
     });
-  // 只有主页（新聊天 / 会话页）展示会话侧边栏，设置等页面只保留主导航
-  const showSidebar = location.pathname === "/" || location.pathname.startsWith("/thread");
+  // 主页（新聊天 / 个人助手 / 会话页）展示会话侧边栏，设置等页面只保留主导航
+  const showSidebar =
+    location.pathname === "/" ||
+    location.pathname === "/bot" ||
+    location.pathname.startsWith("/thread");
   const threadPathMatch = location.pathname.match(/^\/thread\/([^/]+)$/);
   const routeThreadId = threadPathMatch?.[1]
     ? decodeURIComponent(threadPathMatch[1])
@@ -49,7 +52,8 @@ export function AppLayout() {
     routeThreadId ? s.threads.find((thread) => thread.id === routeThreadId) : undefined,
   );
   const appName = "Kloud Coding Agent";
-  const mobileTitle = routeThread?.title ?? appName;
+  const mobileTitle =
+    location.pathname === "/bot" ? "个人助手" : (routeThread?.title ?? appName);
   const canManageThread = routeThread?.access === "owner";
   const onNewChat = location.pathname === "/";
   const canOpenWorkspacePanel = Boolean(routeThreadId && canManageThread) || (onNewChat && hasProjects);
