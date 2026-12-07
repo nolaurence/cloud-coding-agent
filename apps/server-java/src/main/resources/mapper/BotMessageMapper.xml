@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.nolaurence.proxy.agent.persistence.mapper.BotMessageMapper">
+    <select id="selectByUserId" resultType="cn.nolaurence.proxy.agent.persistence.entity.BotMessageEntity">
+        SELECT id, user_id, role, content, reasoning, model_label, meta, created_at
+        FROM bot_messages
+        WHERE user_id = #{userId}
+        ORDER BY created_at ASC
+    </select>
+
+    <insert id="upsert" parameterType="cn.nolaurence.proxy.agent.persistence.entity.BotMessageEntity">
+        INSERT INTO bot_messages (id, user_id, role, content, reasoning, model_label, meta, created_at)
+        VALUES (#{id}, #{userId}, #{role}, #{content}, #{reasoning}, #{modelLabel}, #{meta}, #{createdAt})
+        ON DUPLICATE KEY UPDATE
+            content = VALUES(content),
+            reasoning = VALUES(reasoning),
+            model_label = VALUES(model_label),
+            meta = VALUES(meta)
+    </insert>
+
+    <delete id="deleteByUserId">
+        DELETE FROM bot_messages WHERE user_id = #{userId}
+    </delete>
+
+    <delete id="deleteByIds">
+        DELETE FROM bot_messages WHERE id IN
+        <foreach collection="ids" item="id" open="(" separator="," close=")">
+            #{id}
+        </foreach>
+    </delete>
+</mapper>

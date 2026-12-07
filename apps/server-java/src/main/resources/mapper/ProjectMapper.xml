@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.nolaurence.proxy.agent.persistence.mapper.ProjectMapper">
+    <select id="selectAll" resultType="cn.nolaurence.proxy.agent.persistence.entity.ProjectEntity">
+        SELECT id, name, path, owner_id FROM projects
+    </select>
+
+    <select id="selectById" resultType="cn.nolaurence.proxy.agent.persistence.entity.ProjectEntity">
+        SELECT id, name, path, owner_id FROM projects WHERE id = #{id}
+    </select>
+
+    <insert id="upsert" parameterType="cn.nolaurence.proxy.agent.persistence.entity.ProjectEntity">
+        INSERT INTO projects (id, name, path, owner_id)
+        VALUES (#{id}, #{name}, #{path}, #{ownerId})
+        ON DUPLICATE KEY UPDATE
+            name = VALUES(name),
+            path = VALUES(path),
+            owner_id = VALUES(owner_id)
+    </insert>
+
+    <delete id="deleteById">
+        DELETE FROM projects WHERE id = #{id}
+    </delete>
+
+    <update id="migrateNullOwner">
+        UPDATE projects SET owner_id = #{ownerId} WHERE owner_id IS NULL OR owner_id = ''
+    </update>
+</mapper>

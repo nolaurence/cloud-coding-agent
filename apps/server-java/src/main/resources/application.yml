@@ -1,0 +1,42 @@
+server:
+  port: ${PORT:8787}
+  address: ${HOST:0.0.0.0}
+
+spring:
+  application:
+    name: cca-agent-server
+  datasource:
+    driver-class-name: com.mysql.cj.jdbc.Driver
+    url: ${SPRING_DATASOURCE_URL:jdbc:mysql://127.0.0.1:3306/cca?useUnicode=true&characterEncoding=utf8&useSSL=false&allowPublicKeyRetrieval=true&serverTimezone=UTC}
+    username: ${SPRING_DATASOURCE_USERNAME:root}
+    password: ${SPRING_DATASOURCE_PASSWORD:}
+    hikari:
+      maximum-pool-size: 10
+      minimum-idle: 2
+      connection-timeout: 15000
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
+  jackson:
+    default-property-inclusion: non_null
+    deserialization:
+      fail-on-unknown-properties: false
+
+mybatis:
+  mapper-locations: classpath:mapper/*.xml
+  type-aliases-package: cn.nolaurence.proxy.agent.persistence.entity
+  type-handlers-package: cn.nolaurence.proxy.agent.persistence.typehandler
+  configuration:
+    map-underscore-to-camel-case: true
+
+cca:
+  data-dir: ${CCA_DATA_DIR:}
+  workspace-root: ${WORKSPACE_ROOT:}
+  web-dist-dir: ${CCA_WEB_DIST_DIR:../web/dist}
+  novnc-root: ${CCA_NOVNC_ROOT:/usr/share/novnc}
+  admin-username: ${ADMIN_USERNAME:admin}
+  admin-password: ${ADMIN_PASSWORD:admin123}
+  admin-password-configured: ${ADMIN_PASSWORD:}
+  registration-invite-required: ${REGISTRATION_INVITE_REQUIRED:false}

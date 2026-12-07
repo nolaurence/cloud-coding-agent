@@ -1,0 +1,45 @@
+FROM node:22-slim AS cli-deps
+WORKDIR /app
+
+COPY package.json package-lock.json ./
+COPY apps/server/package.json apps/server/
+COPY apps/web/package.json apps/web/
+COPY packages/protocol/package.json packages/protocol/
+COPY packages/dsh-ui-trajectory/package.json packages/dsh-ui-trajectory/
+# 仅安装锁版本 CLI 运行时（@openai/codex 与 @deepseek-ai/dsh-*），跳过 node-pty 原生编译
+RUN npm ci --ignore-scripts --no-audit --no-fund
+
+FROM node:22-slim
+WORKDIR /app
+
+ENV PORT=8787
+ENV CCA_DATA_DIR=/data
+ENV CCA_WEB_DIST_DIR=/app/apps/web/dist
+ENV WORKSPACE_ROOT=/workspace
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0"
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        openjdk-17-jre-headless \
+        ca-certificates \
+        chromium \
+        fonts-noto-cjk \
+        git \
+        openssh-client \
+        novnc \
+        ripgrep \
+        websockify \
+        x11vnc \
+        xvfb \
+    && rm -rf /var/lib/apt/lists/* \
+    && mkdir -p /data /workspace \
+    && git config --system --add safe.directory '*'
+
+COPY --from=cli-deps /app/node_modules ./node_modules
+COPY apps/web/dist ./apps/web/dist
+COPY plugins ./plugins
+COPY apps/server-java/target/agent-server-*.jar ./agent-server.jar
+
+EXPOSE 8787
+VOLUME ["/data"]
+CMD ["sh", "-c", "exec java $JAVA_OPTS -jar /app/agent-server.jar"]

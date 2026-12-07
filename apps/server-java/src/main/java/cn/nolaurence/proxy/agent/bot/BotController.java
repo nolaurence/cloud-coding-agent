@@ -1,0 +1,331 @@
+package cn.nolaurence.proxy.agent.bot;
+
+import cn.nolaurence.proxy.agent.auth.AuthService;
+import cn.nolaurence.proxy.agent.config.ApiException;
+import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
+import cn.nolaurence.proxy.agent.protocol.model.AuthModels;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.*;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
+
+import java.io.IOException;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+@RestController
+public class BotController {
+
+    private static final int MAX_USER_MESSAGE_CHARS = 32_000;
+
+    private final AuthService authService;
+    private final BotStoreService botStore;
+    private final BotLlmService botLlm;
+    private final BotCronSchedulerService cronScheduler;
+
+    private final Set<String> inFlightUsers = ConcurrentHashMap.newKeySet();
+    private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
+    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
+
+    public BotController(
+            AuthService authService,
+            BotStoreService botStore,
+            BotLlmService botLlm,
+            BotCronSchedulerService cronScheduler
+    ) {
+        this.authService = authService;
+        this.botStore = botStore;
+        this.botLlm = botLlm;
+        this.cronScheduler = cronScheduler;
+    }
+
+    public record CronPayload(String name, String cronExpr, String prompt, Boolean enabled) {
+    }
+
+    public record MessagePayload(String content, BotStoreService.BotModelSelection model) {
+    }
+
+    @GetMapping("/api/bot/stream")
+    public Map<String, Object> getStreamSnapshot(@RequestHeader(value = "Authorization", required = false) String auth) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+        List<BotStoreService.BotMessageDto> messages = botStore.listMessages(user.username());
+        List<BotStoreService.BotCronJobDto> crons = botStore.listCrons(user.username());
+        List<BotStoreService.BotModelOption> models = botLlm.listBotModels();
+
+        BotStoreService.BotModelSelection saved = conv.getModelProviderId() != null && conv.getModelId() != null
+                ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
+                : null;
+        BotLlmService.ResolvedTarget resolved = botLlm.resolveTarget(null, saved);
+
+        Map<String, Object> snapshot = new LinkedHashMap<>();
+        snapshot.put("summary", conv.getSummary());
+        snapshot.put("compactedCount", conv.getCompactedCount());
+        if (conv.getLastCompactedAt() != null) {
+            snapshot.put("lastCompactedAt", conv.getLastCompactedAt());
+        }
+        snapshot.put("retentionHours", BotStoreService.BOT_MESSAGE_RETENTION_HOURS);
+        if (resolved != null) {
+            snapshot.put("model", new BotStoreService.BotModelSelection(resolved.provider().id(), resolved.modelId()));
+        } else if (saved != null) {
+            snapshot.put("model", saved);
+        }
+        snapshot.put("models", models);
+        snapshot.put("messages", messages);
+        snapshot.put("crons", crons);
+        return snapshot;
+    }
+
+    @GetMapping(value = "/api/bot/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter liveEvents(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestParam(value = "token", required = false) String queryToken
+    ) {
+        String effectiveHeader = auth != null ? auth : (queryToken != null ? "Bearer " + queryToken : null);
+        AuthModels.AuthUser user = authService.requireAuth(effectiveHeader);
+
+        SseEmitter emitter = new SseEmitter(0L);
+        sendSse(emitter, "connected", Map.of("ok", true));
+
+        Runnable unsubscribe = botStore.subscribeLive(user.username(), event -> {
+            String eventName = String.valueOf(event.getOrDefault("type", "message"));
+            sendSse(emitter, eventName, event);
+        });
+        ScheduledFuture<?> ping = heartbeatScheduler.scheduleAtFixedRate(() -> {
+            try {
+                emitter.send(SseEmitter.event().comment("ping"));
+            } catch (IOException ex) {
+                emitter.complete();
+            }
+        }, 25, 25, TimeUnit.SECONDS);
+
+        Runnable cleanup = () -> {
+            ping.cancel(false);
+            unsubscribe.run();
+        };
+        emitter.onCompletion(cleanup);
+        emitter.onTimeout(cleanup);
+        emitter.onError(ex -> cleanup.run());
+        return emitter;
+    }
+
+    @PutMapping("/api/bot/model")
+    public Map<String, Object> updateModel(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) BotStoreService.BotModelSelection body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null || body.providerId() == null || body.providerId().isBlank()
+                || body.modelId() == null || body.modelId().isBlank()) {
+            throw ApiException.badRequest("模型参数无效");
+        }
+        boolean matched = botLlm.listBotModels().stream()
+                .anyMatch(m -> m.providerId().equals(body.providerId().trim()) && m.modelId().equals(body.modelId().trim()));
+        if (!matched) {
+            throw ApiException.badRequest("所选模型不可用，请刷新页面后重试");
+        }
+        BotStoreService.BotModelSelection sel = new BotStoreService.BotModelSelection(body.providerId().trim(), body.modelId().trim());
+        botStore.setModel(user.username(), sel);
+        return Map.of("model", sel);
+    }
+
+    @DeleteMapping("/api/bot/memory")
+    public Map<String, Object> clearMemory(@RequestHeader(value = "Authorization", required = false) String auth) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        BotConversationEntity updated = botStore.clearMemory(user.username());
+        return memoryResponse(updated);
+    }
+
+    @DeleteMapping("/api/bot/messages")
+    public Map<String, Object> clearMessages(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestParam(value = "includeMemory", required = false) String includeMemory
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (inFlightUsers.contains(user.username())) {
+            throw ApiException.conflict("当前正在生成回复，请先停止后再清空");
+        }
+        boolean withMem = "1".equals(includeMemory) || "true".equalsIgnoreCase(includeMemory);
+        BotConversationEntity updated = botStore.clearMessages(user.username(), withMem);
+        return memoryResponse(updated);
+    }
+
+    @GetMapping("/api/bot/crons")
+    public Map<String, Object> listCrons(@RequestHeader(value = "Authorization", required = false) String auth) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        return Map.of("crons", botStore.listCrons(user.username()));
+    }
+
+    @PostMapping("/api/bot/crons")
+    public Map<String, Object> createCron(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) CronPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null) {
+            throw ApiException.badRequest("定时任务参数不能为空");
+        }
+        boolean enabled = !Boolean.FALSE.equals(body.enabled());
+        return Map.of("job", botStore.createCron(user.username(), body.name(), body.cronExpr(), body.prompt(), enabled));
+    }
+
+    @PatchMapping("/api/bot/crons/{id}")
+    public Map<String, Object> patchCron(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id,
+            @RequestBody(required = false) CronPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null) {
+            throw ApiException.badRequest("参数无效");
+        }
+        try {
+            return Map.of("job", botStore.updateCron(user.username(), id, body.name(), body.cronExpr(), body.prompt(), body.enabled()));
+        } catch (IllegalArgumentException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("不存在")) {
+                throw ApiException.notFound(ex.getMessage());
+            }
+            throw ApiException.badRequest(ex.getMessage());
+        }
+    }
+
+    @DeleteMapping("/api/bot/crons/{id}")
+    public ResponseEntity<Void> deleteCron(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (!botStore.deleteCron(user.username(), id)) {
+            throw ApiException.notFound("定时任务不存在");
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/api/bot/crons/{id}/run")
+    public Map<String, Object> runCron(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        BotStoreService.BotCronJobDto executed = cronScheduler.runJobById(user.username(), id);
+        if (executed == null) {
+            throw ApiException.notFound("定时任务不存在");
+        }
+        return Map.of("job", executed);
+    }
+
+    @PostMapping(value = "/api/bot/messages", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
+    public SseEmitter sendMessage(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) MessagePayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        String content = body != null && body.content() != null ? body.content().trim() : "";
+        if (content.isEmpty()) {
+            throw ApiException.badRequest("消息内容不能为空");
+        }
+        if (content.length() > MAX_USER_MESSAGE_CHARS) {
+            throw ApiException.badRequest("单条消息不能超过 " + MAX_USER_MESSAGE_CHARS + " 个字符");
+        }
+        if (!inFlightUsers.add(user.username())) {
+            throw ApiException.conflict("上一条回复仍在生成中，请先停止或等待完成");
+        }
+
+        BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+        BotStoreService.BotModelSelection savedSel = conv.getModelProviderId() != null && conv.getModelId() != null
+                ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
+                : null;
+        BotLlmService.ResolvedTarget target = botLlm.resolveTarget(body.model(), savedSel);
+        if (target == null) {
+            inFlightUsers.remove(user.username());
+            throw ApiException.badRequest("尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL");
+        }
+
+        if (body.model() != null) {
+            botStore.setModel(user.username(), new BotStoreService.BotModelSelection(target.provider().id(), target.modelId()));
+        }
+
+        BotStoreService.BotMessageDto userMsg = botStore.appendMessage(user.username(), "user", content, null, null, null);
+        List<BotStoreService.BotMessageDto> activeMessages = botStore.listMessages(user.username());
+
+        SseEmitter emitter = new SseEmitter(0L);
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        emitter.onCompletion(() -> cancelled.set(true));
+        emitter.onTimeout(() -> cancelled.set(true));
+        emitter.onError(ex -> cancelled.set(true));
+
+        streamExecutor.submit(() -> {
+            try {
+                Map<String, Object> initPayload = new LinkedHashMap<>();
+                initPayload.put("userMessage", userMsg);
+                initPayload.put("model", new BotStoreService.BotModelSelection(target.provider().id(), target.modelId()));
+                initPayload.put("modelLabel", target.label());
+                initPayload.put("summary", conv.getSummary());
+                initPayload.put("compactedCount", conv.getCompactedCount());
+                initPayload.put("compactedNow", 0);
+                sendSse(emitter, "init", initPayload);
+
+                BotLlmService.StreamResult result = botLlm.streamChatCompletion(
+                        target,
+                        conv.getSummary(),
+                        activeMessages,
+                        delta -> sendSse(emitter, "delta", Map.of("delta", delta)),
+                        reasoningDelta -> sendSse(emitter, "reasoning", Map.of("delta", reasoningDelta)),
+                        cancelled
+                );
+
+                String replyText = result.content().isBlank()
+                        ? (cancelled.get() ? "（已中断生成）" : "（无回复内容）")
+                        : result.content();
+                BotStoreService.BotMessageDto assistantMsg = botStore.appendMessage(
+                        user.username(),
+                        "assistant",
+                        replyText,
+                        result.reasoning().isBlank() ? null : result.reasoning(),
+                        target.label(),
+                        null
+                );
+                Map<String, Object> done = new LinkedHashMap<>();
+                done.put("assistantMessage", assistantMsg);
+                if (cancelled.get()) {
+                    done.put("aborted", true);
+                }
+                sendSse(emitter, "done", done);
+            } catch (Exception ex) {
+                sendSse(emitter, "error", Map.of("error", ex.getMessage() != null ? ex.getMessage() : "生成回复失败"));
+            } finally {
+                inFlightUsers.remove(user.username());
+                emitter.complete();
+            }
+        });
+
+        return emitter;
+    }
+
+    private static void sendSse(SseEmitter emitter, String eventName, Object data) {
+        try {
+            emitter.send(SseEmitter.event().name(eventName).data(data, MediaType.APPLICATION_JSON));
+        } catch (IOException ignored) {
+            // client closed
+        }
+    }
+
+    private static Map<String, Object> memoryResponse(BotConversationEntity entity) {
+        Map<String, Object> map = new LinkedHashMap<>();
+        map.put("summary", entity.getSummary());
+        map.put("compactedCount", entity.getCompactedCount());
+        if (entity.getLastCompactedAt() != null) {
+            map.put("lastCompactedAt", entity.getLastCompactedAt());
+        }
+        return map;
+    }
+}

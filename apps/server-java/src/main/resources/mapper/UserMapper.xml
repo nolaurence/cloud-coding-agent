@@ -1,0 +1,21 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE mapper PUBLIC "-//mybatis.org//DTD Mapper 3.0//EN"
+        "http://mybatis.org/dtd/mybatis-3-mapper.dtd">
+<mapper namespace="cn.nolaurence.proxy.agent.persistence.mapper.UserMapper">
+    <select id="selectAll" resultType="cn.nolaurence.proxy.agent.persistence.entity.UserEntity">
+        SELECT username, role, password_hash, salt, created_at FROM users
+    </select>
+
+    <select id="selectByUsername" resultType="cn.nolaurence.proxy.agent.persistence.entity.UserEntity">
+        SELECT username, role, password_hash, salt, created_at FROM users WHERE username = #{username}
+    </select>
+
+    <insert id="upsert" parameterType="cn.nolaurence.proxy.agent.persistence.entity.UserEntity">
+        INSERT INTO users (username, role, password_hash, salt, created_at)
+        VALUES (#{username}, #{role}, #{passwordHash}, #{salt}, #{createdAt})
+        ON DUPLICATE KEY UPDATE
+            role = VALUES(role),
+            password_hash = VALUES(password_hash),
+            salt = VALUES(salt)
+    </insert>
+</mapper>
