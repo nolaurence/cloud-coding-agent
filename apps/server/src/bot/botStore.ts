@@ -4,7 +4,9 @@ import { BOT_STORE_FILE } from "../env.js";
 import { databaseDialect, query, transaction, upsert, usingDatabase } from "../db.js";
 import type {
   BotConversation,
+  BotLivePushEvent,
   BotMessage,
+  BotMessageMeta,
   BotMessageRole,
   BotModelSelection,
 } from "./botTypes.js";
@@ -31,7 +33,26 @@ interface MessageRow {
   content: string;
   reasoning: string | null;
   model_label: string | null;
+  meta: string | null;
   created_at: number | string;
+}
+
+function parseMeta(raw: unknown): BotMessageMeta | undefined {
+  if (!raw) return undefined;
+  if (typeof raw === "string") {
+    try {
+      const parsed = JSON.parse(raw) as unknown;
+      return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+        ? (parsed as BotMessageMeta)
+        : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  if (typeof raw === "object" && !Array.isArray(raw)) {
+    return raw as BotMessageMeta;
+  }
+  return undefined;
 }
 
 function toNumber(value: number | string | null | undefined, fallback = 0): number {
@@ -66,6 +87,7 @@ function rowToConversation(row: ConversationRow): BotConversation {
 
 function rowToMessage(row: MessageRow): BotMessage {
   const role: BotMessageRole = row.role === "assistant" ? "assistant" : "user";
+  const meta = parseMeta(row.meta);
   return {
     id: row.id,
     userId: row.user_id,
@@ -73,6 +95,7 @@ function rowToMessage(row: MessageRow): BotMessage {
     content: typeof row.content === "string" ? row.content : "",
     ...(typeof row.reasoning === "string" && row.reasoning ? { reasoning: row.reasoning } : {}),
     ...(typeof row.model_label === "string" && row.model_label ? { modelLabel: row.model_label } : {}),
+    ...(meta ? { meta } : {}),
     createdAt: toNumber(row.created_at, 0),
   };
 }
@@ -103,6 +126,7 @@ function normalizeMessage(raw: unknown): BotMessage | null {
   ) {
     return null;
   }
+  const meta = parseMeta(obj.meta);
   return {
     id: obj.id,
     userId: obj.userId,
@@ -110,6 +134,7 @@ function normalizeMessage(raw: unknown): BotMessage | null {
     content: obj.content,
     ...(typeof obj.reasoning === "string" && obj.reasoning ? { reasoning: obj.reasoning } : {}),
     ...(typeof obj.modelLabel === "string" && obj.modelLabel ? { modelLabel: obj.modelLabel } : {}),
+    ...(meta ? { meta } : {}),
     createdAt: obj.createdAt,
   };
 }
@@ -154,9 +179,34 @@ export class BotStore {
   private fileState: PersistedBotData = { conversations: {}, messages: {} };
   private fileQueue: Promise<void> = Promise.resolve();
   private initialized = false;
+  private readonly liveListeners = new Map<string, Set<(event: BotLivePushEvent) => void>>();
 
   constructor(filePath = BOT_STORE_FILE) {
     this.filePath = filePath;
+  }
+
+  subscribeLive(userId: string, listener: (event: BotLivePushEvent) => void): () => void {
+    const set = this.liveListeners.get(userId) ?? new Set();
+    set.add(listener);
+    this.liveListeners.set(userId, set);
+    return () => {
+      const current = this.liveListeners.get(userId);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) this.liveListeners.delete(userId);
+    };
+  }
+
+  emitLive(userId: string, event: BotLivePushEvent): void {
+    const listeners = this.liveListeners.get(userId);
+    if (!listeners) return;
+    for (const listener of [...listeners]) {
+      try {
+        listener(event);
+      } catch {
+        // ignore listener failure
+      }
+    }
   }
 
   private readJsonFile(): PersistedBotData {
@@ -254,6 +304,7 @@ export class BotStore {
                     content: msg.content,
                     reasoning: msg.reasoning ?? null,
                     model_label: msg.modelLabel ?? null,
+                    meta: msg.meta ? JSON.stringify(msg.meta) : null,
                     created_at: msg.createdAt,
                   },
                   conflictColumns: ["id"],
@@ -315,7 +366,7 @@ export class BotStore {
     await this.ensureInitialized();
     if (usingDatabase()) {
       const { rows } = await query<MessageRow>(
-        "SELECT id, user_id, role, content, reasoning, model_label, created_at FROM bot_messages WHERE user_id = ? ORDER BY created_at ASC, id ASC",
+        "SELECT id, user_id, role, content, reasoning, model_label, meta, created_at FROM bot_messages WHERE user_id = ? ORDER BY created_at ASC, id ASC",
         [userId],
       );
       return rows.map(rowToMessage);
@@ -330,7 +381,7 @@ export class BotStore {
     await this.ensureInitialized();
     if (usingDatabase()) {
       const { rows } = await query<MessageRow>(
-        "SELECT id, user_id, role, content, reasoning, model_label, created_at FROM bot_messages WHERE user_id = ? AND created_at <= ? ORDER BY created_at ASC, id ASC",
+        "SELECT id, user_id, role, content, reasoning, model_label, meta, created_at FROM bot_messages WHERE user_id = ? AND created_at <= ? ORDER BY created_at ASC, id ASC",
         [userId, cutoffMs],
       );
       return rows.map(rowToMessage);
@@ -362,58 +413,69 @@ export class BotStore {
     });
   }
 
-  async appendMessage(message: BotMessage): Promise<BotMessage> {
+  async appendMessage(
+    message: BotMessage,
+    options: { notifyLive?: boolean } = {},
+  ): Promise<BotMessage> {
     await this.ensureInitialized();
-    if (usingDatabase()) {
-      await transaction(async (txQuery) => {
-        await upsert(
-          {
-            table: "bot_conversations",
-            values: {
-              user_id: message.userId,
-              summary: "",
-              compacted_count: 0,
-              last_compacted_at: null,
-              model_provider_id: null,
-              model_id: null,
-              updated_at: message.createdAt,
-            },
-            conflictColumns: ["user_id"],
-            updateColumns: ["updated_at"],
-          },
-          txQuery,
-        );
-        await upsert(
-          {
-            table: "bot_messages",
-            values: {
-              id: message.id,
-              user_id: message.userId,
-              role: message.role,
-              content: message.content,
-              reasoning: message.reasoning ?? null,
-              model_label: message.modelLabel ?? null,
-              created_at: message.createdAt,
-            },
-            conflictColumns: ["id"],
-            updateColumns: ["content", "reasoning", "model_label"],
-          },
-          txQuery,
-        );
-      });
-      return { ...message };
-    }
+    const saved = await (usingDatabase()
+      ? (async () => {
+          await transaction(async (txQuery) => {
+            await upsert(
+              {
+                table: "bot_conversations",
+                values: {
+                  user_id: message.userId,
+                  summary: "",
+                  compacted_count: 0,
+                  last_compacted_at: null,
+                  model_provider_id: null,
+                  model_id: null,
+                  updated_at: message.createdAt,
+                },
+                conflictColumns: ["user_id"],
+                updateColumns: ["updated_at"],
+              },
+              txQuery,
+            );
+            await upsert(
+              {
+                table: "bot_messages",
+                values: {
+                  id: message.id,
+                  user_id: message.userId,
+                  role: message.role,
+                  content: message.content,
+                  reasoning: message.reasoning ?? null,
+                  model_label: message.modelLabel ?? null,
+                  meta: message.meta ? JSON.stringify(message.meta) : null,
+                  created_at: message.createdAt,
+                },
+                conflictColumns: ["id"],
+                updateColumns: ["content", "reasoning", "model_label", "meta"],
+              },
+              txQuery,
+            );
+          });
+          return { ...message };
+        })()
+      : this.enqueueFileTask(() => {
+          const conv =
+            this.fileState.conversations[message.userId] ??
+            defaultConversation(message.userId, message.createdAt);
+          conv.updatedAt = Math.max(conv.updatedAt, message.createdAt);
+          this.fileState.conversations[message.userId] = conv;
+          const list = this.fileState.messages[message.userId] ?? [];
+          list.push({ ...message });
+          this.fileState.messages[message.userId] = sortMessages(list);
+          this.writeJsonFile();
+          return { ...message };
+        }));
 
-    return this.enqueueFileTask(() => {
-      const conv = this.fileState.conversations[message.userId] ?? defaultConversation(message.userId, message.createdAt);
-      conv.updatedAt = Math.max(conv.updatedAt, message.createdAt);
-      this.fileState.conversations[message.userId] = conv;
-      const list = this.fileState.messages[message.userId] ?? [];
-      list.push({ ...message });
-      this.fileState.messages[message.userId] = sortMessages(list);
-      this.writeJsonFile();
-      return { ...message };
-    });
+    if (options.notifyLive) {
+      this.emitLive(saved.userId, { type: "message_appended", message: saved });
+    }
+    return saved;
   }
 
   async commitCompaction(

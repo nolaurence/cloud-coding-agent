@@ -15,6 +15,33 @@ export interface BotModelOption {
   label: string;
 }
 
+export interface BotDispatchedTaskRef {
+  threadId: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  link: string;
+  runtime: string;
+  status: "running" | "completed" | "failed";
+}
+
+export interface BotToolTrace {
+  name: string;
+  label: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface BotMessageMeta {
+  kind?: "chat" | "cron" | "task_result";
+  cron?: {
+    jobId: string;
+    jobName: string;
+  };
+  tasks?: BotDispatchedTaskRef[];
+  tools?: BotToolTrace[];
+}
+
 export interface BotMessage {
   id: string;
   userId: string;
@@ -22,6 +49,7 @@ export interface BotMessage {
   content: string;
   reasoning?: string;
   modelLabel?: string;
+  meta?: BotMessageMeta;
   createdAt: number;
 }
 
@@ -34,6 +62,21 @@ export interface BotConversation {
   updatedAt: number;
 }
 
+export interface BotCronJob {
+  id: string;
+  userId: string;
+  name: string;
+  cronExpr: string;
+  prompt: string;
+  enabled: boolean;
+  lastRunAt: number | null;
+  lastStatus: "ok" | "error" | null;
+  lastError: string | null;
+  nextRunAt: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
 export interface BotStreamSnapshot {
   summary: string;
   compactedCount: number;
@@ -42,6 +85,7 @@ export interface BotStreamSnapshot {
   model: BotModelSelection | null;
   models: BotModelOption[];
   messages: BotMessage[];
+  crons: BotCronJob[];
 }
 
 export interface BotCompactionResult {
@@ -51,3 +95,7 @@ export interface BotCompactionResult {
   totalCompactedCount: number;
   usedFallback: boolean;
 }
+
+export type BotLivePushEvent =
+  | { type: "message_appended"; message: BotMessage }
+  | { type: "crons_changed"; crons: BotCronJob[] };

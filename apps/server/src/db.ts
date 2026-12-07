@@ -28,7 +28,8 @@ export interface UpsertSpec {
     | "registration_settings"
     | "thread_shares"
     | "bot_conversations"
-    | "bot_messages";
+    | "bot_messages"
+    | "bot_cron_jobs";
   values: Record<string, DbValue>;
   conflictColumns: string[];
   updateColumns?: string[];
@@ -105,8 +106,25 @@ const MYSQL_CREATE_TABLES = [
     content MEDIUMTEXT NOT NULL,
     reasoning MEDIUMTEXT NULL,
     model_label VARCHAR(255) NULL,
+    meta MEDIUMTEXT NULL,
     created_at BIGINT NOT NULL,
     KEY bot_messages_user_created (user_id, created_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS bot_cron_jobs (
+    id VARCHAR(100) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    user_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    name VARCHAR(120) NOT NULL,
+    cron_expr VARCHAR(100) NOT NULL,
+    prompt MEDIUMTEXT NOT NULL,
+    enabled TINYINT(1) NOT NULL DEFAULT 1,
+    last_run_at BIGINT NULL,
+    last_status VARCHAR(16) NULL,
+    last_error TEXT NULL,
+    next_run_at BIGINT NULL,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    KEY bot_cron_jobs_user (user_id),
+    KEY bot_cron_jobs_due (enabled, next_run_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
@@ -181,9 +199,26 @@ const SQLITE_CREATE_TABLES = `
     content TEXT NOT NULL,
     reasoning TEXT NULL,
     model_label TEXT NULL,
+    meta TEXT NULL,
     created_at INTEGER NOT NULL
   );
   CREATE INDEX IF NOT EXISTS bot_messages_user_created ON bot_messages (user_id, created_at);
+  CREATE TABLE IF NOT EXISTS bot_cron_jobs (
+    id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
+    user_id TEXT COLLATE BINARY NOT NULL,
+    name TEXT NOT NULL,
+    cron_expr TEXT NOT NULL,
+    prompt TEXT NOT NULL,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at INTEGER NULL,
+    last_status TEXT NULL,
+    last_error TEXT NULL,
+    next_run_at INTEGER NULL,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS bot_cron_jobs_user ON bot_cron_jobs (user_id);
+  CREATE INDEX IF NOT EXISTS bot_cron_jobs_due ON bot_cron_jobs (enabled, next_run_at);
 `;
 
 let dialect: DbDialect | null = null;
@@ -277,6 +312,12 @@ async function initMysql(connectionString: string): Promise<void> {
         "ALTER TABLE projects ADD COLUMN owner_id VARCHAR(191) COLLATE utf8mb4_bin NULL",
       );
     }
+    const [botMessageMetaColumns] = await candidate.query<RowDataPacket[]>(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bot_messages' AND COLUMN_NAME = 'meta'",
+    );
+    if (botMessageMetaColumns.length === 0) {
+      await candidate.query("ALTER TABLE bot_messages ADD COLUMN meta MEDIUMTEXT NULL");
+    }
   } catch (err) {
     await candidate.end();
     throw err;
@@ -303,6 +344,12 @@ function initSqlite(filename: string): void {
     }>;
     if (!projectColumns.some((column) => column.name === "owner_id")) {
       candidate.exec("ALTER TABLE projects ADD COLUMN owner_id TEXT COLLATE BINARY NULL");
+    }
+    const botMessageColumns = candidate.prepare("PRAGMA table_info(bot_messages)").all() as Array<{
+      name: string;
+    }>;
+    if (!botMessageColumns.some((column) => column.name === "meta")) {
+      candidate.exec("ALTER TABLE bot_messages ADD COLUMN meta TEXT NULL");
     }
   } catch (err) {
     candidate.close();

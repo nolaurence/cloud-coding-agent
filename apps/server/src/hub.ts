@@ -103,6 +103,7 @@ import { createUserWorkspace } from "./workspaceProjects.js";
 import { previewProjectDocument } from "./documentPreview.js";
 import { runtimeResourceSampler } from "./runtimeResources.js";
 import { validateThreadOverview } from "./threadOverview.js";
+import { createBotCodingBridge, type BotCodingBridge } from "./bot/botCodingBridge.js";
 
 interface ClientConn {
   socket: WebSocket;
@@ -149,6 +150,13 @@ export class Hub {
     }, 60 * 60 * 1000);
     this.archiveSweepTimer.unref();
     void this.runPeriodicMaintenance();
+  }
+
+  createBotCodingBridge(): BotCodingBridge {
+    return createBotCodingBridge({
+      manager: this.manager,
+      onThreadsChanged: () => this.broadcastShell(),
+    });
   }
 
   handleConnection(socket: WebSocket, token: string | undefined) {

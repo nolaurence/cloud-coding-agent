@@ -20,6 +20,19 @@ import {
 } from "./botLlm.js";
 import { registerBotRoutes } from "./botRoutes.js";
 import { BOT_MESSAGE_RETENTION_MS } from "./botTypes.js";
+import {
+  BotCronScheduler,
+  BotCronStore,
+  computeNextCronRun,
+  parseCronExpression,
+} from "./botCron.js";
+import { executeBotCronJob } from "./botEngine.js";
+import {
+  parseBingRssXml,
+  parseDuckDuckGoHtml,
+  runBotWebFetch,
+  runBotWebSearch,
+} from "./botWebTools.js";
 
 function makeTempDir(prefix: string): string {
   return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -325,4 +338,227 @@ test("registerBotRoutes serves decoupled HTTP + SSE single-stream bot API", asyn
   ]);
   assert.ok(fallback.includes("已有记忆"));
   assert.ok(fallback.includes("测试内容"));
+});
+
+test("botWebTools parses Bing RSS and DuckDuckGo HTML and blocks private IPs", async () => {
+  const bing = parseBingRssXml(
+    `<rss><channel><item><title>DeepSeek Harness</title><link>https://example.com/dsh</link><description>Plugin &amp; agent harness</description></item></channel></rss>`,
+    5,
+  );
+  assert.equal(bing.length, 1);
+  assert.equal(bing[0]?.title, "DeepSeek Harness");
+  assert.equal(bing[0]?.snippet, "Plugin & agent harness");
+
+  const ddg = parseDuckDuckGoHtml(
+    `<a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.org%2Fdoc">Docs</a><a class="result__snippet">Fast guide</a>`,
+    5,
+  );
+  assert.equal(ddg[0]?.url, "https://example.org/doc");
+  assert.equal(ddg[0]?.snippet, "Fast guide");
+
+  const searchRes = await runBotWebSearch("test", {
+    env: {},
+    fetchImpl: async () =>
+      new Response(
+        `<rss><channel><item><title>Hit 1</title><link>https://example.com/1</link><description>Snippet 1</description></item></channel></rss>`,
+        { status: 200 },
+      ),
+  });
+  assert.equal(searchRes.provider, "bing");
+  assert.equal(searchRes.results.length, 1);
+
+  await assert.rejects(() => runBotWebFetch("http://127.0.0.1:8787/secret"), /非公网|本地/);
+
+  const fetched = await runBotWebFetch("https://example.com/page", {
+    skipDnsCheck: true,
+    fetchImpl: async () =>
+      new Response("<html><head><title>Hello</title><style>body{}</style></head><body><p>Body text</p></body></html>", {
+        status: 200,
+        headers: { "content-type": "text/html" },
+      }),
+  });
+  assert.equal(fetched.title, "Hello");
+  assert.equal(fetched.content, "Body text");
+});
+
+test("BotCronStore & BotCronScheduler parse cron, persist jobs, and push messages into bot stream", async (t) => {
+  const dir = makeTempDir("cca-bot-cron-");
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const parsed = parseCronExpression("*/15 9-18 * * 1-5");
+  assert.ok(parsed.minutes.has(0) && parsed.minutes.has(45));
+  assert.ok(parsed.daysOfWeek.has(1) && !parsed.daysOfWeek.has(0));
+  assert.throws(() => parseCronExpression("0 9 * *"), /5 段/);
+
+  const base = new Date(2026, 11, 7, 8, 50, 0, 0).getTime();
+  const next = computeNextCronRun("0 9 * * *", base);
+  assert.equal(new Date(next).getHours(), 9);
+  assert.equal(new Date(next).getMinutes(), 0);
+
+  const bStore = new BotStore(path.join(dir, "bot.json"));
+  const cStore = new BotCronStore(path.join(dir, "crons.json"), bStore);
+  await bStore.init();
+  await cStore.init();
+
+  const liveReceived: string[] = [];
+  const unsub = bStore.subscribeLive("alice", (ev) => {
+    if (ev.type === "message_appended") liveReceived.push(ev.message.content);
+  });
+  t.after(unsub);
+
+  const job = await cStore.createJob(
+    "alice",
+    { name: "每日早报", cronExpr: "0 9 * * *", prompt: "总结今日重点" },
+    base,
+  );
+  assert.equal(job.enabled, true);
+  assert.equal(job.nextRunAt, next);
+
+  const provider: ModelProviderConfig = {
+    id: "deepseek",
+    name: "DeepSeek",
+    type: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-secret",
+    models: [{ id: "deepseek-chat" }],
+  };
+
+  const scheduler = new BotCronScheduler(cStore, async (dueJob) => {
+    await executeBotCronJob(dueJob, {
+      store: bStore,
+      cronStore: cStore,
+      llmDeps: {
+        getProviders: () => [provider],
+        getDefaultModel: () => undefined,
+        fetchImpl: async () =>
+          sseResponse([
+            'data: {"choices":[{"delta":{"content":"今日重点：一切顺利"}}]}\n\n',
+            "data: [DONE]\n\n",
+          ]),
+      },
+    });
+  });
+
+  const finished = await scheduler.runJob(job, next);
+  assert.equal(finished.lastStatus, "ok");
+
+  const msgs = await bStore.listMessages("alice");
+  assert.equal(msgs.length, 1);
+  assert.equal(msgs[0]?.meta?.kind, "cron");
+  assert.equal(msgs[0]?.meta?.cron?.jobName, "每日早报");
+  assert.equal(msgs[0]?.content, "今日重点：一切顺利");
+  assert.deepEqual(liveReceived, ["今日重点：一切顺利"]);
+});
+
+test("registerBotRoutes executes multi-round tool calls (list_workspaces / dispatch_coding_task) and cron endpoints", async (t) => {
+  const dir = makeTempDir("cca-bot-tools-");
+  t.after(() => {
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const bStore = new BotStore(path.join(dir, "bot.json"));
+  const cStore = new BotCronStore(path.join(dir, "crons.json"), bStore);
+  await bStore.init();
+  await cStore.init();
+
+  const provider: ModelProviderConfig = {
+    id: "deepseek",
+    name: "DeepSeek",
+    type: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-secret",
+    models: [{ id: "deepseek-chat" }],
+  };
+
+  let llmCallCount = 0;
+  let dispatchedProjectId = "";
+
+  const app = Fastify({ logger: false });
+  registerBotRoutes(
+    app,
+    (header) => (header === "Bearer tok-alice" ? { username: "alice", role: "user" } : null),
+    {
+      store: bStore,
+      cronStore: cStore,
+      codingBridge: {
+        listWorkspaces: () => [
+          { id: "ws-1", name: "cloud-coding-agent", path: "/ws/cca" },
+          { id: "ws-2", name: "billing-service", path: "/ws/billing" },
+        ],
+        dispatchTask: async (input) => {
+          dispatchedProjectId = input.projectId;
+          return {
+            threadId: "thread-999",
+            projectId: input.projectId,
+            projectName: "cloud-coding-agent",
+            title: "修复测试",
+            link: "/thread/thread-999",
+            runtime: "codex",
+            status: "running",
+          };
+        },
+        shutdown: () => {},
+      },
+      llmDeps: {
+        getProviders: () => [provider],
+        getDefaultModel: () => undefined,
+        fetchImpl: async () => {
+          llmCallCount += 1;
+          if (llmCallCount === 1) {
+            return sseResponse([
+              'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"dispatch_coding_task","arguments":"{\\"projectId\\":\\"ws-1\\",\\"prompt\\":\\"修复测试\\"}"}}]}}]}\n\n',
+              "data: [DONE]\n\n",
+            ]);
+          }
+          return sseResponse([
+            'data: {"choices":[{"delta":{"content":"已指派给 Coding Agent，完成后会通知你。"}}]}\n\n',
+            "data: [DONE]\n\n",
+          ]);
+        },
+      },
+    },
+  );
+  t.after(() => app.close());
+
+  const res = await app.inject({
+    method: "POST",
+    url: "/api/bot/messages",
+    headers: { authorization: "Bearer tok-alice" },
+    payload: { content: "帮我在 cloud-coding-agent 工作区修复测试" },
+  });
+  assert.equal(res.statusCode, 200);
+  assert.equal(dispatchedProjectId, "ws-1");
+  assert.ok(res.body.includes("event: tool_start"));
+  assert.ok(res.body.includes("event: tool_end"));
+  assert.ok(res.body.includes("thread-999"));
+
+  const msgs = await bStore.listMessages("alice");
+  const assistant = msgs.find((m) => m.role === "assistant");
+  assert.equal(assistant?.meta?.tasks?.[0]?.threadId, "thread-999");
+
+  // Cron REST API check
+  const createCronRes = await app.inject({
+    method: "POST",
+    url: "/api/bot/crons",
+    headers: { authorization: "Bearer tok-alice" },
+    payload: { name: "晨间简报", cronExpr: "0 9 * * *", prompt: "查新闻" },
+  });
+  assert.equal(createCronRes.statusCode, 200);
+  const createdCron = (createCronRes.json() as { job: { id: string } }).job;
+
+  const listCronRes = await app.inject({
+    method: "GET",
+    url: "/api/bot/crons",
+    headers: { authorization: "Bearer tok-alice" },
+  });
+  assert.equal((listCronRes.json() as { crons: unknown[] }).crons.length, 1);
+
+  const delRes = await app.inject({
+    method: "DELETE",
+    url: `/api/bot/crons/${createdCron.id}`,
+    headers: { authorization: "Bearer tok-alice" },
+  });
+  assert.equal(delRes.statusCode, 204);
 });

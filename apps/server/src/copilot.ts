@@ -64,6 +64,7 @@ import { copyThreadHtmlRendersAsync, removeThreadHtmlRendersAsync } from "./html
 import { McpAppModelContextStore } from "./mcpApps.js";
 import { usingDatabase } from "./db.js";
 import { readThreadEvents } from "./threadEvents.js";
+import { CCA_THREAD_SEARCH_MCP_SERVER_NAME } from "./threadSearchMcp.js";
 
 interface ThreadRuntime {
   threadId: string;
@@ -786,6 +787,7 @@ export class CopilotManager {
 
     const config: Record<string, unknown> & Pick<SessionConfig, "provider" | "model" | "systemMessage"> = {
       sessionId: thread.id,
+      ownerUserId: actorId || thread.userId,
       legacySession: thread.runtime !== "codex" && thread.runtime !== "dsh",
       runtimeStats: thread.runtimeStats,
       agentMode: thread.agentMode ?? "standard",
@@ -797,7 +799,7 @@ export class CopilotManager {
       includeSubAgentStreamingEvents: true,
       workingDirectory: project.path,
       onPermissionRequest: createWorkspacePermissionHandler(
-        new Set([...Object.keys(mcpServers), CCA_UI_MCP_SERVER_NAME]),
+        new Set([...Object.keys(mcpServers), CCA_UI_MCP_SERVER_NAME, CCA_THREAD_SEARCH_MCP_SERVER_NAME]),
       ),
       enableConfigDiscovery: false,
       requestExtensions: false,

@@ -12,6 +12,33 @@ export interface BotModelOption {
   label: string;
 }
 
+export interface BotDispatchedTaskRef {
+  threadId: string;
+  projectId: string;
+  projectName: string;
+  title: string;
+  link: string;
+  runtime: string;
+  status: "running" | "completed" | "failed";
+}
+
+export interface BotToolTrace {
+  name: string;
+  label: string;
+  summary: string;
+  ok: boolean;
+}
+
+export interface BotMessageMeta {
+  kind?: "chat" | "cron" | "task_result";
+  cron?: {
+    jobId: string;
+    jobName: string;
+  };
+  tasks?: BotDispatchedTaskRef[];
+  tools?: BotToolTrace[];
+}
+
 export interface BotMessage {
   id: string;
   userId: string;
@@ -19,7 +46,23 @@ export interface BotMessage {
   content: string;
   reasoning?: string;
   modelLabel?: string;
+  meta?: BotMessageMeta;
   createdAt: number;
+}
+
+export interface BotCronJob {
+  id: string;
+  userId: string;
+  name: string;
+  cronExpr: string;
+  prompt: string;
+  enabled: boolean;
+  lastRunAt: number | null;
+  lastStatus: "ok" | "error" | null;
+  lastError: string | null;
+  nextRunAt: number | null;
+  createdAt: number;
+  updatedAt: number;
 }
 
 export interface BotStreamSnapshot {
@@ -30,6 +73,7 @@ export interface BotStreamSnapshot {
   model: BotModelSelection | null;
   models: BotModelOption[];
   messages: BotMessage[];
+  crons: BotCronJob[];
 }
 
 export interface BotStreamInitEvent {
@@ -42,6 +86,21 @@ export interface BotStreamInitEvent {
   compactedNow: number;
 }
 
+export interface BotStreamToolStartEvent {
+  callId: string;
+  name: string;
+  label: string;
+}
+
+export interface BotStreamToolEndEvent {
+  callId: string;
+  name: string;
+  label: string;
+  ok: boolean;
+  summary: string;
+  dispatchedTask?: BotDispatchedTaskRef;
+}
+
 export interface BotStreamDoneEvent {
   assistantMessage: BotMessage;
   aborted?: boolean;
@@ -51,18 +110,28 @@ export interface SendBotMessageCallbacks {
   onInit?: (event: BotStreamInitEvent) => void;
   onReasoning?: (delta: string) => void;
   onDelta: (delta: string) => void;
+  onToolStart?: (event: BotStreamToolStartEvent) => void;
+  onToolEnd?: (event: BotStreamToolEndEvent) => void;
   onDone?: (event: BotStreamDoneEvent) => void;
 }
 
-function authHeader(): Record<string, string> {
+function getToken(): string {
   const token = localStorage.getItem(TOKEN_KEY);
   if (!token) throw new Error("未登录");
-  return { Authorization: `Bearer ${token}` };
+  return token;
+}
+
+function authHeader(): Record<string, string> {
+  return { Authorization: `Bearer ${getToken()}` };
 }
 
 async function botJsonFetch<T>(
   path: string,
-  options: { method?: "GET" | "PUT" | "DELETE"; body?: unknown; signal?: AbortSignal } = {},
+  options: {
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
+    body?: unknown;
+    signal?: AbortSignal;
+  } = {},
 ): Promise<T> {
   const res = await fetch(path, {
     method: options.method ?? "GET",
@@ -73,6 +142,7 @@ async function botJsonFetch<T>(
     ...(options.body === undefined ? {} : { body: JSON.stringify(options.body) }),
     signal: options.signal,
   });
+  if (res.status === 204) return undefined as T;
   const data = (await res.json().catch(() => ({}))) as { error?: string };
   if (!res.ok) throw new Error(data.error ?? `请求失败 (${res.status})`);
   return data as T;
@@ -82,7 +152,9 @@ export function fetchBotStream(signal?: AbortSignal): Promise<BotStreamSnapshot>
   return botJsonFetch<BotStreamSnapshot>("/api/bot/stream", { signal });
 }
 
-export function updateBotModel(model: BotModelSelection): Promise<{ model: BotModelSelection | null }> {
+export function updateBotModel(
+  model: BotModelSelection,
+): Promise<{ model: BotModelSelection | null }> {
   return botJsonFetch<{ model: BotModelSelection | null }>("/api/bot/model", {
     method: "PUT",
     body: model,
@@ -104,6 +176,79 @@ export function clearBotMessages(includeMemory = false): Promise<{
 }> {
   const suffix = includeMemory ? "?includeMemory=1" : "";
   return botJsonFetch(`/api/bot/messages${suffix}`, { method: "DELETE" });
+}
+
+export function createBotCron(input: {
+  name: string;
+  cronExpr: string;
+  prompt: string;
+  enabled?: boolean;
+}): Promise<{ job: BotCronJob }> {
+  return botJsonFetch<{ job: BotCronJob }>("/api/bot/crons", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updateBotCron(
+  id: string,
+  patch: { name?: string; cronExpr?: string; prompt?: string; enabled?: boolean },
+): Promise<{ job: BotCronJob }> {
+  return botJsonFetch<{ job: BotCronJob }>(`/api/bot/crons/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
+export function deleteBotCron(id: string): Promise<void> {
+  return botJsonFetch<void>(`/api/bot/crons/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function runBotCronNow(id: string): Promise<{ job: BotCronJob }> {
+  return botJsonFetch<{ job: BotCronJob }>(`/api/bot/crons/${encodeURIComponent(id)}/run`, {
+    method: "POST",
+  });
+}
+
+export function subscribeBotEvents(handlers: {
+  onMessageAppended?: (message: BotMessage) => void;
+  onCronsChanged?: (crons: BotCronJob[]) => void;
+}): () => void {
+  let token: string;
+  try {
+    token = getToken();
+  } catch {
+    return () => {};
+  }
+
+  const es = new EventSource(`/api/bot/events?token=${encodeURIComponent(token)}`);
+  const handleMessage = (event: MessageEvent<string>) => {
+    try {
+      const payload = JSON.parse(event.data) as { message?: BotMessage };
+      if (payload.message) handlers.onMessageAppended?.(payload.message);
+    } catch {
+      // ignore malformed event
+    }
+  };
+  const handleCrons = (event: MessageEvent<string>) => {
+    try {
+      const payload = JSON.parse(event.data) as { crons?: BotCronJob[] };
+      if (Array.isArray(payload.crons)) handlers.onCronsChanged?.(payload.crons);
+    } catch {
+      // ignore malformed event
+    }
+  };
+
+  es.addEventListener("message_appended", handleMessage);
+  es.addEventListener("crons_changed", handleCrons);
+
+  return () => {
+    es.removeEventListener("message_appended", handleMessage);
+    es.removeEventListener("crons_changed", handleCrons);
+    es.close();
+  };
 }
 
 export async function sendBotMessage(
@@ -167,6 +312,10 @@ export async function sendBotMessage(
     } else if (eventName === "delta") {
       const delta = (payload as { delta?: string }).delta;
       if (typeof delta === "string" && delta) callbacks.onDelta(delta);
+    } else if (eventName === "tool_start") {
+      callbacks.onToolStart?.(payload as BotStreamToolStartEvent);
+    } else if (eventName === "tool_end") {
+      callbacks.onToolEnd?.(payload as BotStreamToolEndEvent);
     } else if (eventName === "done") {
       callbacks.onDone?.(payload as BotStreamDoneEvent);
     } else if (eventName === "error") {

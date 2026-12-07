@@ -2,10 +2,23 @@ import type { ModelProviderConfig, ModelRef } from "@cca/protocol";
 import { store } from "../store.js";
 import type { BotModelOption, BotModelSelection } from "./botTypes.js";
 
-export interface BotLlmMessage {
-  role: "system" | "user" | "assistant";
-  content: string;
+export interface BotToolCall {
+  id: string;
+  name: string;
+  arguments: string;
 }
+
+export interface BotToolDefinition {
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+}
+
+export type BotLlmMessage =
+  | { role: "system"; content: string }
+  | { role: "user"; content: string }
+  | { role: "assistant"; content: string; reasoning?: string; toolCalls?: BotToolCall[] }
+  | { role: "tool"; toolCallId: string; name: string; content: string };
 
 export interface ResolvedBotTarget {
   provider: ModelProviderConfig;
@@ -21,6 +34,7 @@ export interface BotStreamCallbacks {
 export interface BotCompletionResult {
   content: string;
   reasoning: string;
+  toolCalls: BotToolCall[];
 }
 
 export interface BotLlmDependencies {
@@ -145,7 +159,10 @@ export function buildProviderEndpoint(provider: ModelProviderConfig, modelId: st
       url.pathname = `${cleanPath}/openai/deployments/${encodeURIComponent(modelId)}/chat/completions`;
     }
     if (!url.searchParams.has("api-version")) {
-      url.searchParams.set("api-version", provider.azureApiVersion?.trim() || DEFAULT_AZURE_API_VERSION);
+      url.searchParams.set(
+        "api-version",
+        provider.azureApiVersion?.trim() || DEFAULT_AZURE_API_VERSION,
+      );
     }
     return url.toString();
   }
@@ -238,10 +255,26 @@ async function consumeSseBlocks(
   }
 }
 
+function safeJsonParseObject(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 function buildRequestSpec(
   target: ResolvedBotTarget,
   messages: readonly BotLlmMessage[],
-  options: { stream: boolean; maxTokens?: number; temperature?: number },
+  options: {
+    stream: boolean;
+    maxTokens?: number;
+    temperature?: number;
+    tools?: readonly BotToolDefinition[];
+  },
 ): { url: string; headers: Record<string, string>; body: Record<string, unknown> } {
   const { provider, modelId } = target;
   const url = buildProviderEndpoint(provider, modelId);
@@ -250,18 +283,53 @@ function buildRequestSpec(
     "Content-Type": "application/json",
     Accept: options.stream ? "text/event-stream" : "application/json",
   };
+  const tools = options.tools?.length ? options.tools : undefined;
 
   if (provider.type === "anthropic") {
     headers["anthropic-version"] = "2023-06-01";
     if (apiKey) headers["x-api-key"] = apiKey;
     const systemText = messages
-      .filter((msg) => msg.role === "system")
+      .filter((msg): msg is Extract<BotLlmMessage, { role: "system" }> => msg.role === "system")
       .map((msg) => msg.content)
       .join("\n\n")
       .trim();
-    const chatMessages = messages
-      .filter((msg) => msg.role !== "system")
-      .map((msg) => ({ role: msg.role, content: msg.content }));
+
+    const anthropicMessages: Array<{ role: "user" | "assistant"; content: unknown }> = [];
+    for (const msg of messages) {
+      if (msg.role === "system") continue;
+      if (msg.role === "user") {
+        anthropicMessages.push({ role: "user", content: msg.content });
+      } else if (msg.role === "assistant") {
+        if (msg.toolCalls?.length) {
+          const blocks: unknown[] = [];
+          if (msg.content) blocks.push({ type: "text", text: msg.content });
+          for (const call of msg.toolCalls) {
+            blocks.push({
+              type: "tool_use",
+              id: call.id,
+              name: call.name,
+              input: safeJsonParseObject(call.arguments),
+            });
+          }
+          anthropicMessages.push({ role: "assistant", content: blocks });
+        } else {
+          anthropicMessages.push({ role: "assistant", content: msg.content });
+        }
+      } else if (msg.role === "tool") {
+        const resultBlock = {
+          type: "tool_result",
+          tool_use_id: msg.toolCallId,
+          content: msg.content,
+        };
+        const prev = anthropicMessages.at(-1);
+        if (prev && prev.role === "user" && Array.isArray(prev.content)) {
+          prev.content.push(resultBlock);
+        } else {
+          anthropicMessages.push({ role: "user", content: [resultBlock] });
+        }
+      }
+    }
+
     return {
       url,
       headers,
@@ -269,7 +337,16 @@ function buildRequestSpec(
         model: modelId,
         max_tokens: options.maxTokens ?? 4096,
         ...(systemText ? { system: systemText } : {}),
-        messages: chatMessages,
+        messages: anthropicMessages,
+        ...(tools
+          ? {
+              tools: tools.map((tool) => ({
+                name: tool.name,
+                description: tool.description,
+                input_schema: tool.parameters,
+              })),
+            }
+          : {}),
         stream: options.stream,
         ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
       },
@@ -284,13 +361,35 @@ function buildRequestSpec(
 
   if (provider.type === "openai" && provider.wireApi === "responses") {
     const systemText = messages
-      .filter((msg) => msg.role === "system")
+      .filter((msg): msg is Extract<BotLlmMessage, { role: "system" }> => msg.role === "system")
       .map((msg) => msg.content)
       .join("\n\n")
       .trim();
-    const input = messages
-      .filter((msg) => msg.role !== "system")
-      .map((msg) => ({ role: msg.role, content: msg.content }));
+
+    const input: unknown[] = [];
+    for (const msg of messages) {
+      if (msg.role === "system") continue;
+      if (msg.role === "user") {
+        input.push({ role: "user", content: msg.content });
+      } else if (msg.role === "assistant") {
+        if (msg.content) input.push({ role: "assistant", content: msg.content });
+        for (const call of msg.toolCalls ?? []) {
+          input.push({
+            type: "function_call",
+            call_id: call.id,
+            name: call.name,
+            arguments: call.arguments,
+          });
+        }
+      } else if (msg.role === "tool") {
+        input.push({
+          type: "function_call_output",
+          call_id: msg.toolCallId,
+          output: msg.content,
+        });
+      }
+    }
+
     return {
       url,
       headers,
@@ -298,6 +397,16 @@ function buildRequestSpec(
         model: modelId,
         ...(systemText ? { instructions: systemText } : {}),
         input,
+        ...(tools
+          ? {
+              tools: tools.map((tool) => ({
+                type: "function",
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+              })),
+            }
+          : {}),
         stream: options.stream,
         ...(options.maxTokens !== undefined ? { max_output_tokens: options.maxTokens } : {}),
         ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
@@ -305,12 +414,51 @@ function buildRequestSpec(
     };
   }
 
+  // OpenAI / Azure Chat Completions
+  const chatMessages = messages.map((msg) => {
+    if (msg.role === "tool") {
+      return {
+        role: "tool",
+        tool_call_id: msg.toolCallId,
+        content: msg.content,
+      };
+    }
+    if (msg.role === "assistant" && msg.toolCalls?.length) {
+      return {
+        role: "assistant",
+        content: msg.content || null,
+        ...(msg.reasoning ? { reasoning_content: msg.reasoning } : {}),
+        tool_calls: msg.toolCalls.map((call) => ({
+          id: call.id,
+          type: "function",
+          function: {
+            name: call.name,
+            arguments: call.arguments,
+          },
+        })),
+      };
+    }
+    return { role: msg.role, content: msg.content };
+  });
+
   return {
     url,
     headers,
     body: {
       model: modelId,
-      messages: messages.map((msg) => ({ role: msg.role, content: msg.content })),
+      messages: chatMessages,
+      ...(tools
+        ? {
+            tools: tools.map((tool) => ({
+              type: "function",
+              function: {
+                name: tool.name,
+                description: tool.description,
+                parameters: tool.parameters,
+              },
+            })),
+          }
+        : {}),
       stream: options.stream,
       ...(options.maxTokens !== undefined ? { max_tokens: options.maxTokens } : {}),
       ...(options.temperature !== undefined ? { temperature: options.temperature } : {}),
@@ -322,31 +470,41 @@ function extractNonStreamingResult(
   provider: ModelProviderConfig,
   payload: unknown,
 ): BotCompletionResult {
-  if (!payload || typeof payload !== "object") return { content: "", reasoning: "" };
+  if (!payload || typeof payload !== "object") {
+    return { content: "", reasoning: "", toolCalls: [] };
+  }
   const obj = payload as Record<string, unknown>;
 
   if (provider.type === "anthropic") {
     const blocks = Array.isArray(obj.content) ? obj.content : [];
     let content = "";
     let reasoning = "";
+    const toolCalls: BotToolCall[] = [];
     for (const block of blocks) {
       if (!block || typeof block !== "object") continue;
       const item = block as Record<string, unknown>;
       if (item.type === "text" && typeof item.text === "string") content += item.text;
       else if (item.type === "thinking" && typeof item.thinking === "string") reasoning += item.thinking;
+      else if (item.type === "tool_use" && typeof item.id === "string" && typeof item.name === "string") {
+        toolCalls.push({
+          id: item.id,
+          name: item.name,
+          arguments: JSON.stringify(item.input ?? {}),
+        });
+      }
     }
-    return { content, reasoning };
+    return { content, reasoning, toolCalls };
   }
 
   if (provider.type === "openai" && provider.wireApi === "responses") {
-    if (typeof obj.output_text === "string") return { content: obj.output_text, reasoning: "" };
-    const output = Array.isArray(obj.output) ? obj.output : [];
-    let content = "";
+    let content = typeof obj.output_text === "string" ? obj.output_text : "";
     let reasoning = "";
+    const toolCalls: BotToolCall[] = [];
+    const output = Array.isArray(obj.output) ? obj.output : [];
     for (const item of output) {
       if (!item || typeof item !== "object") continue;
       const entry = item as Record<string, unknown>;
-      if (entry.type === "message" && Array.isArray(entry.content)) {
+      if (entry.type === "message" && !content && Array.isArray(entry.content)) {
         for (const part of entry.content) {
           if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
             content += (part as Record<string, unknown>).text as string;
@@ -358,9 +516,15 @@ function extractNonStreamingResult(
             reasoning += (part as Record<string, unknown>).text as string;
           }
         }
+      } else if (entry.type === "function_call" && typeof entry.name === "string") {
+        toolCalls.push({
+          id: typeof entry.call_id === "string" ? entry.call_id : `call_${toolCalls.length}`,
+          name: entry.name,
+          arguments: typeof entry.arguments === "string" ? entry.arguments : "{}",
+        });
       }
     }
-    return { content, reasoning };
+    return { content, reasoning, toolCalls };
   }
 
   const choices = Array.isArray(obj.choices) ? obj.choices : [];
@@ -373,20 +537,41 @@ function extractNonStreamingResult(
       : typeof message?.reasoning === "string"
         ? message.reasoning
         : "";
-  return { content, reasoning };
+  const rawCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
+  const toolCalls: BotToolCall[] = [];
+  for (const raw of rawCalls) {
+    if (!raw || typeof raw !== "object") continue;
+    const item = raw as Record<string, unknown>;
+    const fn = item.function && typeof item.function === "object" ? (item.function as Record<string, unknown>) : null;
+    if (typeof fn?.name === "string") {
+      toolCalls.push({
+        id: typeof item.id === "string" ? item.id : `call_${toolCalls.length}`,
+        name: fn.name,
+        arguments: typeof fn.arguments === "string" ? fn.arguments : "{}",
+      });
+    }
+  }
+  return { content, reasoning, toolCalls };
 }
 
 export async function streamBotCompletion(
   target: ResolvedBotTarget,
   messages: readonly BotLlmMessage[],
   callbacks: BotStreamCallbacks,
-  options: { signal?: AbortSignal; maxTokens?: number; temperature?: number; fetchImpl?: typeof fetch } = {},
+  options: {
+    signal?: AbortSignal;
+    maxTokens?: number;
+    temperature?: number;
+    tools?: readonly BotToolDefinition[];
+    fetchImpl?: typeof fetch;
+  } = {},
 ): Promise<BotCompletionResult> {
   const fetchImpl = options.fetchImpl ?? fetch;
   const spec = buildRequestSpec(target, messages, {
     stream: true,
     maxTokens: options.maxTokens,
     temperature: options.temperature,
+    tools: options.tools,
   });
 
   const response = await fetchImpl(spec.url, {
@@ -413,6 +598,11 @@ export async function streamBotCompletion(
   let content = "";
   let reasoning = "";
   let streamError: string | null = null;
+
+  // Tool call accumulators across protocols
+  const chatCalls = new Map<number, BotToolCall>();
+  const anthropicCalls = new Map<number, BotToolCall>();
+  const responsesCalls = new Map<string, BotToolCall>();
 
   const pushDelta = (text: string) => {
     if (!text) return;
@@ -444,12 +634,28 @@ export async function streamBotCompletion(
         streamError = typeof err?.message === "string" ? err.message : "Anthropic 流式响应失败";
         return;
       }
+      if (type === "content_block_start" && payload.content_block && typeof payload.content_block === "object") {
+        const idx = typeof payload.index === "number" ? payload.index : anthropicCalls.size;
+        const block = payload.content_block as Record<string, unknown>;
+        if (block.type === "tool_use" && typeof block.name === "string") {
+          anthropicCalls.set(idx, {
+            id: typeof block.id === "string" ? block.id : `toolu_${idx}`,
+            name: block.name,
+            arguments: "",
+          });
+        }
+        return;
+      }
       if (type === "content_block_delta" && payload.delta && typeof payload.delta === "object") {
         const delta = payload.delta as Record<string, unknown>;
         if (delta.type === "text_delta" && typeof delta.text === "string") {
           pushDelta(delta.text);
         } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
           pushReasoning(delta.thinking);
+        } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
+          const idx = typeof payload.index === "number" ? payload.index : 0;
+          const existing = anthropicCalls.get(idx);
+          if (existing) existing.arguments += delta.partial_json;
         }
       }
       return;
@@ -464,6 +670,24 @@ export async function streamBotCompletion(
         typeof payload.delta === "string"
       ) {
         pushReasoning(payload.delta);
+      } else if (type === "response.output_item.added" && payload.item && typeof payload.item === "object") {
+        const item = payload.item as Record<string, unknown>;
+        if (item.type === "function_call" && typeof item.name === "string") {
+          const itemKey = typeof item.id === "string" ? item.id : typeof item.call_id === "string" ? item.call_id : `fc_${responsesCalls.size}`;
+          responsesCalls.set(itemKey, {
+            id: typeof item.call_id === "string" ? item.call_id : itemKey,
+            name: item.name,
+            arguments: typeof item.arguments === "string" ? item.arguments : "",
+          });
+        }
+      } else if (type === "response.function_call_arguments.delta" && typeof payload.delta === "string") {
+        const itemKey = typeof payload.item_id === "string" ? payload.item_id : [...responsesCalls.keys()].at(-1) ?? "";
+        const existing = responsesCalls.get(itemKey);
+        if (existing) existing.arguments += payload.delta;
+      } else if (type === "response.function_call_arguments.done" && typeof payload.arguments === "string") {
+        const itemKey = typeof payload.item_id === "string" ? payload.item_id : [...responsesCalls.keys()].at(-1) ?? "";
+        const existing = responsesCalls.get(itemKey);
+        if (existing) existing.arguments = payload.arguments;
       } else if (type === "error" || type === "response.failed") {
         const err = payload.error as Record<string, unknown> | undefined;
         streamError = typeof err?.message === "string" ? err.message : "模型流式响应失败";
@@ -494,12 +718,42 @@ export async function streamBotCompletion(
         }
       }
     }
+
+    if (Array.isArray(delta.tool_calls)) {
+      for (const rawCall of delta.tool_calls) {
+        if (!rawCall || typeof rawCall !== "object") continue;
+        const entry = rawCall as Record<string, unknown>;
+        const idx = typeof entry.index === "number" ? entry.index : chatCalls.size;
+        const current = chatCalls.get(idx) ?? {
+          id: typeof entry.id === "string" && entry.id ? entry.id : `call_${idx}`,
+          name: "",
+          arguments: "",
+        };
+        if (typeof entry.id === "string" && entry.id) current.id = entry.id;
+        const fn = entry.function && typeof entry.function === "object" ? (entry.function as Record<string, unknown>) : null;
+        if (typeof fn?.name === "string" && fn.name) current.name += fn.name;
+        if (typeof fn?.arguments === "string" && fn.arguments) current.arguments += fn.arguments;
+        chatCalls.set(idx, current);
+      }
+    }
   });
 
   if (streamError) {
     throw new Error(sanitizeErrorText(streamError, target.provider.apiKey));
   }
-  return { content, reasoning };
+
+  const collectedCalls =
+    target.provider.type === "anthropic"
+      ? [...anthropicCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c)
+      : target.provider.type === "openai" && target.provider.wireApi === "responses"
+        ? [...responsesCalls.values()]
+        : [...chatCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+
+  return {
+    content,
+    reasoning,
+    toolCalls: collectedCalls.filter((call) => call.name.trim().length > 0),
+  };
 }
 
 export async function completeBotText(

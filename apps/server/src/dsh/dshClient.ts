@@ -37,6 +37,11 @@ import {
   startHtmlRenderMcpServer,
   type HtmlRenderMcpServerHandle,
 } from "../htmlRender.js";
+import {
+  CCA_THREAD_SEARCH_MCP_SERVER_NAME,
+  startThreadSearchMcpServer,
+  type ThreadSearchMcpServerHandle,
+} from "../threadSearchMcp.js";
 import { McpAppsClientPool, snapshotMcpAppDocumentAsync } from "../mcpApps.js";
 import { usingDatabase } from "../db.js";
 import { COPILOT_HOME, DATA_DIR } from "../env.js";
@@ -84,6 +89,7 @@ type Config = (SessionConfig | ResumeSessionConfig) & {
   imageGenerationProvider?: unknown;
   imageGenerationModel?: string;
   imageGenerationOwnerId?: string;
+  ownerUserId?: string;
   permissionMode?: PermissionMode;
   onCodexPermissionRequest?: (request: PermissionRequest) => Promise<PermissionDecision>;
   runtimeStats?: RuntimeStats;
@@ -165,6 +171,7 @@ interface IdleWaiter {
 export class DshSession implements AgentSession {
   private sandboxServer: Awaited<ReturnType<typeof startDockerSandboxServer>>;
   private htmlRenderServer: HtmlRenderMcpServerHandle | undefined;
+  private threadSearchServer: ThreadSearchMcpServerHandle | undefined;
   readonly mcpApps: McpAppsClientPool;
   private mcpCallInfo = new Map<string, { server: string; tool: string }>();
   private listeners = new Set<(event: SessionEvent) => void>();
@@ -373,7 +380,7 @@ export class DshSession implements AgentSession {
       if (event.type === "tool.execution_start") {
         const server = event.data.mcpServerName;
         const tool = event.data.mcpToolName;
-        if (server && tool && server !== CCA_UI_MCP_SERVER_NAME && server !== "cca_sandbox") {
+        if (server && tool && server !== CCA_UI_MCP_SERVER_NAME && server !== CCA_THREAD_SEARCH_MCP_SERVER_NAME && server !== "cca_sandbox") {
           this.mcpCallInfo.set(event.data.toolCallId, { server, tool });
         }
       } else if (event.type === "tool.execution_complete") {
@@ -559,6 +566,23 @@ export class DshSession implements AgentSession {
         headers: { Authorization: "Bearer " + this.htmlRenderServer.token },
       },
     });
+    if (this.config.ownerUserId) {
+      this.threadSearchServer ??= await startThreadSearchMcpServer({
+        userId: this.config.ownerUserId,
+        currentThreadId: this.sessionId,
+      });
+      mcpRows.push({
+        id: "cca-thread-search",
+        serverName: CCA_THREAD_SEARCH_MCP_SERVER_NAME,
+        timeoutMs: 60_000,
+        config: {
+          transport: "streamable-http",
+          serverName: CCA_THREAD_SEARCH_MCP_SERVER_NAME,
+          url: this.threadSearchServer.url,
+          headers: { Authorization: "Bearer " + this.threadSearchServer.token },
+        },
+      });
+    }
     const credentials = {
       ...dshRuntimeCredentials(route),
       DSH_WEB_FETCH_PROVIDER: CCA_WEB_FETCH_PROVIDER_ID,
@@ -787,20 +811,23 @@ export class DshSession implements AgentSession {
       try {
         try { await this.mcpApps.close(); }
         finally {
-          try { await this.htmlRenderServer?.close(); }
+          try { await this.threadSearchServer?.close(); }
           finally {
-            try { await this.sandboxServer?.close(); }
+            try { await this.htmlRenderServer?.close(); }
             finally {
-              let canCleanTemp = false;
-              try {
-                await this.eventStore.flush();
-                if (this.ephemeralHome) {
-                  await this.persistNativeState();
-                  canCleanTemp = this.nativePersisted;
-                }
-              } finally {
-                if (this.ephemeralHome && canCleanTemp) {
-                  cleanupRuntimeTempHome(this.home);
+              try { await this.sandboxServer?.close(); }
+              finally {
+                let canCleanTemp = false;
+                try {
+                  await this.eventStore.flush();
+                  if (this.ephemeralHome) {
+                    await this.persistNativeState();
+                    canCleanTemp = this.nativePersisted;
+                  }
+                } finally {
+                  if (this.ephemeralHome && canCleanTemp) {
+                    cleanupRuntimeTempHome(this.home);
+                  }
                 }
               }
             }

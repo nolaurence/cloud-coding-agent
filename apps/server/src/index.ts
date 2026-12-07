@@ -28,6 +28,8 @@ import { registerUploadRoutes } from "./uploadRoutes.js";
 import { registerProjectFileRoutes } from "./projectFileRoutes.js";
 import { registerHtmlRenderRoutes } from "./htmlRenderRoutes.js";
 import { botStore } from "./bot/botStore.js";
+import { botCronStore, BotCronScheduler } from "./bot/botCron.js";
+import { executeBotCronJob } from "./bot/botEngine.js";
 import { registerBotRoutes } from "./bot/botRoutes.js";
 import { startBotCompactionScheduler, stopBotCompactionScheduler } from "./bot/botCompaction.js";
 import { initThreadShares } from "./threadShares.js";
@@ -60,6 +62,7 @@ export async function startServer(options: { port?: number; host?: string; insta
   await store.migrateLegacyWorkspaceOwnership(getBootstrapAdminUsername());
   await initThreadShares();
   await botStore.init();
+  await botCronStore.init();
   startBotCompactionScheduler();
   console.log(`[cca] data dir: ${DATA_DIR}`);
 
@@ -69,9 +72,17 @@ export async function startServer(options: { port?: number; host?: string; insta
   registerUploadRoutes(app, authenticate);
   registerProjectFileRoutes(app, authenticate);
   registerHtmlRenderRoutes(app, authenticate);
-  registerBotRoutes(app, authenticate);
 
   const hub = new Hub();
+  const botCodingBridge = hub.createBotCodingBridge();
+  const botCronScheduler = new BotCronScheduler(botCronStore, async (job) => {
+    await executeBotCronJob(job, { codingBridge: botCodingBridge });
+  });
+  botCronScheduler.start();
+  registerBotRoutes(app, authenticate, {
+    codingBridge: botCodingBridge,
+    cronScheduler: botCronScheduler,
+  });
 
   app.get("/health", async () => ({ ok: true }));
   app.get("/api/browser/status", async (req, reply) => {
@@ -271,6 +282,8 @@ export async function startServer(options: { port?: number; host?: string; insta
     if (!shuttingDown) {
       shuttingDown = (async () => {
         stopBotCompactionScheduler();
+        botCronScheduler.stop();
+        botCodingBridge.shutdown();
         await hub.shutdown();
         await browserPool.stop();
         await app.close();

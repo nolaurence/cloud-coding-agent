@@ -10,24 +10,39 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Copy,
+  ExternalLink,
+  Globe,
   Loader2,
+  Pause,
+  Play,
   Plus,
   RefreshCw,
+  Search,
   Sparkles,
   Square,
+  Terminal,
   Trash2,
   X,
 } from "lucide-react";
 import {
   clearBotMemory,
   clearBotMessages,
+  createBotCron,
+  deleteBotCron,
   fetchBotStream,
+  runBotCronNow,
   sendBotMessage,
+  subscribeBotEvents,
+  updateBotCron,
   updateBotModel,
+  type BotCronJob,
+  type BotDispatchedTaskRef,
   type BotMessage,
   type BotModelOption,
   type BotModelSelection,
+  type BotToolTrace,
 } from "../lib/botClient";
 import { useApp } from "../lib/store";
 import { Markdown } from "../components/Markdown";
@@ -45,9 +60,16 @@ const BOT_NAME = "个人助手";
 const TIMESTAMP_GAP_MS = 15 * 60 * 1000;
 
 const STARTER_PROMPTS = [
-  "帮我快速梳理今天最重要的三件事",
-  "把一段想法润色成更简洁清晰的表达",
-  "用 3 分钟速览讲清楚一个技术概念",
+  "帮我联网查一下今天 AI 圈最受关注的开源项目",
+  "帮我搜索一下我最近在 Coding Agent 里改过什么",
+  "帮我建一个每天早上 9 点的定时任务推送每日要点",
+  "帮我指派一个 Coding Agent 任务去排查项目问题",
+];
+
+const CRON_PRESETS = [
+  { label: "每天 09:00", expr: "0 9 * * *" },
+  { label: "工作日 09:30", expr: "30 9 * * 1-5" },
+  { label: "每小时", expr: "0 * * * *" },
 ];
 
 const timeFormatter = new Intl.DateTimeFormat("zh-CN", {
@@ -122,6 +144,19 @@ function BotAvatar({ size = 24, className }: { size?: number; className?: string
   );
 }
 
+function ToolIcon({ name }: { name: string }) {
+  if (name === "web_search" || name === "web_fetch") {
+    return <Globe className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  }
+  if (name === "search_threads" || name === "list_threads" || name === "read_thread") {
+    return <Search className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  }
+  if (name === "dispatch_coding_task" || name === "list_workspaces") {
+    return <Terminal className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  }
+  return <Clock className="size-3.5 shrink-0" strokeWidth={1.8} />;
+}
+
 function ReasoningLine({ text, streaming = false }: { text: string; streaming?: boolean }) {
   const [open, setOpen] = useState(false);
 
@@ -149,6 +184,86 @@ function ReasoningLine({ text, streaming = false }: { text: string; streaming?: 
   );
 }
 
+function ToolTraceRow({ tools }: { tools: readonly BotToolTrace[] }) {
+  const [open, setOpen] = useState(false);
+  if (tools.length === 0) return null;
+
+  return (
+    <div className="mb-1.5 min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        onClick={() => setOpen((value) => !value)}
+        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)] transition-colors hover:text-[var(--bt-ink-2)]"
+      >
+        <ToolIcon name={tools[0]!.name} />
+        <span>
+          {tools.length === 1
+            ? `${tools[0]!.label} · ${tools[0]!.summary}`
+            : `已调用 ${tools.length} 项工具（${[...new Set(tools.map((t) => t.label))].join("、")}）`}
+        </span>
+        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
+      </button>
+      {open && (
+        <div className="mt-1 mb-1 space-y-1 border-l-2 border-[var(--bt-line-2)] pl-3 text-[12px] text-[var(--bt-ink-2)]">
+          {tools.map((tool, idx) => (
+            <div key={`${tool.name}-${idx}`} className="flex items-center gap-1.5">
+              <ToolIcon name={tool.name} />
+              <span className="font-medium text-[var(--bt-ink)]">{tool.label}</span>
+              <span className={tool.ok ? "text-[var(--bt-ink-3)]" : "text-[var(--bt-danger)]"}>
+                {tool.summary}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function DispatchedTaskPills({ tasks }: { tasks: readonly BotDispatchedTaskRef[] }) {
+  if (tasks.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {tasks.map((task) => {
+        const dotClass =
+          task.status === "completed"
+            ? "bg-emerald-500"
+            : task.status === "failed"
+              ? "bg-red-500"
+              : "bg-[var(--bt-accent)] animate-pulse";
+        const statusText =
+          task.status === "completed"
+            ? "已完成"
+            : task.status === "failed"
+              ? "失败"
+              : "后台运行中";
+        return (
+          <Link
+            key={task.threadId}
+            to={task.link}
+            className="dsb-detail-card inline-flex max-w-full items-center gap-2 px-3 py-1.5 text-[12.5px] text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+          >
+            <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+            <span className="shrink-0 text-[var(--bt-ink-3)]">[{task.projectName}]</span>
+            <span className="truncate font-medium">{task.title}</span>
+            <span className="shrink-0 text-[11.5px] text-[var(--bt-ink-3)]">{statusText}</span>
+            <ExternalLink className="size-3 shrink-0 text-[var(--bt-ink-3)]" />
+          </Link>
+        );
+      })}
+    </div>
+  );
+}
+
+interface LiveToolActivity {
+  callId: string;
+  name: string;
+  label: string;
+  status: "running" | "done" | "error";
+  summary?: string;
+}
+
 export function BotPage() {
   const user = useApp((s) => s.user);
 
@@ -162,17 +277,28 @@ export function BotPage() {
   const [retentionHours, setRetentionHours] = useState(48);
   const [models, setModels] = useState<BotModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<BotModelSelection | null>(null);
+  const [crons, setCrons] = useState<BotCronJob[]>([]);
 
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [detailsView, setDetailsView] = useState<"overview" | "memory">("overview");
+  const [detailsView, setDetailsView] = useState<"overview" | "memory" | "crons">("overview");
   const [memoryFlash, setMemoryFlash] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
+
+  // Cron form state inside details drawer
+  const [cronName, setCronName] = useState("");
+  const [cronExpr, setCronExpr] = useState("0 9 * * *");
+  const [cronPrompt, setCronPrompt] = useState("");
+  const [cronBusy, setCronBusy] = useState(false);
+  const [runningCronId, setRunningCronId] = useState<string | null>(null);
+  const [cronError, setCronError] = useState("");
 
   const [input, setInput] = useState("");
   const [composing, setComposing] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [streamingContent, setStreamingContent] = useState("");
   const [streamingReasoning, setStreamingReasoning] = useState("");
+  const [liveTools, setLiveTools] = useState<LiveToolActivity[]>([]);
+  const [liveTasks, setLiveTasks] = useState<BotDispatchedTaskRef[]>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [clearDialog, setClearDialog] = useState<"messages" | "memory" | null>(null);
   const [clearing, setClearing] = useState(false);
@@ -210,6 +336,7 @@ export function BotPage() {
       setRetentionHours(snapshot.retentionHours);
       setModels(snapshot.models);
       setSelectedModel(snapshot.model);
+      setCrons(snapshot.crons ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载个人助手失败");
     } finally {
@@ -220,7 +347,18 @@ export function BotPage() {
 
   useEffect(() => {
     void loadStream();
+    const unsubscribe = subscribeBotEvents({
+      onMessageAppended: (message) => {
+        setMessages((prev) =>
+          prev.some((item) => item.id === message.id) ? prev : [...prev, message],
+        );
+      },
+      onCronsChanged: (nextCrons) => {
+        setCrons(nextCrons);
+      },
+    });
     return () => {
+      unsubscribe();
       abortRef.current?.abort();
     };
   }, [loadStream]);
@@ -229,7 +367,7 @@ export function BotPage() {
     if (stickToBottomRef.current) {
       scrollToBottom("auto");
     }
-  }, [messages, streamingContent, streamingReasoning, scrollToBottom]);
+  }, [messages, streamingContent, streamingReasoning, liveTools, liveTasks, scrollToBottom]);
 
   useEffect(() => {
     if (!plusMenuOpen) return;
@@ -301,6 +439,8 @@ export function BotPage() {
     setStreaming(true);
     setStreamingContent("");
     setStreamingReasoning("");
+    setLiveTools([]);
+    setLiveTasks([]);
     stickToBottomRef.current = true;
 
     const optimisticId = `pending-${Date.now()}`;
@@ -344,11 +484,39 @@ export function BotPage() {
           onDelta: (delta) => {
             setStreamingContent((prev) => prev + delta);
           },
+          onToolStart: (ev) => {
+            setLiveTools((prev) => [
+              ...prev,
+              { callId: ev.callId, name: ev.name, label: ev.label, status: "running" },
+            ]);
+          },
+          onToolEnd: (ev) => {
+            setLiveTools((prev) =>
+              prev.map((item) =>
+                item.callId === ev.callId
+                  ? {
+                      ...item,
+                      status: ev.ok ? "done" : "error",
+                      summary: ev.summary,
+                    }
+                  : item,
+              ),
+            );
+            if (ev.dispatchedTask) {
+              setLiveTasks((prev) => [...prev, ev.dispatchedTask!]);
+            }
+          },
           onDone: (done) => {
             receivedDone = true;
-            setMessages((prev) => [...prev, done.assistantMessage]);
+            setMessages((prev) =>
+              prev.some((item) => item.id === done.assistantMessage.id)
+                ? prev
+                : [...prev, done.assistantMessage],
+            );
             setStreamingContent("");
             setStreamingReasoning("");
+            setLiveTools([]);
+            setLiveTasks([]);
           },
         },
         controller.signal,
@@ -373,6 +541,8 @@ export function BotPage() {
       if (!receivedDone) {
         setStreamingContent("");
         setStreamingReasoning("");
+        setLiveTools([]);
+        setLiveTasks([]);
       }
       textareaRef.current?.focus();
     }
@@ -404,6 +574,62 @@ export function BotPage() {
     }
   };
 
+  const handleCreateCron = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (cronBusy) return;
+    setCronBusy(true);
+    setCronError("");
+    try {
+      const { job } = await createBotCron({
+        name: cronName,
+        cronExpr,
+        prompt: cronPrompt,
+        enabled: true,
+      });
+      setCrons((prev) => [job, ...prev.filter((item) => item.id !== job.id)]);
+      setCronName("");
+      setCronPrompt("");
+    } catch (err) {
+      setCronError(err instanceof Error ? err.message : "创建定时任务失败");
+    } finally {
+      setCronBusy(false);
+    }
+  };
+
+  const handleToggleCron = async (job: BotCronJob) => {
+    setCronError("");
+    try {
+      const { job: updated } = await updateBotCron(job.id, { enabled: !job.enabled });
+      setCrons((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err) {
+      setCronError(err instanceof Error ? err.message : "更新定时任务失败");
+    }
+  };
+
+  const handleDeleteCron = async (jobId: string) => {
+    setCronError("");
+    try {
+      await deleteBotCron(jobId);
+      setCrons((prev) => prev.filter((item) => item.id !== jobId));
+    } catch (err) {
+      setCronError(err instanceof Error ? err.message : "删除定时任务失败");
+    }
+  };
+
+  const handleRunCronNow = async (jobId: string) => {
+    if (runningCronId) return;
+    setRunningCronId(jobId);
+    setCronError("");
+    try {
+      const { job: updated } = await runBotCronNow(jobId);
+      setCrons((prev) => prev.map((item) => (item.id === updated.id ? updated : item)));
+    } catch (err) {
+      setCronError(err instanceof Error ? err.message : "立即运行失败");
+    } finally {
+      setRunningCronId(null);
+    }
+  };
+
   const handleCopy = async (id: string, text: string) => {
     try {
       await navigator.clipboard.writeText(text);
@@ -416,10 +642,10 @@ export function BotPage() {
     }
   };
 
-  const openMemoryDrawer = () => {
+  const openDrawerSection = (view: "overview" | "memory" | "crons") => {
     setPlusMenuOpen(false);
     setDetailsOpen(true);
-    setDetailsView("memory");
+    setDetailsView(view);
   };
 
   const selectedModelOption = useMemo(
@@ -435,6 +661,7 @@ export function BotPage() {
 
   const currentModelValue = modelKey(selectedModel);
   const hasMemory = Boolean(summary.trim());
+  const activeCronCount = crons.filter((c) => c.enabled).length;
 
   const messageRows = useMemo(() => {
     return messages.map((msg, idx) => {
@@ -451,7 +678,7 @@ export function BotPage() {
     <div className="dsb-root relative flex h-full min-h-0 w-full overflow-hidden">
       {/* 左侧主对话区 */}
       <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        {/* 顶部居中悬浮玻璃胶囊（点击展开/收起右侧详情） */}
+        {/* 顶部居中悬浮玻璃胶囊 */}
         <div className="dsb-fade-top pointer-events-none absolute inset-x-0 top-0 z-20 flex h-[62px] items-center justify-center px-4">
           <button
             type="button"
@@ -505,12 +732,12 @@ export function BotPage() {
               </div>
             ) : (
               <>
-                {/* 48h 压缩事件居中提示（DS-Bot 居中事件行风格） */}
+                {/* 48h 压缩事件居中提示 */}
                 {hasMemory && (
                   <div className="flex justify-center py-1">
                     <button
                       type="button"
-                      onClick={openMemoryDrawer}
+                      onClick={() => openDrawerSection("memory")}
                       className="inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-[12px] text-[var(--bt-ink-3)] transition-colors hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink-2)]"
                     >
                       <BookOpen className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
@@ -532,12 +759,12 @@ export function BotPage() {
                     <div className="flex flex-col items-start gap-2.5">
                       <div className="dsb-bot-bubble max-w-[82%]">
                         <p>
-                          你好！我是你的{BOT_NAME}，随时发消息聊想法、查问题或整理思路就行。
+                          你好！我是你的{BOT_NAME}，支持轻量联网搜索、跨工作区检索历史会话、设置定时推送，也能帮你把代码任务指派给后台 Coding Agent。
                         </p>
                         <p className="mt-2">
                           我们之间只有这一条持续对话流，超过 {retentionHours} 小时的旧对话会自动压缩成长期记忆并清理原文。
                         </p>
-                        <p className="mt-2">先问一句：现在有什么可以帮你？</p>
+                        <p className="mt-2">现在有什么可以帮你？</p>
                       </div>
 
                       {models.length === 0 ? (
@@ -593,7 +820,25 @@ export function BotPage() {
                       </div>
                     ) : (
                       <div className="group flex flex-col items-start">
+                        {/* 定时任务 / 任务回调来源标签 */}
+                        {msg.meta?.kind === "cron" && msg.meta.cron && (
+                          <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                            <Clock className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
+                            <span>定时推送 · {msg.meta.cron.jobName}</span>
+                          </div>
+                        )}
+                        {msg.meta?.kind === "task_result" && (
+                          <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                            <Terminal className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
+                            <span>Coding Agent 任务回传</span>
+                          </div>
+                        )}
+
+                        {msg.meta?.tools && msg.meta.tools.length > 0 && (
+                          <ToolTraceRow tools={msg.meta.tools} />
+                        )}
                         {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
+
                         <div className="flex max-w-[84%] items-end gap-1.5">
                           <div className="dsb-bot-bubble min-w-0">
                             <Markdown>{msg.content}</Markdown>
@@ -612,6 +857,10 @@ export function BotPage() {
                             )}
                           </button>
                         </div>
+
+                        {msg.meta?.tasks && msg.meta.tasks.length > 0 && (
+                          <DispatchedTaskPills tasks={msg.meta.tasks} />
+                        )}
                       </div>
                     )}
                   </div>
@@ -620,6 +869,27 @@ export function BotPage() {
                 {/* 正在流式生成的回复 */}
                 {streaming && (
                   <div className="flex flex-col items-start pt-1">
+                    {liveTools.length > 0 && (
+                      <div className="mb-1.5 space-y-1">
+                        {liveTools.map((tool) => (
+                          <div
+                            key={tool.callId}
+                            className="inline-flex items-center gap-1.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)]"
+                          >
+                            {tool.status === "running" ? (
+                              <Loader2 className="size-3.5 animate-spin text-[var(--bt-accent)]" />
+                            ) : (
+                              <ToolIcon name={tool.name} />
+                            )}
+                            <span>
+                              {tool.status === "running"
+                                ? `正在${tool.label}…`
+                                : `${tool.label} · ${tool.summary ?? "完成"}`}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                     {streamingReasoning && (
                       <ReasoningLine text={streamingReasoning} streaming />
                     )}
@@ -627,7 +897,7 @@ export function BotPage() {
                       <div className="dsb-bot-bubble max-w-[84%]">
                         <Markdown>{streamingContent}</Markdown>
                       </div>
-                    ) : !streamingReasoning ? (
+                    ) : !streamingReasoning && liveTools.length === 0 ? (
                       <div
                         className="dsb-bot-bubble inline-flex items-center gap-1.5 px-4 py-3"
                         aria-label="正在思考回复"
@@ -637,6 +907,7 @@ export function BotPage() {
                         <span className="dsb-typing-dot size-1.5 rounded-full bg-[var(--bt-ink-2)]" />
                       </div>
                     ) : null}
+                    {liveTasks.length > 0 && <DispatchedTaskPills tasks={liveTasks} />}
                   </div>
                 )}
               </>
@@ -693,11 +964,19 @@ export function BotPage() {
                   <div className="dsb-detail-card absolute bottom-11 left-0 z-30 w-48 overflow-hidden p-1 shadow-lg">
                     <button
                       type="button"
-                      onClick={openMemoryDrawer}
+                      onClick={() => openDrawerSection("memory")}
                       className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
                     >
                       <BookOpen className="size-3.5 text-[var(--bt-ink-2)]" strokeWidth={1.8} />
                       <span>查看长期记忆</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openDrawerSection("crons")}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+                    >
+                      <Clock className="size-3.5 text-[var(--bt-ink-2)]" strokeWidth={1.8} />
+                      <span>管理定时任务</span>
                     </button>
                     <button
                       type="button"
@@ -795,11 +1074,11 @@ export function BotPage() {
         />
       )}
 
-      {/* 右侧 DS-Bot 风格详情抽屉（模型、记忆管理、48h 策略，无新建机器人） */}
+      {/* 右侧 DS-Bot 风格详情抽屉（模型、记忆、状态、定时任务，不支持新建机器人） */}
       {detailsOpen && (
         <aside
           aria-label="个人助手详情"
-          className="fixed inset-y-0 right-0 z-40 flex w-[min(90vw,324px)] shrink-0 flex-col border-l border-[var(--bt-line)] bg-[var(--bt-panel)] lg:static lg:z-auto lg:w-[320px]"
+          className="fixed inset-y-0 right-0 z-40 flex w-[min(90vw,336px)] shrink-0 flex-col border-l border-[var(--bt-line)] bg-[var(--bt-panel)] lg:static lg:z-auto lg:w-[328px]"
         >
           {detailsView === "overview" ? (
             <>
@@ -841,7 +1120,7 @@ export function BotPage() {
                 </div>
 
                 {/* 模型区块 */}
-                <section className="mb-6">
+                <section className="mb-5">
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">模型</div>
                   {models.length === 0 ? (
                     <div className="dsb-detail-card px-3.5 py-3 text-[12.5px] leading-5 text-[var(--bt-ink-2)]">
@@ -885,8 +1164,8 @@ export function BotPage() {
                   )}
                 </section>
 
-                {/* 记忆区块（点击进入记忆详情子视图） */}
-                <section className="mb-6">
+                {/* 记忆区块 */}
+                <section className="mb-5">
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">记忆</div>
                   <button
                     type="button"
@@ -906,8 +1185,31 @@ export function BotPage() {
                   </button>
                 </section>
 
+                {/* 定时任务区块（仿照 DS-Bot 详情抽屉） */}
+                <section className="mb-5">
+                  <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">定时任务</div>
+                  <button
+                    type="button"
+                    onClick={() => setDetailsView("crons")}
+                    className="dsb-detail-card flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition-colors hover:bg-[var(--bt-hover)]"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2 text-[13.5px] text-[var(--bt-ink)]">
+                      <Clock className="size-4 shrink-0 text-[var(--bt-ink-2)]" strokeWidth={1.75} />
+                      <span className="truncate">
+                        {crons.length > 0
+                          ? `${activeCronCount} 个运行中 / 共 ${crons.length} 个`
+                          : "还没有定时任务"}
+                      </span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-0.5 text-[12.5px] text-[var(--bt-ink-3)]">
+                      <span>{crons.length > 0 ? "管理" : "去添加"}</span>
+                      <ChevronRight className="size-3.5" />
+                    </span>
+                  </button>
+                </section>
+
                 {/* 对话状态区块 */}
-                <section className="mb-6">
+                <section className="mb-5">
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">状态</div>
                   <div className="space-y-2.5 text-[13px]">
                     <div className="flex items-center justify-between gap-2">
@@ -943,7 +1245,7 @@ export function BotPage() {
                 </section>
               </div>
             </>
-          ) : (
+          ) : detailsView === "memory" ? (
             /* 长期记忆子视图 */
             <>
               <div className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
@@ -995,6 +1297,181 @@ export function BotPage() {
                 ) : (
                   <div className="dsb-detail-card px-4 py-8 text-center text-[13px] text-[var(--bt-ink-3)]">
                     目前还没有超过 {retentionHours} 小时被压缩的历史记录。
+                  </div>
+                )}
+              </div>
+            </>
+          ) : (
+            /* 定时任务子视图 */
+            <>
+              <div className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
+                <button
+                  type="button"
+                  onClick={() => setDetailsView("overview")}
+                  className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+                >
+                  <ChevronLeft className="size-4" strokeWidth={1.8} />
+                  <span>定时任务</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭详情"
+                  onClick={() => setDetailsOpen(false)}
+                  className="dsb-round-btn flex size-8 items-center justify-center rounded-full"
+                >
+                  <X className="size-4" strokeWidth={1.8} />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+                <p className="mb-3 text-[12px] leading-5 text-[var(--bt-ink-3)]">
+                  到期时自动在后台运行（支持联网搜索与历史会话检索）并主动推送进你的个人对话流。也可以直接在聊天里让助手帮你创建。
+                </p>
+
+                {cronError && (
+                  <div className="mb-3 rounded-[10px] bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/50 dark:text-red-300">
+                    {cronError}
+                  </div>
+                )}
+
+                {/* 新建定时任务表单 */}
+                <form onSubmit={(e) => void handleCreateCron(e)} className="dsb-detail-card mb-4 space-y-2.5 p-3">
+                  <div className="text-[12px] font-medium text-[var(--bt-ink)]">新建定时推送</div>
+                  <input
+                    type="text"
+                    value={cronName}
+                    onChange={(e) => setCronName(e.target.value)}
+                    placeholder="任务名称（如：每日 AI 早报）"
+                    required
+                    className="w-full rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1.5 text-[12.5px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                  />
+                  <div>
+                    <input
+                      type="text"
+                      value={cronExpr}
+                      onChange={(e) => setCronExpr(e.target.value)}
+                      placeholder="5 段 Cron：分 时 日 月 周"
+                      required
+                      className="w-full rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1.5 font-mono text-[12px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                    />
+                    <div className="mt-1.5 flex flex-wrap gap-1">
+                      {CRON_PRESETS.map((preset) => (
+                        <button
+                          key={preset.expr}
+                          type="button"
+                          onClick={() => setCronExpr(preset.expr)}
+                          className={cn(
+                            "rounded-full border px-2 py-0.5 text-[11px] transition-colors",
+                            cronExpr === preset.expr
+                              ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] text-[var(--bt-accent)]"
+                              : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+                          )}
+                        >
+                          {preset.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <textarea
+                    rows={2}
+                    value={cronPrompt}
+                    onChange={(e) => setCronPrompt(e.target.value)}
+                    placeholder="到期时要执行的内容（如：搜索今天最重要的 3 条 AI 新闻并用要点总结）"
+                    required
+                    className="w-full resize-none rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1.5 text-[12.5px] leading-5 text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                  />
+                  <button
+                    type="submit"
+                    disabled={cronBusy || !cronName.trim() || !cronExpr.trim() || !cronPrompt.trim()}
+                    className="flex h-8 w-full items-center justify-center rounded-[8px] bg-[var(--bt-accent)] text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--bt-accent-hover)] disabled:opacity-45"
+                  >
+                    {cronBusy ? "创建中…" : "添加定时任务"}
+                  </button>
+                </form>
+
+                {/* 已有定时任务列表 */}
+                {crons.length === 0 ? (
+                  <div className="dsb-detail-card px-4 py-6 text-center text-[12.5px] text-[var(--bt-ink-3)]">
+                    暂无定时任务
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {crons.map((job) => (
+                      <div key={job.id} className="dsb-detail-card space-y-1.5 p-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  "size-1.5 shrink-0 rounded-full",
+                                  job.enabled ? "bg-emerald-500" : "bg-[var(--bt-ink-3)]",
+                                )}
+                              />
+                              <span className="truncate text-[13px] font-medium text-[var(--bt-ink)]">
+                                {job.name}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 font-mono text-[11.5px] text-[var(--bt-ink-3)]">
+                              {job.cronExpr}
+                              {job.enabled && job.nextRunAt
+                                ? ` · 下次 ${dateTimeFormatter.format(new Date(job.nextRunAt))}`
+                                : " · 已暂停"}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              title="立即运行一次"
+                              aria-label="立即运行一次"
+                              disabled={runningCronId !== null}
+                              onClick={() => void handleRunCronNow(job.id)}
+                              className="flex size-6 items-center justify-center rounded-md text-[var(--bt-ink-2)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-accent)] disabled:opacity-40"
+                            >
+                              {runningCronId === job.id ? (
+                                <Loader2 className="size-3.5 animate-spin" />
+                              ) : (
+                                <Play className="size-3.5" strokeWidth={1.8} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title={job.enabled ? "暂停" : "启用"}
+                              aria-label={job.enabled ? "暂停" : "启用"}
+                              onClick={() => void handleToggleCron(job)}
+                              className="flex size-6 items-center justify-center rounded-md text-[var(--bt-ink-2)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)]"
+                            >
+                              {job.enabled ? (
+                                <Pause className="size-3.5" strokeWidth={1.8} />
+                              ) : (
+                                <Check className="size-3.5" strokeWidth={1.8} />
+                              )}
+                            </button>
+                            <button
+                              type="button"
+                              title="删除"
+                              aria-label="删除"
+                              onClick={() => void handleDeleteCron(job.id)}
+                              className="flex size-6 items-center justify-center rounded-md text-[var(--bt-ink-3)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-danger)]"
+                            >
+                              <Trash2 className="size-3.5" strokeWidth={1.8} />
+                            </button>
+                          </div>
+                        </div>
+
+                        <p className="line-clamp-2 text-[12px] leading-5 text-[var(--bt-ink-2)]">
+                          {job.prompt}
+                        </p>
+
+                        {job.lastRunAt && (
+                          <div className="text-[11px] text-[var(--bt-ink-3)]">
+                            上次执行：{dateTimeFormatter.format(new Date(job.lastRunAt))}
+                            {job.lastStatus === "error" && job.lastError
+                              ? ` · 失败：${job.lastError}`
+                              : " · 成功"}
+                          </div>
+                        )}
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>

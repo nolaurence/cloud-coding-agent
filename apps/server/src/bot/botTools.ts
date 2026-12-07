@@ -1,0 +1,482 @@
+import type { AgentRuntime } from "@cca/protocol";
+import {
+  listAccessibleThreads,
+  listAccessibleWorkspaces,
+  readAccessibleThread,
+  searchAccessibleThreads,
+  type ThreadSearchDependencies,
+} from "../threadSearch.js";
+import type { BotCodingBridge } from "./botCodingBridge.js";
+import { botCronStore, type BotCronStore } from "./botCron.js";
+import type { BotToolDefinition } from "./botLlm.js";
+import type { BotDispatchedTaskRef, BotToolTrace } from "./botTypes.js";
+import { runBotWebFetch, runBotWebSearch } from "./botWebTools.js";
+
+export interface BotToolContext {
+  userId: string;
+  codingBridge?: BotCodingBridge;
+  cronStore?: BotCronStore;
+  threadSearchDeps?: ThreadSearchDependencies;
+  webFetchImpl?: typeof fetch;
+  webEnv?: NodeJS.ProcessEnv;
+  allowCronMutation?: boolean;
+  allowCodingDispatch?: boolean;
+}
+
+export interface ExecutedBotTool {
+  output: string;
+  trace: BotToolTrace;
+  dispatchedTask?: BotDispatchedTaskRef;
+}
+
+const TOOL_LABELS: Record<string, string> = {
+  web_search: "联网搜索",
+  web_fetch: "读取网页",
+  search_threads: "搜索历史会话",
+  list_threads: "查看会话列表",
+  read_thread: "读取会话详情",
+  list_workspaces: "查看可用工作区",
+  dispatch_coding_task: "指派 Coding Agent",
+  list_cron_jobs: "查看定时任务",
+  create_cron_job: "创建定时任务",
+  toggle_cron_job: "切换定时任务状态",
+  delete_cron_job: "删除定时任务",
+};
+
+export function botToolLabel(name: string): string {
+  return TOOL_LABELS[name] ?? name;
+}
+
+export function getBotToolDefinitions(ctx: BotToolContext): BotToolDefinition[] {
+  const defs: BotToolDefinition[] = [
+    {
+      name: "web_search",
+      description:
+        "轻量联网搜索，用于快速查询实时信息、技术文档、新闻、开源项目或事实核验。结果精炼快速，无需启动 Coding Agent。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "搜索关键词" },
+          maxResults: { type: "integer", minimum: 1, maximum: 10, description: "返回条数（默认 6）" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "web_fetch",
+      description: "抓取并提取指定公开网页的正文文本，适合配合 web_search 或用户提供的 URL 快速阅读。",
+      parameters: {
+        type: "object",
+        properties: {
+          url: { type: "string", description: "目标网页完整 http/https 链接" },
+          maxChars: { type: "integer", minimum: 500, maximum: 24000, description: "最大字符数（默认 10000）" },
+        },
+        required: ["url"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "search_threads",
+      description:
+        "跨工作区搜索当前用户可访问的 Coding Agent 历史会话（按标题、工作区名和对话消息内容搜索）。不传 projectId 时默认搜索所有可访问工作区。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "搜索关键词或短语" },
+          projectId: { type: "string", description: "可选，限定在某个工作区 ID 内搜索" },
+          includeArchived: { type: "boolean", description: "是否包含已归档会话（默认 false）" },
+          limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数（默认 12）" },
+        },
+        required: ["query"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "list_threads",
+      description: "列出当前用户可访问的工作区及最近的 Coding Agent 会话列表。",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: { type: "string", description: "可选，仅查看指定工作区的会话" },
+          includeArchived: { type: "boolean", description: "是否包含已归档会话（默认 false）" },
+          limit: { type: "integer", minimum: 1, maximum: 50, description: "最多返回条数（默认 20）" },
+        },
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "read_thread",
+      description: "分页读取指定 Coding Agent 会话的历史消息内容，可配合 search_threads 返回的 threadId 使用。",
+      parameters: {
+        type: "object",
+        properties: {
+          threadId: { type: "string", description: "会话 ID" },
+          offset: { type: "integer", minimum: 0, description: "起始消息索引（默认 0）" },
+          limit: { type: "integer", minimum: 1, maximum: 50, description: "读取条数（默认 20）" },
+          maxCharsPerMessage: { type: "integer", minimum: 200, maximum: 8000, description: "单条最大字符数（默认 2000）" },
+        },
+        required: ["threadId"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "list_workspaces",
+      description:
+        "列出当前用户有权访问的所有工作区（含 ID 和名称）。当用户想派发 Coding Agent 任务但未明确指定工作区时，必须先调用此工具获取列表并反问用户选择。",
+      parameters: {
+        type: "object",
+        properties: {},
+        additionalProperties: false,
+      },
+    },
+  ];
+
+  if (ctx.codingBridge && ctx.allowCodingDispatch !== false) {
+    defs.push({
+      name: "dispatch_coding_task",
+      description:
+        "将需要修改代码、排查仓库、执行命令、操作文件/浏览器或长程执行的任务指派给后台 Coding Agent。重要：必须先确认目标工作区 projectId；如果用户未明确指定工作区，禁止猜测或默认挑选，必须先调用 list_workspaces 列出用户可访问的工作区并反问用户选择！",
+      parameters: {
+        type: "object",
+        properties: {
+          projectId: {
+            type: "string",
+            description: "用户明确选择或指定的工作区 ID（来自 list_workspaces）",
+          },
+          prompt: {
+            type: "string",
+            description: "给 Coding Agent 的清晰完整任务描述",
+          },
+          title: {
+            type: "string",
+            description: "可选，简短任务标题",
+          },
+          runtime: {
+            type: "string",
+            enum: ["codex", "dsh"],
+            description: "可选，执行引擎（默认 codex）",
+          },
+        },
+        required: ["projectId", "prompt"],
+        additionalProperties: false,
+      },
+    });
+  }
+
+  if (ctx.allowCronMutation !== false) {
+    defs.push(
+      {
+        name: "list_cron_jobs",
+        description: "查看当前用户配置的所有定时推送任务。",
+        parameters: {
+          type: "object",
+          properties: {},
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "create_cron_job",
+        description:
+          "创建一个轻量定时任务（标准 5 段 Cron 表达式：分 时 日 月 周，如 '0 9 * * *' 表示每天 9:00）。到期时会自动执行并主动推送结果到用户的个人对话流。",
+        parameters: {
+          type: "object",
+          properties: {
+            name: { type: "string", description: "定时任务简短名称，如「每日早报」" },
+            cronExpr: { type: "string", description: "5 段 Cron 表达式，如 '0 9 * * *' 或 '0 9 * * 1-5'" },
+            prompt: { type: "string", description: "每次触发时要执行的指令内容" },
+            enabled: { type: "boolean", description: "是否立即启用（默认 true）" },
+          },
+          required: ["name", "cronExpr", "prompt"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "toggle_cron_job",
+        description: "启用或暂停一个已有的定时任务。",
+        parameters: {
+          type: "object",
+          properties: {
+            jobId: { type: "string", description: "定时任务 ID" },
+            enabled: { type: "boolean", description: "true 启用，false 暂停" },
+          },
+          required: ["jobId", "enabled"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "delete_cron_job",
+        description: "删除一个已有的定时任务。",
+        parameters: {
+          type: "object",
+          properties: {
+            jobId: { type: "string", description: "定时任务 ID" },
+          },
+          required: ["jobId"],
+          additionalProperties: false,
+        },
+      },
+    );
+  }
+
+  return defs;
+}
+
+function parseArgs(raw: string): Record<string, unknown> {
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    return parsed && typeof parsed === "object" && !Array.isArray(parsed)
+      ? (parsed as Record<string, unknown>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function executeBotTool(
+  name: string,
+  rawArgs: string,
+  ctx: BotToolContext,
+  signal?: AbortSignal,
+): Promise<ExecutedBotTool> {
+  const args = parseArgs(rawArgs);
+  const label = botToolLabel(name);
+  const cronStore = ctx.cronStore ?? botCronStore;
+
+  try {
+    if (name === "web_search") {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      const res = await runBotWebSearch(q, {
+        maxResults: typeof args.maxResults === "number" ? args.maxResults : undefined,
+        env: ctx.webEnv,
+        fetchImpl: ctx.webFetchImpl,
+        signal,
+      });
+      return {
+        output: JSON.stringify(res, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `「${q.slice(0, 32)}」命中 ${res.results.length} 条`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "web_fetch") {
+      const url = typeof args.url === "string" ? args.url.trim() : "";
+      const res = await runBotWebFetch(url, {
+        maxChars: typeof args.maxChars === "number" ? args.maxChars : undefined,
+        fetchImpl: ctx.webFetchImpl,
+        signal,
+      });
+      return {
+        output: JSON.stringify(res, null, 2),
+        trace: {
+          name,
+          label,
+          summary: res.title ? `已读取「${res.title.slice(0, 36)}」` : `已读取 ${url.slice(0, 40)}`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "search_threads") {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      const res = await searchAccessibleThreads(
+        ctx.userId,
+        {
+          query: q,
+          projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+          includeArchived: args.includeArchived === true,
+          limit: typeof args.limit === "number" ? args.limit : undefined,
+        },
+        ctx.threadSearchDeps,
+      );
+      return {
+        output: JSON.stringify(res, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `「${q.slice(0, 32)}」命中 ${res.matches.length} 个会话`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "list_threads") {
+      const workspaces = listAccessibleWorkspaces(ctx.userId, ctx.threadSearchDeps);
+      const threads = listAccessibleThreads(
+        ctx.userId,
+        {
+          projectId: typeof args.projectId === "string" ? args.projectId : undefined,
+          includeArchived: args.includeArchived === true,
+          limit: typeof args.limit === "number" ? args.limit : undefined,
+        },
+        ctx.threadSearchDeps,
+      );
+      return {
+        output: JSON.stringify({ workspaces, threads }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `共 ${workspaces.length} 个工作区、${threads.length} 个会话`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "read_thread") {
+      const threadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
+      const res = await readAccessibleThread(
+        ctx.userId,
+        {
+          threadId,
+          offset: typeof args.offset === "number" ? args.offset : undefined,
+          limit: typeof args.limit === "number" ? args.limit : undefined,
+          maxCharsPerMessage:
+            typeof args.maxCharsPerMessage === "number" ? args.maxCharsPerMessage : undefined,
+        },
+        ctx.threadSearchDeps,
+      );
+      return {
+        output: JSON.stringify(res, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `已读取「${res.title.slice(0, 32)}」(${res.messages.length}/${res.totalMessages} 条)`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "list_workspaces") {
+      const workspaces = ctx.codingBridge
+        ? ctx.codingBridge.listWorkspaces(ctx.userId).map((ws) => ({
+            id: ws.id,
+            name: ws.name,
+            owned: true,
+          }))
+        : listAccessibleWorkspaces(ctx.userId, ctx.threadSearchDeps);
+      return {
+        output: JSON.stringify({ workspaces }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `当前可访问 ${workspaces.length} 个工作区`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "dispatch_coding_task") {
+      if (!ctx.codingBridge) throw new Error("当前未启用 Coding Agent 委派通道");
+      const projectId = typeof args.projectId === "string" ? args.projectId.trim() : "";
+      const prompt = typeof args.prompt === "string" ? args.prompt.trim() : "";
+      const title = typeof args.title === "string" ? args.title.trim() : undefined;
+      const runtime =
+        args.runtime === "codex" || args.runtime === "dsh"
+          ? (args.runtime as AgentRuntime)
+          : undefined;
+      const taskRef = await ctx.codingBridge.dispatchTask({
+        userId: ctx.userId,
+        projectId,
+        prompt,
+        title,
+        runtime,
+      });
+      return {
+        output: JSON.stringify(
+          {
+            dispatched: true,
+            task: taskRef,
+            note: "任务已在后台启动，完成后会自动将结果摘要回传到当前个人对话流。",
+          },
+          null,
+          2,
+        ),
+        trace: {
+          name,
+          label,
+          summary: `已指派至「${taskRef.projectName}」`,
+          ok: true,
+        },
+        dispatchedTask: taskRef,
+      };
+    }
+
+    if (name === "list_cron_jobs") {
+      const jobs = await cronStore.listJobs(ctx.userId);
+      return {
+        output: JSON.stringify({ jobs }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `共 ${jobs.length} 个定时任务`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "create_cron_job") {
+      const job = await cronStore.createJob(ctx.userId, {
+        name: typeof args.name === "string" ? args.name : "",
+        cronExpr: typeof args.cronExpr === "string" ? args.cronExpr : "",
+        prompt: typeof args.prompt === "string" ? args.prompt : "",
+        enabled: args.enabled !== false,
+      });
+      return {
+        output: JSON.stringify({ created: true, job }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `已创建「${job.name}」(${job.cronExpr})`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "toggle_cron_job") {
+      const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+      const enabled = args.enabled === true;
+      const job = await cronStore.updateJob(ctx.userId, jobId, { enabled });
+      return {
+        output: JSON.stringify({ updated: true, job }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: `${enabled ? "已启用" : "已暂停"}「${job.name}」`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "delete_cron_job") {
+      const jobId = typeof args.jobId === "string" ? args.jobId.trim() : "";
+      const deleted = await cronStore.deleteJob(ctx.userId, jobId);
+      if (!deleted) throw new Error("定时任务不存在");
+      return {
+        output: JSON.stringify({ deleted: true, jobId }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: "已删除定时任务",
+          ok: true,
+        },
+      };
+    }
+
+    throw new Error(`未知工具: ${name}`);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    return {
+      output: JSON.stringify({ error: message }),
+      trace: {
+        name,
+        label,
+        summary: message.slice(0, 80),
+        ok: false,
+      },
+    };
+  }
+}

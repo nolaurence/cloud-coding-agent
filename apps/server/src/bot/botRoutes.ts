@@ -1,83 +1,72 @@
 import crypto from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
 import type { AuthUser } from "@cca/protocol";
+import type { ThreadSearchDependencies } from "../threadSearch.js";
+import type { BotCodingBridge } from "./botCodingBridge.js";
+import { compactExpiredBotMessages, type BotCompactionOptions } from "./botCompaction.js";
 import {
-  compactExpiredBotMessages,
-  type BotCompactionOptions,
-} from "./botCompaction.js";
+  botCronStore,
+  type BotCronScheduler,
+  type BotCronStore,
+} from "./botCron.js";
+import {
+  buildLlmMessages,
+  executeBotCronJob,
+  runBotToolLoop,
+} from "./botEngine.js";
 import {
   listBotModels,
   resolveBotTarget,
-  streamBotCompletion,
   type BotLlmDependencies,
-  type BotLlmMessage,
 } from "./botLlm.js";
 import { botStore, type BotStore } from "./botStore.js";
 import {
   BOT_MESSAGE_RETENTION_HOURS,
+  type BotDispatchedTaskRef,
   type BotMessage,
+  type BotMessageMeta,
   type BotModelSelection,
   type BotStreamSnapshot,
+  type BotToolTrace,
 } from "./botTypes.js";
 
 type Authenticate = (header: string | undefined) => AuthUser | null;
 
 export interface BotRouteDependencies {
   store?: BotStore;
+  cronStore?: BotCronStore;
+  cronScheduler?: BotCronScheduler;
+  codingBridge?: BotCodingBridge;
   llmDeps?: BotLlmDependencies;
   compactionOptions?: BotCompactionOptions;
+  threadSearchDeps?: ThreadSearchDependencies;
+  webFetchImpl?: typeof fetch;
+  webEnv?: NodeJS.ProcessEnv;
 }
 
 const MAX_USER_MESSAGE_CHARS = 32_000;
-const MAX_CONTEXT_MESSAGES = 40;
-const MAX_CONTEXT_CHARS = 36_000;
-
-function buildBotSystemPrompt(summary: string, now = Date.now()): string {
-  const nowText = new Intl.DateTimeFormat("zh-CN", {
-    dateStyle: "full",
-    timeStyle: "short",
-    hour12: false,
-  }).format(new Date(now));
-
-  const sections = [
-    "你是用户的专属个人助手（Personal Bot），风格直接、敏锐、精炼、实用。",
-    `当前时间：${nowText}`,
-    [
-      "对话原则：",
-      "1. 回答切中要点，避免空话和冗余寒暄；复杂问题先给结论再展开。",
-      "2. 你和用户之间只有一条持续的个人对话流；超过 48 小时的旧消息会自动压缩进下方「长期记忆摘要」并清理原文。",
-      "3. 自然记住并运用长期记忆中的偏好、背景和上下文，无需反复强调记忆机制本身。",
-      "4. 默认使用中文回复；若用户使用其他语言提问，则顺应对方语言。",
-    ].join("\n"),
-  ];
-
-  if (summary.trim()) {
-    sections.push(`【长期记忆摘要（48 小时前历史对话自动压缩）】\n${summary.trim()}`);
-  }
-
-  return sections.join("\n\n");
-}
-
-function buildLlmMessages(summary: string, activeMessages: readonly BotMessage[], now = Date.now()): BotLlmMessage[] {
-  const selected: BotLlmMessage[] = [];
-  let charBudget = MAX_CONTEXT_CHARS;
-  const recent = activeMessages.slice(-MAX_CONTEXT_MESSAGES);
-
-  for (let i = recent.length - 1; i >= 0; i -= 1) {
-    const msg = recent[i]!;
-    const length = msg.content.length;
-    if (selected.length > 0 && length > charBudget) break;
-    selected.push({ role: msg.role, content: msg.content });
-    charBudget -= length;
-  }
-  selected.reverse();
-
-  return [{ role: "system", content: buildBotSystemPrompt(summary, now) }, ...selected];
-}
+const SSE_HEARTBEAT_MS = 25_000;
 
 function writeSseEvent(reply: FastifyReply, event: string, data: unknown): void {
   if (reply.raw.writableEnded || reply.raw.destroyed) return;
   reply.raw.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+}
+
+function startSseResponse(reply: FastifyReply): void {
+  const existingHeaders = reply.getHeaders();
+  const rawHeaders: Record<string, string | string[] | number> = {};
+  for (const [key, value] of Object.entries(existingHeaders)) {
+    if (value !== undefined) rawHeaders[key] = value;
+  }
+  reply.hijack();
+  reply.raw.writeHead(200, {
+    ...rawHeaders,
+    "Content-Type": "text/event-stream; charset=utf-8",
+    "Cache-Control": "no-cache, no-transform",
+    Connection: "keep-alive",
+    "X-Accel-Buffering": "no",
+  });
+  reply.raw.flushHeaders?.();
 }
 
 function normalizeModelSelection(raw: unknown): BotModelSelection | null {
@@ -96,6 +85,7 @@ export function registerBotRoutes(
   deps: BotRouteDependencies = {},
 ): void {
   const storeInstance = deps.store ?? botStore;
+  const cronStoreInstance = deps.cronStore ?? botCronStore;
   const inFlightUsers = new Set<string>();
 
   const runCompaction = (userId: string) =>
@@ -110,9 +100,10 @@ export function registerBotRoutes(
     if (!user) return reply.code(401).send({ error: "未授权" });
 
     await runCompaction(user.username);
-    const [conversation, messages] = await Promise.all([
+    const [conversation, messages, crons] = await Promise.all([
       storeInstance.getConversation(user.username),
       storeInstance.listMessages(user.username),
+      cronStoreInstance.listJobs(user.username),
     ]);
     const models = listBotModels(deps.llmDeps);
     const resolved = resolveBotTarget(null, conversation.model, deps.llmDeps);
@@ -127,8 +118,40 @@ export function registerBotRoutes(
         : conversation.model,
       models,
       messages,
+      crons,
     };
     return snapshot;
+  });
+
+  // Live SSE channel for proactive Cron pushes & background Coding Agent completion callbacks
+  app.get("/api/bot/events", async (req, reply) => {
+    const queryToken = (req.query as { token?: string } | undefined)?.token;
+    const header =
+      req.headers.authorization ?? (queryToken ? `Bearer ${queryToken}` : undefined);
+    const user = authenticate(header);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+
+    startSseResponse(reply);
+    writeSseEvent(reply, "connected", { ok: true });
+
+    const unsubscribe = storeInstance.subscribeLive(user.username, (event) => {
+      writeSseEvent(reply, event.type, event);
+    });
+    const heartbeat = setInterval(() => {
+      if (!reply.raw.writableEnded && !reply.raw.destroyed) {
+        reply.raw.write(": ping\n\n");
+      }
+    }, SSE_HEARTBEAT_MS);
+    heartbeat.unref?.();
+
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      unsubscribe();
+      req.raw.off("close", cleanup);
+      reply.raw.off("close", cleanup);
+    };
+    req.raw.once("close", cleanup);
+    reply.raw.once("close", cleanup);
   });
 
   app.put("/api/bot/model", async (req, reply) => {
@@ -179,6 +202,110 @@ export function registerBotRoutes(
     };
   });
 
+  // --- Scheduled tasks (Cron) CRUD ---
+
+  app.get("/api/bot/crons", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const crons = await cronStoreInstance.listJobs(user.username);
+    return { crons };
+  });
+
+  app.post("/api/bot/crons", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const body = (req.body ?? {}) as {
+      name?: unknown;
+      cronExpr?: unknown;
+      prompt?: unknown;
+      enabled?: unknown;
+    };
+    try {
+      const job = await cronStoreInstance.createJob(user.username, {
+        name: typeof body.name === "string" ? body.name : "",
+        cronExpr: typeof body.cronExpr === "string" ? body.cronExpr : "",
+        prompt: typeof body.prompt === "string" ? body.prompt : "",
+        enabled: body.enabled !== false,
+      });
+      return { job };
+    } catch (error) {
+      return reply.code(400).send({ error: error instanceof Error ? error.message : "创建定时任务失败" });
+    }
+  });
+
+  app.patch("/api/bot/crons/:id", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as {
+      name?: unknown;
+      cronExpr?: unknown;
+      prompt?: unknown;
+      enabled?: unknown;
+    };
+    try {
+      const job = await cronStoreInstance.updateJob(user.username, id, {
+        ...(typeof body.name === "string" ? { name: body.name } : {}),
+        ...(typeof body.cronExpr === "string" ? { cronExpr: body.cronExpr } : {}),
+        ...(typeof body.prompt === "string" ? { prompt: body.prompt } : {}),
+        ...(typeof body.enabled === "boolean" ? { enabled: body.enabled } : {}),
+      });
+      return { job };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : "更新定时任务失败";
+      return reply.code(msg.includes("不存在") ? 404 : 400).send({ error: msg });
+    }
+  });
+
+  app.delete("/api/bot/crons/:id", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const { id } = req.params as { id: string };
+    const deleted = await cronStoreInstance.deleteJob(user.username, id);
+    if (!deleted) return reply.code(404).send({ error: "定时任务不存在" });
+    return reply.code(204).send();
+  });
+
+  app.post("/api/bot/crons/:id/run", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const { id } = req.params as { id: string };
+    const job = await cronStoreInstance.getJob(user.username, id);
+    if (!job) return reply.code(404).send({ error: "定时任务不存在" });
+
+    try {
+      const updated = deps.cronScheduler
+        ? await deps.cronScheduler.runJob(job)
+        : await (async () => {
+            await executeBotCronJob(job, {
+              store: storeInstance,
+              cronStore: cronStoreInstance,
+              llmDeps: deps.llmDeps,
+              compactionOptions: deps.compactionOptions,
+              codingBridge: deps.codingBridge,
+              threadSearchDeps: deps.threadSearchDeps,
+              webFetchImpl: deps.webFetchImpl,
+              webEnv: deps.webEnv,
+            });
+            const done = {
+              ...job,
+              lastRunAt: Date.now(),
+              lastStatus: "ok" as const,
+              lastError: null,
+              updatedAt: Date.now(),
+            };
+            await cronStoreInstance.saveJobState(done);
+            await cronStoreInstance.notifyCronsChanged(user.username);
+            return done;
+          })();
+      return { job: updated };
+    } catch (error) {
+      return reply.code(500).send({
+        error: error instanceof Error ? error.message : "执行定时任务失败",
+      });
+    }
+  });
+
   app.post("/api/bot/messages", async (req, reply) => {
     const user = authenticate(req.headers.authorization);
     if (!user) return reply.code(401).send({ error: "未授权" });
@@ -206,7 +333,8 @@ export function registerBotRoutes(
       if (!target) {
         inFlightUsers.delete(user.username);
         return reply.code(400).send({
-          error: "尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL",
+          error:
+            "尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL",
         });
       }
 
@@ -232,21 +360,7 @@ export function registerBotRoutes(
       await storeInstance.appendMessage(userMessage);
       const activeMessages = await storeInstance.listMessages(user.username);
 
-      // Hijack reply for raw SSE streaming while preserving CORS headers set by @fastify/cors
-      const existingHeaders = reply.getHeaders();
-      const rawHeaders: Record<string, string | string[] | number> = {};
-      for (const [key, value] of Object.entries(existingHeaders)) {
-        if (value !== undefined) rawHeaders[key] = value;
-      }
-      reply.hijack();
-      reply.raw.writeHead(200, {
-        ...rawHeaders,
-        "Content-Type": "text/event-stream; charset=utf-8",
-        "Cache-Control": "no-cache, no-transform",
-        Connection: "keep-alive",
-        "X-Accel-Buffering": "no",
-      });
-      reply.raw.flushHeaders?.();
+      startSseResponse(reply);
 
       const abortController = new AbortController();
       let clientDisconnected = false;
@@ -271,12 +385,25 @@ export function registerBotRoutes(
 
       let assistantContent = "";
       let assistantReasoning = "";
+      const observedTools: BotToolTrace[] = [];
+      const observedTasks: BotDispatchedTaskRef[] = [];
 
       try {
-        const llmMessages = buildLlmMessages(conversation.summary, activeMessages, now);
-        await streamBotCompletion(
+        const llmMessages = buildLlmMessages(conversation.summary, activeMessages, {
+          now,
+          hasCodingBridge: Boolean(deps.codingBridge),
+        });
+        const turn = await runBotToolLoop(
           target,
           llmMessages,
+          {
+            userId: user.username,
+            codingBridge: deps.codingBridge,
+            cronStore: cronStoreInstance,
+            threadSearchDeps: deps.threadSearchDeps,
+            webFetchImpl: deps.webFetchImpl,
+            webEnv: deps.webEnv,
+          },
           {
             onDelta: (delta) => {
               assistantContent += delta;
@@ -286,6 +413,19 @@ export function registerBotRoutes(
               assistantReasoning += delta;
               writeSseEvent(reply, "reasoning", { delta });
             },
+            onToolStart: (event) => {
+              writeSseEvent(reply, "tool_start", event);
+            },
+            onToolEnd: (event) => {
+              observedTools.push({
+                name: event.name,
+                label: event.label,
+                summary: event.summary,
+                ok: event.ok,
+              });
+              if (event.dispatchedTask) observedTasks.push(event.dispatchedTask);
+              writeSseEvent(reply, "tool_end", event);
+            },
           },
           {
             signal: abortController.signal,
@@ -293,13 +433,23 @@ export function registerBotRoutes(
           },
         );
 
+        const meta: BotMessageMeta | undefined =
+          turn.tools.length > 0 || turn.tasks.length > 0
+            ? {
+                kind: "chat",
+                ...(turn.tools.length > 0 ? { tools: turn.tools } : {}),
+                ...(turn.tasks.length > 0 ? { tasks: turn.tasks } : {}),
+              }
+            : undefined;
+
         const assistantMessage: BotMessage = {
           id: `bot_msg_${crypto.randomUUID()}`,
           userId: user.username,
           role: "assistant",
-          content: assistantContent.trim() || "（无回复内容）",
-          ...(assistantReasoning.trim() ? { reasoning: assistantReasoning.trim() } : {}),
+          content: turn.content || "（无回复内容）",
+          ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
           modelLabel: target.label,
+          ...(meta ? { meta } : {}),
           createdAt: Date.now(),
         };
         await storeInstance.appendMessage(assistantMessage);
@@ -310,14 +460,23 @@ export function registerBotRoutes(
           abortController.signal.aborted ||
           (error instanceof Error && error.name === "AbortError");
         if (isAbort) {
-          if (assistantContent.trim()) {
+          if (assistantContent.trim() || observedTasks.length > 0) {
+            const meta: BotMessageMeta | undefined =
+              observedTools.length > 0 || observedTasks.length > 0
+                ? {
+                    kind: "chat",
+                    ...(observedTools.length > 0 ? { tools: observedTools } : {}),
+                    ...(observedTasks.length > 0 ? { tasks: observedTasks } : {}),
+                  }
+                : undefined;
             const partialMessage: BotMessage = {
               id: `bot_msg_${crypto.randomUUID()}`,
               userId: user.username,
               role: "assistant",
-              content: assistantContent.trim(),
+              content: assistantContent.trim() || "（已中断生成）",
               ...(assistantReasoning.trim() ? { reasoning: assistantReasoning.trim() } : {}),
               modelLabel: target.label,
+              ...(meta ? { meta } : {}),
               createdAt: Date.now(),
             };
             await storeInstance.appendMessage(partialMessage);

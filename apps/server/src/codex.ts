@@ -25,6 +25,11 @@ import {
   type HtmlRenderMcpServerHandle,
 } from "./htmlRender.js";
 import {
+  CCA_THREAD_SEARCH_MCP_SERVER_NAME,
+  startThreadSearchMcpServer,
+  type ThreadSearchMcpServerHandle,
+} from "./threadSearchMcp.js";
+import {
   snapshotMcpAppDocumentAsync,
   type AgentMcpAppTool,
   type AgentMcpAppsBridge,
@@ -62,6 +67,7 @@ type Config = (SessionConfig | ResumeSessionConfig) & {
   imageGenerationProvider?: ImageGenerationProvider;
   imageGenerationModel?: string;
   imageGenerationOwnerId?: string;
+  ownerUserId?: string;
   permissionMode?: PermissionMode;
   onCodexPermissionRequest?: (request: PermissionRequest) => Promise<PermissionDecision>;
 };
@@ -282,6 +288,7 @@ class ArchivedSession implements AgentSession {
 export class CodexSession implements AgentSession {
   private sandboxServer: Awaited<ReturnType<typeof startDockerSandboxServer>>;
   private htmlRenderServer: HtmlRenderMcpServerHandle | undefined;
+  private threadSearchServer: ThreadSearchMcpServerHandle | undefined;
   private mcpAppSnapshots = new Map<string, Promise<McpAppReference | undefined>>();
   connection: CodexRpc;
   private listeners = new Set<(event: SessionEvent) => void>();
@@ -574,6 +581,17 @@ export class CodexSession implements AgentSession {
         http_headers: { Authorization: "Bearer " + this.htmlRenderServer.token },
         tool_timeout_sec: 120,
       };
+      if (this.config.ownerUserId) {
+        this.threadSearchServer = await startThreadSearchMcpServer({
+          userId: this.config.ownerUserId,
+          currentThreadId: this.sessionId,
+        });
+        mcp[CCA_THREAD_SEARCH_MCP_SERVER_NAME] = {
+          url: this.threadSearchServer.url,
+          http_headers: { Authorization: "Bearer " + this.threadSearchServer.token },
+          tool_timeout_sec: 60,
+        };
+      }
       const imageProvider = this.config.imageGenerationProvider ??
         (provider?.type === "openai" && this.config.imageGenerationModel
           ? { baseUrl: provider.baseUrl, apiKey: provider.apiKey, model: this.config.imageGenerationModel }
@@ -824,7 +842,7 @@ export class CodexSession implements AgentSession {
         const server = optionalText(item.server);
         const tool = optionalText(item.tool);
         const uri = this.mcpAppResourceUriOf(item);
-        if (server && tool && uri && server !== CCA_UI_MCP_SERVER_NAME && server !== "cca_sandbox") {
+        if (server && tool && uri && server !== CCA_UI_MCP_SERVER_NAME && server !== CCA_THREAD_SEARCH_MCP_SERVER_NAME && server !== "cca_sandbox") {
           this.prefetchMcpApp(id, server, tool, uri);
         }
       }
@@ -1072,30 +1090,33 @@ export class CodexSession implements AgentSession {
     this.waiters.clear();
     try { await this.connection.close(); }
     finally {
-      try { await this.htmlRenderServer?.close(); }
+      try { await this.threadSearchServer?.close(); }
       finally {
-        try { await this.sandboxServer?.close(); }
+        try { await this.htmlRenderServer?.close(); }
         finally {
-          try { await this.gateway?.close(); }
+          try { await this.sandboxServer?.close(); }
           finally {
-            let canCleanTemp = false;
-            try {
-              await this.eventStore.flush();
-              if (this.ephemeralHome) {
-                if (this.threadId) {
-                  await this.persistNativeState();
-                  canCleanTemp = this.nativePersisted;
-                } else {
-                  canCleanTemp = true;
+            try { await this.gateway?.close(); }
+            finally {
+              let canCleanTemp = false;
+              try {
+                await this.eventStore.flush();
+                if (this.ephemeralHome) {
+                  if (this.threadId) {
+                    await this.persistNativeState();
+                    canCleanTemp = this.nativePersisted;
+                  } else {
+                    canCleanTemp = true;
+                  }
                 }
+              } finally {
+                if (this.ephemeralHome) {
+                  if (canCleanTemp) cleanupRuntimeTempHome(this.home);
+                } else {
+                  pruneCodexSessionArtifacts(this.home);
+                }
+                this.release();
               }
-            } finally {
-              if (this.ephemeralHome) {
-                if (canCleanTemp) cleanupRuntimeTempHome(this.home);
-              } else {
-                pruneCodexSessionArtifacts(this.home);
-              }
-              this.release();
             }
           }
         }
