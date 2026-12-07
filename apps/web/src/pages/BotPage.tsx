@@ -390,8 +390,11 @@ export function BotPage() {
   const adjustTextareaHeight = useCallback(() => {
     const el = textareaRef.current;
     if (!el) return;
-    el.style.height = "auto";
-    el.style.height = `${Math.min(el.scrollHeight, 168)}px`;
+    el.style.height = "0px";
+    const measured = Math.max(el.scrollHeight, 32);
+    const clamped = Math.min(measured, 168);
+    el.style.height = `${clamped}px`;
+    el.style.overflowY = measured > 168 ? "auto" : "hidden";
   }, []);
 
   useEffect(() => {
@@ -1030,7 +1033,7 @@ export function BotPage() {
                     ? "请先在「设置 → 模型服务」中配置模型"
                     : `给 ${BOT_NAME} 发消息`
                 }
-                className="max-h-[168px] min-h-[32px] min-w-0 flex-1 resize-none bg-transparent py-1 text-[14px] leading-6 text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)]"
+                className="m-0 block max-h-[168px] min-h-[32px] min-w-0 flex-1 resize-none self-center bg-transparent py-[5px] text-[14px] leading-[22px] text-[var(--bt-ink)] outline-none placeholder:leading-[22px] placeholder:text-[var(--bt-ink-3)]"
               />
 
               {streaming ? (
