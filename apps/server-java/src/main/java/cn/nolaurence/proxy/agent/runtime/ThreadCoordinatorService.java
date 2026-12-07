@@ -254,10 +254,25 @@ public class ThreadCoordinatorService {
             allAtts.put(userMsgId, msgAttachments);
             thread.setMessageAttachments(allAtts);
         }
+        if (actorUsername != null && !actorUsername.isBlank()) {
+            Map<String, String> allAuthors = thread.getMessageAuthors() != null
+                    ? new LinkedHashMap<>(thread.getMessageAuthors()) : new LinkedHashMap<>();
+            allAuthors.put(userMsgId, actorUsername);
+            thread.setMessageAuthors(allAuthors);
+        }
         thread.setUpdatedAt(now);
         store.saveThread(thread);
 
-        eventStore.appendEvent(thread.getId(), "user.message", userMessage);
+        Map<String, Object> persistedUserData = new LinkedHashMap<>();
+        persistedUserData.put("content", userMessage.text());
+        persistedUserData.put("turnId", turnId);
+        if (actorUsername != null && !actorUsername.isBlank()) {
+            persistedUserData.put("authorId", actorUsername);
+        }
+        if (!msgAttachments.isEmpty()) {
+            persistedUserData.put("attachments", msgAttachments);
+        }
+        eventStore.appendEvent(thread.getId(), userMsgId, "user.message", persistedUserData);
         liveTurns.put(thread.getId(), new LiveTurnState(turnId, now));
         emitThreadEvent(thread.getId(), Map.of("kind", "turn.start", "turnId", turnId, "startedAt", now));
         emitThreadEvent(thread.getId(), Map.of("kind", "user.message", "message", userMessage));
@@ -328,33 +343,17 @@ public class ThreadCoordinatorService {
 
     public Map<String, Object> buildSnapshot(String threadId) {
         List<JsonNode> events = eventStore.readEvents(threadId);
-        List<RuntimeModels.ChatMessage> messages = new ArrayList<>();
-        Map<String, RuntimeModels.ToolActivity> activitiesById = new LinkedHashMap<>();
-
-        for (JsonNode env : events) {
-            String type = env.path("type").asText("");
-            JsonNode data = env.get("data");
-            if (data == null || data.isNull()) {
-                continue;
-            }
-            try {
-                if ("user.message".equals(type) || "assistant.message".equals(type)) {
-                    messages.add(objectMapper.treeToValue(data, RuntimeModels.ChatMessage.class));
-                } else if ("tool.start".equals(type) || "tool.complete".equals(type)) {
-                    RuntimeModels.ToolActivity act = objectMapper.treeToValue(data, RuntimeModels.ToolActivity.class);
-                    activitiesById.put(act.id(), act);
-                }
-            } catch (Exception ignored) {
-                // skip malformed historical event
-            }
-        }
+        WorkspaceModels.ThreadMeta meta = store.findThread(threadId).orElse(null);
+        boolean running = isRunning(threadId);
+        SessionEventProjector.ProjectedHistory history = SessionEventProjector.projectHistory(
+                events, meta, running, objectMapper
+        );
 
         Map<String, Object> snap = new LinkedHashMap<>();
         snap.put("kind", "snapshot");
-        snap.put("messages", messages);
-        snap.put("activities", new ArrayList<>(activitiesById.values()));
-        snap.put("subagents", List.of());
-        boolean running = isRunning(threadId);
+        snap.put("messages", history.messages());
+        snap.put("activities", history.activities());
+        snap.put("subagents", history.subagents());
         snap.put("running", running);
 
         LiveTurnState live = liveTurns.get(threadId);
@@ -368,14 +367,17 @@ public class ThreadCoordinatorService {
             ));
         }
 
-        WorkspaceModels.ThreadMeta meta = store.findThread(threadId).orElse(null);
-        if (meta != null) {
-            if (meta.getContextUsage() != null) {
-                snap.put("contextUsage", meta.getContextUsage());
-            }
-            if (meta.getRuntimeStats() != null) {
-                snap.put("runtimeStats", meta.getRuntimeStats());
-            }
+        WorkspaceModels.ContextUsage contextUsage = (meta != null && meta.getContextUsage() != null)
+                ? meta.getContextUsage()
+                : history.contextUsage();
+        if (contextUsage != null) {
+            snap.put("contextUsage", contextUsage);
+        }
+        if (meta != null && meta.getRuntimeStats() != null) {
+            snap.put("runtimeStats", meta.getRuntimeStats());
+        }
+        if (history.lastError() != null && !history.lastError().isBlank()) {
+            snap.put("error", history.lastError());
         }
 
         PendingApproval pending = pendingPermissions.get(threadId);
@@ -451,15 +453,74 @@ public class ThreadCoordinatorService {
                 }
             }
             case "assistant.message" -> {
-                eventStore.appendEvent(threadId, "assistant.message", event.get("message"));
+                if (event.get("message") instanceof RuntimeModels.ChatMessage msg) {
+                    Map<String, Object> persisted = new LinkedHashMap<>();
+                    persisted.put("messageId", msg.id());
+                    persisted.put("content", msg.text() != null ? msg.text() : "");
+                    if (msg.reasoning() != null && !msg.reasoning().isEmpty()) {
+                        persisted.put("reasoningText", msg.reasoning());
+                    } else if (live != null && !live.reasoning.isEmpty()) {
+                        persisted.put("reasoningText", live.reasoning.toString());
+                    }
+                    if (msg.turnId() != null && !msg.turnId().isEmpty()) {
+                        persisted.put("turnId", msg.turnId());
+                    }
+                    if (msg.attachments() != null && !msg.attachments().isEmpty()) {
+                        persisted.put("attachments", msg.attachments());
+                    }
+                    eventStore.appendEvent(threadId, "assistant.message", persisted);
+                } else {
+                    eventStore.appendEvent(threadId, "assistant.message", event.get("message"));
+                }
                 if (live != null) {
                     live.text.setLength(0);
                     live.reasoning.setLength(0);
                 }
             }
-            case "tool.start" -> eventStore.appendEvent(threadId, "tool.start", event.get("activity"));
-            case "tool.complete" -> eventStore.appendEvent(threadId, "tool.complete", event.get("activity"));
+            case "tool.start" -> {
+                if (event.get("activity") instanceof RuntimeModels.ToolActivity act) {
+                    Map<String, Object> persisted = new LinkedHashMap<>();
+                    persisted.put("toolCallId", act.id());
+                    persisted.put("toolName", act.toolName() != null ? act.toolName() : "tool");
+                    if (act.args() != null) {
+                        persisted.put("arguments", parseArgsOrRaw(act.args()));
+                    }
+                    if (act.turnId() != null && !act.turnId().isEmpty()) {
+                        persisted.put("turnId", act.turnId());
+                    }
+                    eventStore.appendEvent(threadId, "tool.execution_start", persisted);
+                } else {
+                    eventStore.appendEvent(threadId, "tool.execution_start", event.get("activity"));
+                }
+            }
+            case "tool.complete" -> {
+                if (event.get("activity") instanceof RuntimeModels.ToolActivity act) {
+                    boolean ok = !"error".equalsIgnoreCase(act.status());
+                    Map<String, Object> persisted = new LinkedHashMap<>();
+                    persisted.put("toolCallId", act.id());
+                    persisted.put("toolName", act.toolName() != null ? act.toolName() : "tool");
+                    persisted.put("success", ok);
+                    if (act.result() != null) {
+                        if (ok) {
+                            persisted.put("result", Map.of("content", act.result()));
+                        } else {
+                            persisted.put("error", Map.of("message", act.result()));
+                        }
+                    }
+                    if (act.turnId() != null && !act.turnId().isEmpty()) {
+                        persisted.put("turnId", act.turnId());
+                    }
+                    eventStore.appendEvent(threadId, "tool.execution_complete", persisted);
+                } else {
+                    eventStore.appendEvent(threadId, "tool.execution_complete", event.get("activity"));
+                }
+            }
+            case "error" -> {
+                Object msgObj = event.get("message");
+                eventStore.appendEvent(threadId, "session.error", Map.of("message", msgObj != null ? String.valueOf(msgObj) : "执行失败"));
+            }
             case "turn.end" -> {
+                eventStore.appendEvent(threadId, "session.idle", Map.of("aborted", false));
                 liveTurns.remove(threadId);
                 notifyShellChanged();
             }
@@ -468,6 +529,17 @@ public class ThreadCoordinatorService {
             }
         }
         emitThreadEvent(threadId, event);
+    }
+
+    private Object parseArgsOrRaw(String args) {
+        if (args == null || args.isBlank()) {
+            return Map.of();
+        }
+        try {
+            return objectMapper.readValue(args, Object.class);
+        } catch (Exception ignored) {
+            return args;
+        }
     }
 
     private CompletableFuture<String> requestPermission(String threadId, RuntimeModels.PermissionRequest request) {

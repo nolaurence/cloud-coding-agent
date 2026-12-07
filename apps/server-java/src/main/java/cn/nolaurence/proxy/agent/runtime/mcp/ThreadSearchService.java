@@ -45,7 +45,11 @@ public class ThreadSearchService {
                     && thread.getTitle().toLowerCase(Locale.ROOT).contains(q);
             String snippet = null;
             for (JsonNode ev : eventStore.readEvents(thread.getId())) {
-                String text = ev.path("data").path("text").asText("");
+                JsonNode data = ev.path("data");
+                String text = data.path("content").asText("");
+                if (text.isEmpty()) {
+                    text = data.path("text").asText("");
+                }
                 if (text.isEmpty()) {
                     continue;
                 }

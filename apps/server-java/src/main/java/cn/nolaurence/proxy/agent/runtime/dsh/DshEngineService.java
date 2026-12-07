@@ -5,6 +5,7 @@ import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
 import cn.nolaurence.proxy.agent.runtime.AgentSession;
 import cn.nolaurence.proxy.agent.runtime.RuntimeStateSnapshotService;
+import cn.nolaurence.proxy.agent.runtime.SessionEventProjector;
 import cn.nolaurence.proxy.agent.runtime.ThreadEventStoreService;
 import cn.nolaurence.proxy.agent.runtime.gateway.LlmGatewayService;
 import com.fasterxml.jackson.databind.JsonNode;
@@ -80,17 +81,7 @@ public class DshEngineService {
             return new RuntimeModels.DshTrajectoryPage(List.of(), false, false, revision, Boolean.TRUE);
         }
 
-        List<RuntimeModels.DshTrajectoryEvent> all = new ArrayList<>(rawEvents.size());
-        long seq = 0;
-        for (JsonNode ev : rawEvents) {
-            seq++;
-            all.add(new RuntimeModels.DshTrajectoryEvent(
-                    seq,
-                    System.currentTimeMillis(),
-                    ev.path("type").asText("event"),
-                    ev.get("data")
-            ));
-        }
+        List<RuntimeModels.DshTrajectoryEvent> all = SessionEventProjector.projectCodexTrajectoryEvents(rawEvents, objectMapper);
 
         List<RuntimeModels.DshTrajectoryEvent> filtered = new ArrayList<>();
         for (RuntimeModels.DshTrajectoryEvent ev : all) {

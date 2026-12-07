@@ -40,18 +40,23 @@ public class ThreadEventStoreService {
 
     @Transactional
     public void appendEvent(String threadId, String eventType, Object eventPayload) {
+        appendEvent(threadId, UUID.randomUUID().toString(), eventType, eventPayload);
+    }
+
+    @Transactional
+    public void appendEvent(String threadId, String eventId, String eventType, Object eventPayload) {
         try {
-            String eventId = UUID.randomUUID().toString();
+            String effectiveEventId = (eventId == null || eventId.isBlank()) ? UUID.randomUUID().toString() : eventId;
             String occurredAt = Instant.now().toString();
             long seq = nextSequence(threadId);
             Map<String, Object> envelope = Map.of(
-                    "id", eventId,
+                    "id", effectiveEventId,
                     "type", eventType,
                     "timestamp", occurredAt,
                     "data", eventPayload
             );
             String json = objectMapper.writeValueAsString(envelope);
-            mapper.insertIgnoreBatch(List.of(new ThreadEventEntity(threadId, eventId, seq, eventType, occurredAt, json)));
+            mapper.insertIgnoreBatch(List.of(new ThreadEventEntity(threadId, effectiveEventId, seq, eventType, occurredAt, json)));
         } catch (Exception ex) {
             throw new IllegalStateException("持久化会话事件失败: " + ex.getMessage(), ex);
         }

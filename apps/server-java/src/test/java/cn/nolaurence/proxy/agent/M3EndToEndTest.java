@@ -65,7 +65,8 @@ class M3EndToEndTest {
         assertThat((List<?>) snap.get("messages")).hasSize(1);
 
         RuntimeModels.DshTrajectoryPage page = dshEngine.readTrajectoryPage(thread.getId(), null, null, 50, null);
-        assertThat(page.events()).hasSize(1);
+        assertThat(page.events()).extracting(RuntimeModels.DshTrajectoryEvent::type)
+                .containsExactly("turn/start", "user/message");
 
         WorkspaceModels.ThreadMeta forked = coordinator.forkThread(thread, "admin");
         assertThat(forked.getTitle()).contains("（分叉）");
