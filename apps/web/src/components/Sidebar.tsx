@@ -262,7 +262,7 @@ export function Sidebar({
           type="button"
           aria-current={location.pathname === "/bot" ? "page" : undefined}
           className={cn(
-            "flex h-8 w-full items-center justify-center gap-1.5 rounded-md border px-2.5 text-[13px] font-medium transition-colors",
+            "flex h-8 w-full items-center justify-start gap-1.5 rounded-md border px-2 text-left text-[13px] font-medium transition-colors",
             location.pathname === "/bot"
               ? "border-border bg-sidebar-row-active text-sidebar-foreground"
               : "border-transparent bg-transparent text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
