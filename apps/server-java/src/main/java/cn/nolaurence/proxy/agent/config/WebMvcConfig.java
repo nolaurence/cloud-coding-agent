@@ -5,6 +5,7 @@ import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.web.servlet.config.annotation.CorsRegistry;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
+import org.springframework.web.servlet.config.annotation.ViewControllerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
 import org.springframework.web.servlet.resource.PathResourceResolver;
 
@@ -30,34 +31,59 @@ public class WebMvcConfig implements WebMvcConfigurer {
     }
 
     @Override
+    public void addViewControllers(ViewControllerRegistry registry) {
+        Path indexFile = properties.webDistPath().resolve("index.html");
+        if (Files.isRegularFile(indexFile)) {
+            registry.addViewController("/").setViewName("forward:/index.html");
+        }
+    }
+
+    @Override
     public void addResourceHandlers(ResourceHandlerRegistry registry) {
         Path novncRoot = properties.novncRootPath();
         if (Files.isDirectory(novncRoot)) {
             registry.addResourceHandler("/novnc/**")
-                    .addResourceLocations(novncRoot.toUri().toString());
+                    .addResourceLocations(ensureTrailingSlash(novncRoot.toUri().toString()));
         }
 
         Path webDist = properties.webDistPath();
         if (Files.isDirectory(webDist)) {
-            String location = webDist.toUri().toString();
+            String location = ensureTrailingSlash(webDist.toUri().toString());
+            Path indexFile = webDist.resolve("index.html");
             registry.addResourceHandler("/**")
                     .addResourceLocations(location)
                     .resourceChain(true)
                     .addResolver(new PathResourceResolver() {
                         @Override
                         protected Resource getResource(String resourcePath, Resource locationRes) throws IOException {
-                            if (resourcePath.startsWith("api/") || resourcePath.equals("api")
-                                    || resourcePath.startsWith("ws/") || resourcePath.equals("ws")) {
+                            String normalized = resourcePath == null ? "" : resourcePath.replaceFirst("^/+", "");
+                            if (normalized.equals("api") || normalized.startsWith("api/")
+                                    || normalized.equals("ws") || normalized.startsWith("ws/")
+                                    || normalized.equals("browser-vnc") || normalized.startsWith("browser-vnc/")) {
                                 return null;
                             }
-                            Resource requested = locationRes.createRelative(resourcePath);
-                            if (requested.exists() && requested.isReadable()) {
-                                return requested;
+                            if (!normalized.isEmpty()) {
+                                Resource requested = locationRes.createRelative(normalized);
+                                if (requested.exists() && requested.isReadable() && isRegularFile(requested)) {
+                                    return requested;
+                                }
                             }
-                            Path indexFile = webDist.resolve("index.html");
                             return Files.isRegularFile(indexFile) ? new FileSystemResource(indexFile) : null;
                         }
                     });
         }
     }
+
+    private static boolean isRegularFile(Resource resource) {
+        try {
+            return resource.isFile() && resource.getFile().isFile();
+        } catch (IOException ex) {
+            return true;
+        }
+    }
+
+    private static String ensureTrailingSlash(String uri) {
+        return uri.endsWith("/") ? uri : uri + "/";
+    }
 }
+

@@ -5,6 +5,8 @@ import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.servlet.NoHandlerFoundException;
+import org.springframework.web.servlet.resource.NoResourceFoundException;
 
 import java.util.Map;
 
@@ -15,6 +17,12 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> handleApiException(ApiException ex) {
         return ResponseEntity.status(ex.getStatus())
                 .body(Map.of("error", ex.getMessage() != null ? ex.getMessage() : "请求失败"));
+    }
+
+    @ExceptionHandler({NoResourceFoundException.class, NoHandlerFoundException.class})
+    public ResponseEntity<Map<String, String>> handleNotFound(Exception ex) {
+        return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                .body(Map.of("error", "not found"));
     }
 
     @ExceptionHandler(HttpMessageNotReadableException.class)
@@ -36,3 +44,4 @@ public class GlobalExceptionHandler {
                 .body(Map.of("error", message));
     }
 }
+
