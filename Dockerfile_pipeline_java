@@ -1,4 +1,4 @@
-FROM node:22-slim AS cli-deps
+FROM public.ecr.aws/docker/library/node:22-slim AS cli-deps
 WORKDIR /app
 
 COPY package.json package-lock.json ./
@@ -9,7 +9,7 @@ COPY packages/dsh-ui-trajectory/package.json packages/dsh-ui-trajectory/
 # 仅安装锁版本 CLI 运行时（@openai/codex 与 @deepseek-ai/dsh-*），跳过 node-pty 原生编译
 RUN npm ci --ignore-scripts --no-audit --no-fund
 
-FROM node:22-slim
+FROM public.ecr.aws/docker/library/node:22-slim
 WORKDIR /app
 
 ENV PORT=8787
