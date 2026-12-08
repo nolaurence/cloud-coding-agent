@@ -94,14 +94,22 @@ public class ThreadCoordinatorService {
     public List<String> runningThreadIds() {
         List<String> ids = new ArrayList<>();
         for (Map.Entry<String, AgentSession> entry : activeSessions.entrySet()) {
-            if (entry.getValue().isRunning()) {
+            if (entry.getValue().isRunning() || liveTurns.containsKey(entry.getKey())) {
                 ids.add(entry.getKey());
+            }
+        }
+        for (String id : liveTurns.keySet()) {
+            if (!ids.contains(id)) {
+                ids.add(id);
             }
         }
         return ids;
     }
 
     public boolean isRunning(String threadId) {
+        if (liveTurns.containsKey(threadId)) {
+            return true;
+        }
         AgentSession session = activeSessions.get(threadId);
         return session != null && session.isRunning();
     }
@@ -278,11 +286,31 @@ public class ThreadCoordinatorService {
         emitThreadEvent(thread.getId(), Map.of("kind", "user.message", "message", userMessage));
         notifyShellChanged();
 
-        AgentSession session = ensureActiveSession(thread, project);
+        AgentSession session;
+        try {
+            session = ensureActiveSession(thread, project);
+        } catch (Exception ex) {
+            liveTurns.remove(thread.getId());
+            String errMsg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "启动对话引擎失败";
+            eventStore.appendEvent(thread.getId(), "session.error", Map.of("message", errMsg));
+            eventStore.appendEvent(thread.getId(), "session.idle", Map.of("aborted", false));
+            emitThreadEvent(thread.getId(), Map.of("kind", "error", "message", errMsg));
+            emitThreadEvent(thread.getId(), Map.of("kind", "turn.end", "turnId", turnId));
+            notifyShellChanged();
+            throw ex;
+        }
         session.sendTurn(turnId, input).whenComplete((res, err) -> {
             if (err != null) {
                 liveTurns.remove(thread.getId());
-                emitThreadEvent(thread.getId(), Map.of("kind", "error", "message", err.getMessage() != null ? err.getMessage() : "执行失败"));
+                Throwable cause = err;
+                while (cause.getCause() != null && (cause instanceof java.util.concurrent.CompletionException
+                        || cause instanceof java.util.concurrent.ExecutionException)) {
+                    cause = cause.getCause();
+                }
+                String errMsg = cause.getMessage() != null && !cause.getMessage().isBlank() ? cause.getMessage() : "执行失败";
+                eventStore.appendEvent(thread.getId(), "session.error", Map.of("message", errMsg));
+                eventStore.appendEvent(thread.getId(), "session.idle", Map.of("aborted", false));
+                emitThreadEvent(thread.getId(), Map.of("kind", "error", "message", errMsg));
                 emitThreadEvent(thread.getId(), Map.of("kind", "turn.end", "turnId", turnId));
                 notifyShellChanged();
             }
@@ -329,9 +357,16 @@ public class ThreadCoordinatorService {
 
     public void updateActiveSessionModel(String threadId, SettingsModels.ModelRef model) {
         AgentSession session = activeSessions.get(threadId);
-        if (session != null) {
-            session.updateModel(model);
+        if (session == null) {
+            return;
         }
+        if (!session.isRunning()) {
+            // 切换模型/提供方时重建引擎会话（下次发消息自动从快照 resume），确保新 provider/gateway 生效
+            activeSessions.remove(threadId, session);
+            session.close();
+            return;
+        }
+        session.updateModel(model);
     }
 
     public void updateActiveSessionPermission(String threadId, String permissionMode) {

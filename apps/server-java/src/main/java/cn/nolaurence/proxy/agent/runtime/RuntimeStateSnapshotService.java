@@ -120,6 +120,25 @@ public class RuntimeStateSnapshotService {
         return fileCount[0] == 0 ? null : baos.toByteArray();
     }
 
+    public boolean hasTopLevelEntry(byte[] snapshot, String topDir) {
+        if (snapshot == null || snapshot.length == 0 || topDir == null || topDir.isBlank()) {
+            return false;
+        }
+        String prefix = topDir.endsWith("/") ? topDir : topDir + "/";
+        try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(snapshot))) {
+            ZipEntry entry;
+            while ((entry = zis.getNextEntry()) != null) {
+                String name = entry.getName();
+                if (name != null && (name.equals(topDir) || name.startsWith(prefix))) {
+                    return true;
+                }
+            }
+        } catch (IOException ignored) {
+            return false;
+        }
+        return false;
+    }
+
     public int unpackDirectory(byte[] snapshot, Path targetDir) {
         if (snapshot == null || snapshot.length == 0) {
             return 0;

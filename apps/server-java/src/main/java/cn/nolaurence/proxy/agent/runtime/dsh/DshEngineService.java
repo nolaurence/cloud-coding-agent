@@ -7,9 +7,9 @@ import cn.nolaurence.proxy.agent.runtime.AgentSession;
 import cn.nolaurence.proxy.agent.runtime.RuntimeStateSnapshotService;
 import cn.nolaurence.proxy.agent.runtime.SessionEventProjector;
 import cn.nolaurence.proxy.agent.runtime.ThreadEventStoreService;
-import cn.nolaurence.proxy.agent.runtime.gateway.LlmGatewayService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.fasterxml.jackson.databind.node.ArrayNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -23,8 +23,9 @@ import java.io.OutputStreamWriter;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
+import java.util.Deque;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -33,6 +34,7 @@ import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.stream.Stream;
 
 /**
  * 对应 apps/server/src/dsh/dshClient.ts + dshEvents.ts + dshTrajectory.ts，
@@ -42,23 +44,21 @@ import java.util.concurrent.atomic.AtomicLong;
 public class DshEngineService {
 
     private static final Logger log = LoggerFactory.getLogger(DshEngineService.class);
+    private static final int STDERR_TAIL_LINES = 20;
 
     private final ObjectMapper objectMapper;
     private final DshConfigGenerator configGenerator;
-    private final LlmGatewayService gatewayService;
     private final RuntimeStateSnapshotService snapshotService;
     private final ThreadEventStoreService eventStoreService;
 
     public DshEngineService(
             ObjectMapper objectMapper,
             DshConfigGenerator configGenerator,
-            LlmGatewayService gatewayService,
             RuntimeStateSnapshotService snapshotService,
             ThreadEventStoreService eventStoreService
     ) {
         this.objectMapper = objectMapper;
         this.configGenerator = configGenerator;
-        this.gatewayService = gatewayService;
         this.snapshotService = snapshotService;
         this.eventStoreService = eventStoreService;
     }
@@ -111,56 +111,105 @@ public class DshEngineService {
         return new RuntimeModels.DshTrajectoryPage(page, hasMoreBefore, hasMoreAfter, revision, null);
     }
 
+    private static boolean hasDshSession(Path homeDir, String sessionId) {
+        Path sessionsRoot = homeDir.resolve("sessions");
+        if (!Files.isDirectory(sessionsRoot)) {
+            return false;
+        }
+        try (Stream<Path> workspaces = Files.list(sessionsRoot)) {
+            return workspaces.anyMatch(dir -> Files.isDirectory(dir) && Files.exists(dir.resolve(sessionId)));
+        } catch (IOException ignored) {
+            return false;
+        }
+    }
+
+    private static String extractTextBlocks(JsonNode contentNode) {
+        if (contentNode == null || !contentNode.isArray()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode block : contentNode) {
+            if ("text".equals(block.path("type").asText(""))) {
+                sb.append(block.path("text").asText(""));
+            }
+        }
+        return sb.toString();
+    }
+
+    private static String extractReasoningBlocks(JsonNode contentNode) {
+        if (contentNode == null || !contentNode.isArray()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (JsonNode block : contentNode) {
+            if ("reasoning".equals(block.path("type").asText(""))) {
+                sb.append(block.path("text").asText(""));
+            }
+        }
+        return sb.toString();
+    }
+
     private final class DshSession implements AgentSession {
         private final SessionStartOptions options;
         private final Path tempHome;
+        private final Path cwdPath;
         private final AtomicBoolean running = new AtomicBoolean(false);
         private final AtomicBoolean closing = new AtomicBoolean(false);
         private final AtomicLong rpcId = new AtomicLong(0);
         private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
+        private final Deque<String> stderrTail = new ArrayDeque<>();
+        private final Map<String, String> toolNamesByCallId = new ConcurrentHashMap<>();
 
         private volatile Process process;
         private volatile BufferedWriter stdin;
-        private volatile LlmGatewayService.GatewayHandle gateway;
-        private volatile String nativeSessionId;
         private volatile String activeTurnId;
         private volatile String activeMessageId;
         private volatile SettingsModels.ModelRef currentModel;
         private volatile String permissionMode;
+        private volatile boolean snapshotLoaded = false;
 
         DshSession(SessionStartOptions options) {
             this.options = options;
             this.tempHome = snapshotService.tempHome("dsh", options.threadId());
+            this.cwdPath = Path.of(options.cwd()).toAbsolutePath().normalize();
             this.currentModel = options.model();
-            this.permissionMode = options.permissionMode() != null ? options.permissionMode() : "auto";
+            this.permissionMode = options.permissionMode() != null ? options.permissionMode() : "full";
             spawnRuntime();
         }
 
         private synchronized void spawnRuntime() {
+            SettingsModels.ModelProviderConfig provider = options.provider();
+            if (provider == null || provider.baseUrl() == null || provider.baseUrl().isBlank()) {
+                throw new IllegalArgumentException("DSH 引擎需要选择已配置的自定义模型服务，不能使用 Codex 内置模型");
+            }
+            if ("azure".equalsIgnoreCase(provider.type())) {
+                throw new IllegalArgumentException("DSH 引擎暂不支持 Azure 模型提供方，请改用 OpenAI 兼容或 Anthropic 提供方");
+            }
+            if (currentModel == null || currentModel.modelId() == null || currentModel.modelId().isBlank()) {
+                throw new IllegalArgumentException("DSH 会话需要指定模型");
+            }
+
             try {
                 Files.createDirectories(tempHome);
-                ThreadRuntimeStateEntity saved = snapshotService.readState(options.threadId());
-                if (saved != null && "dsh".equals(saved.getRuntime())) {
-                    snapshotService.unpackDirectory(saved.getSnapshot(), tempHome);
-                    this.nativeSessionId = saved.getNativeThreadId();
-                }
-
-                String gwUrl = "";
-                String gwToken = "";
-                if (options.provider() != null && options.provider().baseUrl() != null && !options.provider().baseUrl().isBlank()) {
-                    this.gateway = gatewayService.startGateway(options.provider());
-                    gwUrl = gateway.baseUrl();
-                    gwToken = gateway.token();
+                Files.createDirectories(cwdPath);
+                if (!snapshotLoaded) {
+                    ThreadRuntimeStateEntity saved = snapshotService.readState(options.threadId());
+                    if (saved != null && "dsh".equals(saved.getRuntime())
+                            && saved.getSnapshot() != null && saved.getSnapshot().length > 0) {
+                        Path unpackTarget = snapshotService.hasTopLevelEntry(saved.getSnapshot(), "sessions")
+                                ? tempHome
+                                : tempHome.resolve("sessions");
+                        snapshotService.unpackDirectory(saved.getSnapshot(), unpackTarget);
+                    }
+                    snapshotLoaded = true;
                 }
 
                 Path patchFile = configGenerator.prepareHomeAndPatch(
                         tempHome,
-                        options.cwd(),
+                        cwdPath.toString(),
                         permissionMode,
-                        options.provider(),
+                        provider,
                         currentModel,
-                        gwUrl,
-                        gwToken,
                         options.settings() != null ? options.settings().getMcpServers() : List.of()
                 );
 
@@ -171,39 +220,70 @@ public class DshEngineService {
                 cmd.add(patchFile.toString());
 
                 ProcessBuilder pb = new ProcessBuilder(cmd);
-                pb.directory(Path.of(options.cwd()).toFile());
-                pb.environment().put("DSH_HOME", tempHome.toString());
+                pb.directory(cwdPath.toFile());
+                Map<String, String> env = pb.environment();
+                env.put("DSH_HOME", tempHome.toString());
+                env.put("HOME", tempHome.toString());
+                env.put("USERPROFILE", tempHome.toString());
+                env.putAll(configGenerator.buildRuntimeCredentials(provider));
 
+                synchronized (stderrTail) {
+                    stderrTail.clear();
+                }
                 this.closing.set(false);
-                this.process = pb.start();
-                this.stdin = new BufferedWriter(new OutputStreamWriter(process.getOutputStream(), StandardCharsets.UTF_8));
-                startReadLoop();
+                Process started = pb.start();
+                this.process = started;
+                this.stdin = new BufferedWriter(new OutputStreamWriter(started.getOutputStream(), StandardCharsets.UTF_8));
+                startStderrLoop(started);
+                startReadLoop(started);
+                startExitWatcher(started);
 
                 ObjectNode initParams = objectMapper.createObjectNode();
-                initParams.put("cwd", options.cwd());
-                if (options.provider() != null) {
-                    initParams.put("provider", DshConfigGenerator.ROUTE_ID);
-                }
-                if (currentModel != null && currentModel.modelId() != null) {
-                    initParams.put("model", currentModel.modelId());
-                }
-                JsonNode initRes = rpcRequest("initialize", initParams).get(30, TimeUnit.SECONDS);
-                if (nativeSessionId != null && !nativeSessionId.isBlank()) {
+                initParams.put("cwd", cwdPath.toString());
+                initParams.put("provider", DshConfigGenerator.ROUTE_ID);
+                initParams.put("model", currentModel.modelId());
+                rpcRequest("initialize", initParams).get(30, TimeUnit.SECONDS);
+
+                // 只有 DSH 原生会话目录真正落盘时才发 session/resume；首次会话由 session/prompt 创建
+                if (hasDshSession(tempHome, options.threadId())) {
                     ObjectNode resumeParams = objectMapper.createObjectNode();
-                    resumeParams.put("sessionId", nativeSessionId);
+                    resumeParams.put("sessionId", options.threadId());
                     rpcRequest("session/resume", resumeParams).get(15, TimeUnit.SECONDS);
-                } else {
-                    this.nativeSessionId = initRes.path("sessionId").asText(options.threadId());
                 }
             } catch (Exception ex) {
                 destroyProcess();
-                throw new IllegalStateException("启动 DSH 运行时失败: " + ex.getMessage(), ex);
+                String detail = unwrapMessage(ex);
+                throw new IllegalStateException("启动 DSH 运行时失败: " + (detail != null && !detail.isBlank() ? detail : ex.getClass().getSimpleName()), ex);
             }
         }
 
-        private void startReadLoop() {
+        private void startStderrLoop(Process proc) {
+            Thread stderrReader = new Thread(() -> {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getErrorStream(), StandardCharsets.UTF_8))) {
+                    String line;
+                    while ((line = br.readLine()) != null) {
+                        if (line.isBlank()) {
+                            continue;
+                        }
+                        synchronized (stderrTail) {
+                            if (stderrTail.size() >= STDERR_TAIL_LINES) {
+                                stderrTail.removeFirst();
+                            }
+                            stderrTail.addLast(line);
+                        }
+                        log.debug("[dsh:{} stderr] {}", options.threadId(), line);
+                    }
+                } catch (IOException ignored) {
+                    // process exited
+                }
+            }, "cca-dsh-stderr-" + options.threadId());
+            stderrReader.setDaemon(true);
+            stderrReader.start();
+        }
+
+        private void startReadLoop(Process proc) {
             Thread stdoutReader = new Thread(() -> {
-                try (BufferedReader br = new BufferedReader(new InputStreamReader(process.getInputStream(), StandardCharsets.UTF_8))) {
+                try (BufferedReader br = new BufferedReader(new InputStreamReader(proc.getInputStream(), StandardCharsets.UTF_8))) {
                     String line;
                     while ((line = br.readLine()) != null) {
                         if (closing.get() || line.isBlank()) {
@@ -214,8 +294,7 @@ public class DshEngineService {
                     }
                 } catch (Exception ex) {
                     if (!closing.get()) {
-                        running.set(false);
-                        options.eventSink().accept(Map.of("kind", "error", "message", "DSH 运行时断开: " + ex.getMessage()));
+                        failTransport("DSH 运行时断开: " + unwrapMessage(ex));
                     }
                 }
             }, "cca-dsh-stdout-" + options.threadId());
@@ -223,17 +302,71 @@ public class DshEngineService {
             stdoutReader.start();
         }
 
+        private void startExitWatcher(Process proc) {
+            Thread watcher = new Thread(() -> {
+                try {
+                    int code = proc.waitFor();
+                    if (!closing.get() && proc == this.process) {
+                        String tail = readStderrSummary();
+                        String msg = "DSH 运行时进程已退出 (code=" + code + ")" + (tail.isEmpty() ? "" : ": " + tail);
+                        failTransport(msg);
+                    }
+                } catch (InterruptedException ex) {
+                    Thread.currentThread().interrupt();
+                }
+            }, "cca-dsh-exit-" + options.threadId());
+            watcher.setDaemon(true);
+            watcher.start();
+        }
+
+        private String readStderrSummary() {
+            synchronized (stderrTail) {
+                if (stderrTail.isEmpty()) {
+                    return "";
+                }
+                // 优先取最后 5 行，便于定位报错
+                List<String> lines = new ArrayList<>(stderrTail);
+                int from = Math.max(0, lines.size() - 5);
+                return String.join(" | ", lines.subList(from, lines.size()));
+            }
+        }
+
+        private void failTransport(String message) {
+            IllegalStateException err = new IllegalStateException(message);
+            for (CompletableFuture<JsonNode> fut : pending.values()) {
+                fut.completeExceptionally(err);
+            }
+            pending.clear();
+            if (running.compareAndSet(true, false)) {
+                String endedTurn = activeTurnId != null ? activeTurnId : "turn";
+                activeTurnId = null;
+                options.eventSink().accept(Map.of("kind", "error", "message", message));
+                options.eventSink().accept(Map.of("kind", "turn.end", "turnId", endedTurn));
+            }
+        }
+
         private void handleMessage(JsonNode msg) {
             if (msg.has("method") && msg.get("method").isTextual()) {
                 String method = msg.get("method").asText();
                 JsonNode params = msg.path("params");
                 if ("session.event".equals(method)) {
-                    projectDshEvent(params);
+                    String notifSessionId = params.path("sessionId").asText("");
+                    if (notifSessionId.isEmpty() || options.threadId().equals(notifSessionId)) {
+                        JsonNode ev = params.has("event") && params.get("event").isObject()
+                                ? params.get("event")
+                                : params;
+                        projectDshEvent(ev);
+                    }
                 } else if ("session.status".equals(method)) {
+                    String notifSessionId = params.path("sessionId").asText("");
                     String status = params.path("status").asText("");
-                    if ("idle".equals(status) && running.compareAndSet(true, false)) {
+                    if ((notifSessionId.isEmpty() || options.threadId().equals(notifSessionId))
+                            && "idle".equals(status)
+                            && running.compareAndSet(true, false)) {
+                        String endedTurn = activeTurnId != null ? activeTurnId : "turn";
+                        activeTurnId = null;
                         persistSnapshot();
-                        options.eventSink().accept(Map.of("kind", "turn.end", "turnId", activeTurnId != null ? activeTurnId : "turn"));
+                        options.eventSink().accept(Map.of("kind", "turn.end", "turnId", endedTurn));
                     }
                 }
                 return;
@@ -242,7 +375,8 @@ public class DshEngineService {
                 CompletableFuture<JsonNode> fut = pending.remove(msg.get("id").asLong());
                 if (fut != null) {
                     if (msg.has("error") && !msg.get("error").isNull()) {
-                        fut.completeExceptionally(new IllegalStateException(msg.path("error").path("message").asText("DSH RPC error")));
+                        fut.completeExceptionally(new IllegalStateException(
+                                msg.path("error").path("message").asText("DSH RPC error")));
                     } else {
                         fut.complete(msg.path("result"));
                     }
@@ -255,6 +389,27 @@ public class DshEngineService {
             JsonNode data = ev.path("data");
             String turnId = activeTurnId != null ? activeTurnId : "turn";
             switch (type) {
+                case "assistant/chunk" -> {
+                    JsonNode chunk = data.path("chunk");
+                    String chunkType = chunk.path("type").asText("");
+                    String msgId = "step-" + data.path("turn").asText("0") + "-" + data.path("step").asText("0");
+                    activeMessageId = msgId;
+                    if ("text-delta".equals(chunkType)) {
+                        String delta = chunk.path("text").asText("");
+                        if (!delta.isEmpty()) {
+                            options.eventSink().accept(Map.of(
+                                    "kind", "assistant.delta", "messageId", msgId, "turnId", turnId, "delta", delta
+                            ));
+                        }
+                    } else if ("reasoning-delta".equals(chunkType)) {
+                        String delta = chunk.path("text").asText("");
+                        if (!delta.isEmpty()) {
+                            options.eventSink().accept(Map.of(
+                                    "kind", "assistant.reasoning_delta", "messageId", msgId, "turnId", turnId, "delta", delta
+                            ));
+                        }
+                    }
+                }
                 case "assistant/delta", "assistant.delta" -> {
                     String delta = data.path("delta").asText(data.path("text").asText(""));
                     if (!delta.isEmpty()) {
@@ -272,29 +427,92 @@ public class DshEngineService {
                     }
                 }
                 case "assistant/message", "assistant.message" -> {
-                    String content = data.path("content").asText(data.path("text").asText(""));
-                    RuntimeModels.ChatMessage msg = new RuntimeModels.ChatMessage(
-                            ensureMessageId(), "assistant", content, null, null, null, false, turnId, System.currentTimeMillis()
-                    );
-                    options.eventSink().accept(Map.of("kind", "assistant.message", "message", msg));
+                    String content;
+                    String reasoning = null;
+                    String msgId;
+                    if (data.has("message") && data.get("message").isObject()) {
+                        JsonNode messageNode = data.get("message");
+                        content = extractTextBlocks(messageNode.path("content"));
+                        String r = extractReasoningBlocks(messageNode.path("content"));
+                        if (!r.isEmpty()) {
+                            reasoning = r;
+                        }
+                        msgId = "step-" + data.path("turn").asText("0") + "-" + data.path("step").asText("0");
+                    } else {
+                        content = data.path("content").asText(data.path("text").asText(""));
+                        msgId = ensureMessageId();
+                    }
+                    if (!content.isEmpty() || (reasoning != null && !reasoning.isEmpty())) {
+                        RuntimeModels.ChatMessage msg = new RuntimeModels.ChatMessage(
+                                msgId, "assistant", content, null, null, reasoning, false, turnId, System.currentTimeMillis()
+                        );
+                        options.eventSink().accept(Map.of("kind", "assistant.message", "message", msg));
+                    }
                     activeMessageId = null;
                 }
                 case "tool/call" -> {
                     String callId = data.path("callId").asText(UUID.randomUUID().toString());
                     String name = data.path("name").asText("tool");
+                    toolNamesByCallId.put(callId, name);
+                    String rawArgs = data.path("arguments").isTextual()
+                            ? data.path("arguments").asText()
+                            : data.path("arguments").toString();
                     RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                            callId, turnId, name, "running", data.path("arguments").toString(), null, null, null, System.currentTimeMillis(), null
+                            callId, turnId, name, "running", rawArgs, null, null, null, System.currentTimeMillis(), null
                     );
                     options.eventSink().accept(Map.of("kind", "tool.start", "activity", act));
                 }
                 case "tool/result" -> {
-                    String callId = data.path("callId").asText(UUID.randomUUID().toString());
-                    String name = data.path("name").asText("tool");
-                    boolean isError = data.path("isError").asBoolean(false);
+                    JsonNode message = data.path("message");
+                    String callId = message.path("toolCallId").asText("");
+                    if (callId.isEmpty()) {
+                        callId = message.path("source").path("callId").asText("");
+                    }
+                    JsonNode toolResultBlock = null;
+                    if (message.path("content").isArray()) {
+                        for (JsonNode block : message.path("content")) {
+                            if ("tool-result".equals(block.path("type").asText(""))) {
+                                toolResultBlock = block;
+                                if (callId.isEmpty()) {
+                                    callId = block.path("toolCallId").asText("");
+                                }
+                                break;
+                            }
+                        }
+                    }
+                    if (callId.isEmpty()) {
+                        callId = data.path("callId").asText(UUID.randomUUID().toString());
+                    }
+                    String name = toolNamesByCallId.remove(callId);
+                    if (name == null || name.isBlank()) {
+                        name = data.path("name").asText("tool");
+                    }
+                    boolean isError = message.path("isError").asBoolean(false)
+                            || data.path("isError").asBoolean(false)
+                            || (data.has("error") && !data.get("error").isNull());
+                    String output;
+                    if (toolResultBlock != null) {
+                        output = extractTextBlocks(toolResultBlock.path("content"));
+                    } else if (message.isObject()) {
+                        output = extractTextBlocks(message.path("content"));
+                    } else {
+                        output = data.path("output").asText(data.toString());
+                    }
+                    if (isError && output.isEmpty() && data.has("error") && data.get("error").isObject()) {
+                        output = data.path("error").path("name").asText("Error")
+                                + ": " + data.path("error").path("code").asText("failed");
+                    }
                     RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                            callId, turnId, name, isError ? "error" : "complete", null, data.path("output").asText(data.toString()), null, null, System.currentTimeMillis(), System.currentTimeMillis()
+                            callId, turnId, name, isError ? "error" : "complete", null, output, null, null, System.currentTimeMillis(), System.currentTimeMillis()
                     );
                     options.eventSink().accept(Map.of("kind", "tool.complete", "activity", act));
+                }
+                case "turn/end" -> {
+                    JsonNode reason = data.path("reason");
+                    if ("error".equals(reason.path("kind").asText(""))) {
+                        String errMsg = reason.path("error").path("message").asText("DeepSeek Harness 回合失败");
+                        options.eventSink().accept(Map.of("kind", "error", "message", errMsg));
+                    }
                 }
                 default -> log.trace("DSH event: {}", type);
             }
@@ -309,12 +527,14 @@ public class DshEngineService {
             req.put("id", id);
             req.put("method", method);
             req.set("params", params != null ? params : objectMapper.createObjectNode());
-            writeLine(req);
+            writeLine(req, id, future);
             return future;
         }
 
-        private synchronized void writeLine(JsonNode node) {
+        private synchronized void writeLine(JsonNode node, long id, CompletableFuture<JsonNode> future) {
             if (closing.get() || stdin == null) {
+                pending.remove(id);
+                future.completeExceptionally(new IllegalStateException("DSH 运行时连接已关闭"));
                 return;
             }
             try {
@@ -322,7 +542,8 @@ public class DshEngineService {
                 stdin.write('\n');
                 stdin.flush();
             } catch (IOException ex) {
-                log.warn("DSH stdin write failed: {}", ex.getMessage());
+                pending.remove(id);
+                future.completeExceptionally(new IllegalStateException("DSH stdin 写入失败: " + ex.getMessage(), ex));
             }
         }
 
@@ -334,35 +555,32 @@ public class DshEngineService {
         }
 
         private void persistSnapshot() {
-            if (nativeSessionId != null) {
-                try {
-                    snapshotService.saveState(options.threadId(), "dsh", nativeSessionId, options.cwd(), tempHome);
-                } catch (Exception ex) {
-                    log.warn("DSH snapshot save failed: {}", ex.getMessage());
-                }
+            try {
+                snapshotService.saveState(options.threadId(), "dsh", options.threadId(), cwdPath.toString(), tempHome.resolve("sessions"));
+            } catch (Exception ex) {
+                log.warn("DSH snapshot save failed: {}", ex.getMessage());
             }
         }
 
-        private void destroyProcess() {
+        private synchronized void destroyProcess() {
             closing.set(true);
             for (CompletableFuture<JsonNode> fut : pending.values()) {
                 fut.cancel(true);
             }
             pending.clear();
-            if (process != null && process.isAlive()) {
-                process.destroy();
+            Process proc = this.process;
+            this.process = null;
+            this.stdin = null;
+            if (proc != null && proc.isAlive()) {
+                proc.destroy();
                 try {
-                    if (!process.waitFor(3, TimeUnit.SECONDS)) {
-                        process.destroyForcibly();
+                    if (!proc.waitFor(3, TimeUnit.SECONDS)) {
+                        proc.destroyForcibly();
                     }
                 } catch (InterruptedException ex) {
                     Thread.currentThread().interrupt();
-                    process.destroyForcibly();
+                    proc.destroyForcibly();
                 }
-            }
-            if (gateway != null) {
-                gateway.close();
-                gateway = null;
             }
         }
 
@@ -389,34 +607,64 @@ public class DshEngineService {
             this.activeTurnId = turnId;
             this.activeMessageId = null;
             this.running.set(true);
+
             ObjectNode params = objectMapper.createObjectNode();
-            params.put("prompt", input.text() != null ? input.text() : "");
-            return rpcRequest("session/prompt", params).thenApply(ignored -> null);
+            params.put("sessionId", options.threadId());
+            ArrayNode blocks = params.putArray("contentBlocks");
+            ObjectNode textBlock = blocks.addObject();
+            textBlock.put("type", "text");
+            textBlock.put("text", input.text() != null ? input.text() : "");
+
+            return rpcRequest("session/prompt", params)
+                    .handle((res, err) -> {
+                        if (err != null) {
+                            running.set(false);
+                            activeTurnId = null;
+                            if (err instanceof RuntimeException re) {
+                                throw re;
+                            }
+                            throw new IllegalStateException(unwrapMessage(err), err);
+                        }
+                        return (Void) null;
+                    });
         }
 
         @Override
         public CompletableFuture<Void> interrupt() {
             // DSH SDK 协议无在途取消：按原版设计回收运行时子进程并保留会话日志续跑
             running.set(false);
+            String endedTurn = activeTurnId != null ? activeTurnId : "turn";
+            activeTurnId = null;
             persistSnapshot();
             destroyProcess();
-            options.eventSink().accept(Map.of("kind", "turn.end", "turnId", activeTurnId != null ? activeTurnId : "turn"));
+            options.eventSink().accept(Map.of("kind", "turn.end", "turnId", endedTurn));
             return CompletableFuture.completedFuture(null);
         }
 
         @Override
         public CompletableFuture<RuntimeModels.ContextCompactionResult> compact() {
-            return CompletableFuture.completedFuture(new RuntimeModels.ContextCompactionResult(0, 0, null));
+            return CompletableFuture.failedFuture(
+                    new IllegalStateException("DeepSeek Harness 运行时暂不支持手动上下文压缩；压缩会在接近上限时自动执行")
+            );
         }
 
         @Override
         public void updateModel(SettingsModels.ModelRef model) {
             this.currentModel = model;
+            // 模型写入 --patch，切模型需重建子进程（下次 sendTurn 自动拉起并 session/resume）
+            if (!running.get()) {
+                persistSnapshot();
+                destroyProcess();
+            }
         }
 
         @Override
         public void updatePermissionMode(String permissionMode) {
             this.permissionMode = permissionMode;
+            if (!running.get()) {
+                persistSnapshot();
+                destroyProcess();
+            }
         }
 
         @Override
@@ -425,5 +673,14 @@ public class DshEngineService {
             persistSnapshot();
             destroyProcess();
         }
+    }
+
+    private static String unwrapMessage(Throwable ex) {
+        Throwable cur = ex;
+        while (cur.getCause() != null && (cur instanceof java.util.concurrent.ExecutionException
+                || cur instanceof java.util.concurrent.CompletionException)) {
+            cur = cur.getCause();
+        }
+        return cur.getMessage() != null ? cur.getMessage() : cur.toString();
     }
 }
