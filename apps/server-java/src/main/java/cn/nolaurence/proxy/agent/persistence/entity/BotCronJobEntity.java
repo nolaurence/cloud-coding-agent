@@ -1,17 +1,33 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "bot_cron_jobs", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class BotCronJobEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column(value = "user_id", updatable = false)
     private String userId;
+    @Entity.Column("name")
     private String name;
+    @Entity.Column("cron_expr")
     private String cronExpr;
+    @Entity.Column("prompt")
     private String prompt;
+    @Entity.Column("enabled")
     private boolean enabled;
+    @Entity.Column("last_run_at")
     private Long lastRunAt;
+    @Entity.Column("last_status")
     private String lastStatus;
+    @Entity.Column("last_error")
     private String lastError;
+    @Entity.Column("next_run_at")
     private Long nextRunAt;
+    @Entity.Column(value = "created_at", updatable = false)
     private long createdAt;
+    @Entity.Column("updated_at")
     private long updatedAt;
 
     public BotCronJobEntity() {

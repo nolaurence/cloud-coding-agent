@@ -1,11 +1,21 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "thread_events", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class ThreadEventEntity {
+    @Entity.Column(value = "thread_id", id = true)
     private String threadId;
+    @Entity.Column(value = "event_id", id = true)
     private String eventId;
+    @Entity.Column("sequence_number")
     private long sequenceNumber;
+    @Entity.Column("event_type")
     private String eventType;
+    @Entity.Column("occurred_at")
     private String occurredAt;
+    @Entity.Column("data")
     private String data;
 
     public ThreadEventEntity() {

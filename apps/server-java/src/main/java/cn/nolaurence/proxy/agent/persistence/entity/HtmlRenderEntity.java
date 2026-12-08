@@ -1,9 +1,17 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "html_renders", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class HtmlRenderEntity {
+    @Entity.Column(value = "thread_id", id = true)
     private String threadId;
+    @Entity.Column(value = "render_id", id = true)
     private String renderId;
+    @Entity.Column("html")
     private String html;
+    @Entity.Column("created_at")
     private long createdAt;
 
     public HtmlRenderEntity() {

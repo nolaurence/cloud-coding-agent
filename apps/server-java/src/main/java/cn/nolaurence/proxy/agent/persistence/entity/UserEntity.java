@@ -1,10 +1,19 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "users", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class UserEntity {
+    @Entity.Column(value = "username", id = true)
     private String username;
+    @Entity.Column("role")
     private String role;
+    @Entity.Column("password_hash")
     private String passwordHash;
+    @Entity.Column("salt")
     private String salt;
+    @Entity.Column(value = "created_at", updatable = false)
     private long createdAt;
 
     public UserEntity() {

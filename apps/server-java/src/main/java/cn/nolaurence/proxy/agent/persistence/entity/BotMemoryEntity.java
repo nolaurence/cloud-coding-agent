@@ -1,21 +1,41 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "bot_memories", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class BotMemoryEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column(value = "user_id", updatable = false)
     private String userId;
+    @Entity.Column("category")
     private String category;
+    @Entity.Column("scope_project_id")
     private String scopeProjectId;
+    @Entity.Column("content")
     private String content;
+    @Entity.Column("tags")
     private String tags;
+    @Entity.Column("source")
     private String source;
+    @Entity.Column("importance")
     private int importance = 3;
+    @Entity.Column("pinned")
     private boolean pinned;
+    @Entity.Column("status")
     private String status = "active";
+    @Entity.Column("superseded_by")
     private String supersededBy;
+    @Entity.Column("expires_at")
     private Long expiresAt;
+    @Entity.Column("access_count")
     private long accessCount;
+    @Entity.Column("last_accessed_at")
     private Long lastAccessedAt;
+    @Entity.Column(value = "created_at", updatable = false)
     private long createdAt;
+    @Entity.Column("updated_at")
     private long updatedAt;
 
     public BotMemoryEntity() {

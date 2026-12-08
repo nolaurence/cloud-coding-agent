@@ -1,9 +1,15 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import cn.nolaurence.proxy.agent.persistence.typehandler.AppSettingsTypeHandler;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
 
+@Entity.Table(value = "settings", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class SettingsEntity {
+    @Entity.Column(value = "id", id = true)
     private int id;
+    @Entity.Column(value = "data", typeHandler = AppSettingsTypeHandler.class)
     private SettingsModels.AppSettings data;
 
     public SettingsEntity() {

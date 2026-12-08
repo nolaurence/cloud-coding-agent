@@ -1,11 +1,18 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
 import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
 
+@Entity.Table(value = "projects", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class ProjectEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column("name")
     private String name;
+    @Entity.Column("path")
     private String path;
+    @Entity.Column("owner_id")
     private String ownerId;
 
     public ProjectEntity() {

@@ -1,13 +1,25 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "bot_messages", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class BotMessageEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column(value = "user_id", updatable = false)
     private String userId;
+    @Entity.Column(value = "role", updatable = false)
     private String role;
+    @Entity.Column("content")
     private String content;
+    @Entity.Column("reasoning")
     private String reasoning;
+    @Entity.Column("model_label")
     private String modelLabel;
+    @Entity.Column("meta")
     private String meta;
+    @Entity.Column(value = "created_at", updatable = false)
     private long createdAt;
 
     public BotMessageEntity() {

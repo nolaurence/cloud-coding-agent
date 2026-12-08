@@ -1,14 +1,19 @@
 package cn.nolaurence.proxy.agent.persistence.mapper;
 
+import cn.nolaurence.proxy.agent.persistence.base.AppBaseMapper;
 import cn.nolaurence.proxy.agent.persistence.entity.UserEntity;
 import org.apache.ibatis.annotations.Mapper;
-import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 
 @Mapper
-public interface UserMapper {
-    List<UserEntity> selectAll();
-    UserEntity selectByUsername(@Param("username") String username);
-    int upsert(UserEntity user);
+public interface UserMapper extends AppBaseMapper<UserEntity, String> {
+
+    default List<UserEntity> selectAll() {
+        return wrapper().list();
+    }
+
+    default UserEntity selectByUsername(String username) {
+        return selectByPrimaryKey(username).orElse(null);
+    }
 }

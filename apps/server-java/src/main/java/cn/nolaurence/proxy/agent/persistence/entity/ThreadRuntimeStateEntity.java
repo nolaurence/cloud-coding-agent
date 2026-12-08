@@ -1,11 +1,22 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+import org.apache.ibatis.type.JdbcType;
+
+@Entity.Table(value = "thread_runtime_state", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class ThreadRuntimeStateEntity {
+    @Entity.Column(value = "thread_id", id = true)
     private String threadId;
+    @Entity.Column("runtime")
     private String runtime;
+    @Entity.Column("native_thread_id")
     private String nativeThreadId;
+    @Entity.Column("cwd")
     private String cwd;
+    @Entity.Column(value = "snapshot", jdbcType = JdbcType.BLOB)
     private byte[] snapshot;
+    @Entity.Column("updated_at")
     private long updatedAt;
 
     public ThreadRuntimeStateEntity() {

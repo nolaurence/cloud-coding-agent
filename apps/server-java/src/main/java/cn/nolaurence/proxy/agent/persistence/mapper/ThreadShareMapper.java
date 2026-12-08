@@ -1,15 +1,23 @@
 package cn.nolaurence.proxy.agent.persistence.mapper;
 
+import cn.nolaurence.proxy.agent.persistence.base.AppBaseMapper;
 import cn.nolaurence.proxy.agent.persistence.entity.ThreadShareEntity;
 import org.apache.ibatis.annotations.Mapper;
-import org.apache.ibatis.annotations.Param;
 
 import java.util.List;
 
 @Mapper
-public interface ThreadShareMapper {
-    List<ThreadShareEntity> selectAll();
-    ThreadShareEntity selectByThreadId(@Param("threadId") String threadId);
-    int upsert(ThreadShareEntity entity);
-    int deleteByThreadId(@Param("threadId") String threadId);
+public interface ThreadShareMapper extends AppBaseMapper<ThreadShareEntity, String> {
+
+    default List<ThreadShareEntity> selectAll() {
+        return wrapper().list();
+    }
+
+    default ThreadShareEntity selectByThreadId(String threadId) {
+        return selectByPrimaryKey(threadId).orElse(null);
+    }
+
+    default int deleteByThreadId(String threadId) {
+        return deleteByPrimaryKey(threadId);
+    }
 }

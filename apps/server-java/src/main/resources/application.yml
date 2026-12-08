@@ -25,7 +25,6 @@ spring:
       fail-on-unknown-properties: false
 
 mybatis:
-  mapper-locations: classpath:mapper/*.xml
   type-aliases-package: cn.nolaurence.proxy.agent.persistence.entity
   type-handlers-package: cn.nolaurence.proxy.agent.persistence.typehandler
   configuration:

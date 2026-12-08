@@ -1,9 +1,15 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import cn.nolaurence.proxy.agent.persistence.typehandler.ThreadMetaTypeHandler;
 import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
 
+@Entity.Table(value = "threads", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class ThreadEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column(value = "data", typeHandler = ThreadMetaTypeHandler.class)
     private WorkspaceModels.ThreadMeta data;
 
     public ThreadEntity() {

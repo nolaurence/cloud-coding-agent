@@ -1,15 +1,29 @@
 package cn.nolaurence.proxy.agent.persistence.entity;
 
+import io.mybatis.provider.Entity;
+import io.mybatis.provider.Style;
+
+@Entity.Table(value = "bot_memory_episodes", style = Style.LOWER_UNDERSCORE, autoResultMap = true)
 public class BotMemoryEpisodeEntity {
+    @Entity.Column(value = "id", id = true)
     private String id;
+    @Entity.Column(value = "user_id", updatable = false)
     private String userId;
+    @Entity.Column("period_start")
     private long periodStart;
+    @Entity.Column("period_end")
     private long periodEnd;
+    @Entity.Column("title")
     private String title;
+    @Entity.Column("summary")
     private String summary;
+    @Entity.Column("message_count")
     private int messageCount;
+    @Entity.Column("related_project_ids")
     private String relatedProjectIds;
+    @Entity.Column("related_thread_ids")
     private String relatedThreadIds;
+    @Entity.Column(value = "created_at", updatable = false)
     private long createdAt;
 
     public BotMemoryEpisodeEntity() {
