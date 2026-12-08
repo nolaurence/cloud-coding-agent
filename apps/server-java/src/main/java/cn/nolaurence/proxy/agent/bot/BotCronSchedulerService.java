@@ -14,6 +14,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
  * Bot 定时任务调度器（对应 apps/server/src/bot/botCron.ts 的调度轮询）。
+ * 执行时读取用户 L1/L2 长期记忆作为偏好参考，但推送内容标记为 kind=cron，不参与记忆提炼。
  */
 @Service
 public class BotCronSchedulerService {
@@ -23,11 +24,18 @@ public class BotCronSchedulerService {
     private final BotStoreService botStore;
     private final BotCronJobMapper cronMapper;
     private final BotLlmService botLlm;
+    private final BotMemoryService memoryService;
 
-    public BotCronSchedulerService(BotStoreService botStore, BotCronJobMapper cronMapper, BotLlmService botLlm) {
+    public BotCronSchedulerService(
+            BotStoreService botStore,
+            BotCronJobMapper cronMapper,
+            BotLlmService botLlm,
+            BotMemoryService memoryService
+    ) {
         this.botStore = botStore;
         this.cronMapper = cronMapper;
         this.botLlm = botLlm;
+        this.memoryService = memoryService;
     }
 
     @Scheduled(fixedDelay = 30_000L)
@@ -61,11 +69,25 @@ public class BotCronSchedulerService {
             return botStore.markJobExecuted(job, "error", "未配置可用的模型服务");
         }
         try {
+            String memoryContext = memoryService.buildMemoryPromptContext(userId, job.getPrompt(), conv.getSummary());
+            String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, false, true, job.getName());
             BotStoreService.BotMessageDto promptMsg = new BotStoreService.BotMessageDto(
                     "cron-prompt", userId, "user", job.getPrompt(), null, null, null, System.currentTimeMillis()
             );
-            BotLlmService.StreamResult res = botLlm.streamChatCompletion(
-                    target, conv.getSummary(), List.of(promptMsg), d -> {}, r -> {}, new AtomicBoolean(false)
+            BotLlmService.ToolTurnResult res = botLlm.streamTurnWithTools(
+                    target,
+                    systemPrompt,
+                    List.of(promptMsg),
+                    List.of(),
+                    null,
+                    new BotLlmService.TurnCallbacks() {
+                        @Override
+                        public void onDelta(String delta) {}
+
+                        @Override
+                        public void onReasoning(String delta) {}
+                    },
+                    new AtomicBoolean(false)
             );
             String reply = res.content().isBlank() ? "（定时任务已执行，无输出内容）" : res.content();
             BotStoreService.BotMessageDto saved = botStore.appendMessage(
@@ -74,9 +96,12 @@ public class BotCronSchedulerService {
                     reply,
                     res.reasoning().isBlank() ? null : res.reasoning(),
                     target.label(),
-                    Map.of("kind", "cron", "cronId", job.getId(), "cronName", job.getName())
+                    Map.of(
+                            "kind", "cron",
+                            "cron", Map.of("jobId", job.getId(), "jobName", job.getName())
+                    )
             );
-            botStore.publishLive(userId, Map.of("type", "message", "message", saved));
+            botStore.publishLive(userId, Map.of("type", "message_appended", "message", saved));
             return botStore.markJobExecuted(job, "ok", null);
         } catch (Exception ex) {
             return botStore.markJobExecuted(job, "error", ex.getMessage() != null ? ex.getMessage() : "执行失败");

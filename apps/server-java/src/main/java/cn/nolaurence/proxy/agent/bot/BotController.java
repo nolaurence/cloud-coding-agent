@@ -31,6 +31,9 @@ public class BotController {
     private final BotStoreService botStore;
     private final BotLlmService botLlm;
     private final BotCronSchedulerService cronScheduler;
+    private final BotMemoryService memoryService;
+    private final BotMemoryConsolidationService consolidationService;
+    private final BotToolService toolService;
 
     private final Set<String> inFlightUsers = ConcurrentHashMap.newKeySet();
     private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
@@ -40,12 +43,18 @@ public class BotController {
             AuthService authService,
             BotStoreService botStore,
             BotLlmService botLlm,
-            BotCronSchedulerService cronScheduler
+            BotCronSchedulerService cronScheduler,
+            BotMemoryService memoryService,
+            BotMemoryConsolidationService consolidationService,
+            BotToolService toolService
     ) {
         this.authService = authService;
         this.botStore = botStore;
         this.botLlm = botLlm;
         this.cronScheduler = cronScheduler;
+        this.memoryService = memoryService;
+        this.consolidationService = consolidationService;
+        this.toolService = toolService;
     }
 
     public record CronPayload(String name, String cronExpr, String prompt, Boolean enabled) {
@@ -54,13 +63,43 @@ public class BotController {
     public record MessagePayload(String content, BotStoreService.BotModelSelection model) {
     }
 
+    public record CreateMemoryPayload(
+            String content,
+            String category,
+            String scopeProjectId,
+            List<String> tags,
+            Integer importance,
+            Boolean pinned,
+            String expiresDate
+    ) {
+    }
+
+    public record UpdateMemoryPayload(
+            String content,
+            String category,
+            String scopeProjectId,
+            Boolean clearScopeProject,
+            List<String> tags,
+            Integer importance,
+            Boolean pinned,
+            String status,
+            String expiresDate,
+            Boolean clearExpiresAt
+    ) {
+    }
+
+    public record MemorySettingsPayload(Boolean autoExtract) {
+    }
+
     @GetMapping("/api/bot/stream")
     public Map<String, Object> getStreamSnapshot(@RequestHeader(value = "Authorization", required = false) String auth) {
         AuthModels.AuthUser user = authService.requireAuth(auth);
+        consolidationService.compactExpiredMessages(user.username());
         BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
         List<BotStoreService.BotMessageDto> messages = botStore.listMessages(user.username());
         List<BotStoreService.BotCronJobDto> crons = botStore.listCrons(user.username());
         List<BotStoreService.BotModelOption> models = botLlm.listBotModels();
+        BotMemoryService.BotMemoryStatsDto memoryStats = memoryService.getMemoryStats(user.username(), conv.isAutoExtract());
 
         BotStoreService.BotModelSelection saved = conv.getModelProviderId() != null && conv.getModelId() != null
                 ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
@@ -82,6 +121,7 @@ public class BotController {
         snapshot.put("models", models);
         snapshot.put("messages", messages);
         snapshot.put("crons", crons);
+        snapshot.put("memoryStats", memoryStats);
         return snapshot;
     }
 
@@ -138,11 +178,176 @@ public class BotController {
         return Map.of("model", sel);
     }
 
+    // --- Multi-level Memory Management APIs ---
+
+    @GetMapping("/api/bot/memories")
+    public Map<String, Object> listMemories(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestParam(value = "category", required = false) String category,
+            @RequestParam(value = "status", required = false, defaultValue = "active") String status,
+            @RequestParam(value = "projectId", required = false) String projectId,
+            @RequestParam(value = "q", required = false) String query,
+            @RequestParam(value = "includeExpired", required = false, defaultValue = "false") boolean includeExpired
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+        String effectiveStatus = "all".equalsIgnoreCase(status) ? null : status;
+        List<BotMemoryService.BotMemoryDto> memories = memoryService.listMemories(
+                user.username(), category, effectiveStatus, projectId, query, includeExpired
+        );
+        List<BotMemoryService.BotMemoryEpisodeDto> episodes = (query != null && !query.isBlank())
+                ? memoryService.searchEpisodes(user.username(), query, 20)
+                : memoryService.listEpisodes(user.username());
+        BotMemoryService.BotMemoryStatsDto stats = memoryService.getMemoryStats(user.username(), conv.isAutoExtract());
+
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("memories", memories);
+        res.put("episodes", episodes);
+        res.put("stats", stats);
+        res.put("legacySummary", conv.getSummary());
+        return res;
+    }
+
+    @PostMapping("/api/bot/memories")
+    public Map<String, Object> createMemory(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) CreateMemoryPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null || body.content() == null || body.content().isBlank()) {
+            throw ApiException.badRequest("记忆内容不能为空");
+        }
+        try {
+            Long expiresAt = BotToolService.parseExpirationDate(body.expiresDate());
+            BotMemoryService.BotMemoryDto created = memoryService.createMemory(
+                    user.username(),
+                    new BotMemoryService.CreateMemoryInput(
+                            body.content(),
+                            body.category(),
+                            body.scopeProjectId(),
+                            body.tags(),
+                            "manual",
+                            body.importance(),
+                            body.pinned(),
+                            expiresAt
+                    )
+            );
+            BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+            return Map.of(
+                    "memory", created,
+                    "stats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract())
+            );
+        } catch (IllegalArgumentException ex) {
+            throw ApiException.badRequest(ex.getMessage());
+        }
+    }
+
+    @PatchMapping("/api/bot/memories/{id}")
+    public Map<String, Object> updateMemory(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id,
+            @RequestBody(required = false) UpdateMemoryPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null) {
+            throw ApiException.badRequest("参数不能为空");
+        }
+        try {
+            Long expiresAt = BotToolService.parseExpirationDate(body.expiresDate());
+            BotMemoryService.BotMemoryDto updated = memoryService.updateMemory(
+                    user.username(),
+                    id,
+                    new BotMemoryService.UpdateMemoryInput(
+                            body.content(),
+                            body.category(),
+                            body.scopeProjectId(),
+                            Boolean.TRUE.equals(body.clearScopeProject()),
+                            body.tags(),
+                            body.importance(),
+                            body.pinned(),
+                            body.status(),
+                            expiresAt,
+                            Boolean.TRUE.equals(body.clearExpiresAt())
+                    )
+            );
+            BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+            return Map.of(
+                    "memory", updated,
+                    "stats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract())
+            );
+        } catch (IllegalArgumentException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("不存在")) {
+                throw ApiException.notFound(ex.getMessage());
+            }
+            throw ApiException.badRequest(ex.getMessage());
+        }
+    }
+
+    @DeleteMapping("/api/bot/memories/{id}")
+    public ResponseEntity<Void> deleteMemory(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id,
+            @RequestParam(value = "hard", required = false) String hard
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        boolean hardDelete = "1".equals(hard) || "true".equalsIgnoreCase(hard);
+        if (!memoryService.deleteMemory(user.username(), id, hardDelete)) {
+            throw ApiException.notFound("记忆条目不存在");
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @DeleteMapping("/api/bot/memories/episodes/{id}")
+    public ResponseEntity<Void> deleteEpisode(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (!memoryService.deleteEpisode(user.username(), id)) {
+            throw ApiException.notFound("归档记录不存在");
+        }
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/api/bot/memories/consolidate")
+    public Map<String, Object> consolidateMemories(
+            @RequestHeader(value = "Authorization", required = false) String auth
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        BotMemoryConsolidationService.CompactionResult compaction = consolidationService.compactExpiredMessages(user.username());
+        BotMemoryConsolidationService.ConsolidationResult consolidation = consolidationService.consolidateRecentMessages(user.username(), true);
+        BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+        Map<String, Object> res = new LinkedHashMap<>();
+        res.put("compaction", compaction);
+        res.put("consolidation", consolidation);
+        res.put("stats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
+        return res;
+    }
+
+    @PutMapping("/api/bot/memory/settings")
+    public Map<String, Object> updateMemorySettings(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) MemorySettingsPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null || body.autoExtract() == null) {
+            throw ApiException.badRequest("参数无效");
+        }
+        BotConversationEntity updated = botStore.setAutoExtract(user.username(), body.autoExtract());
+        return Map.of(
+                "autoExtract", updated.isAutoExtract(),
+                "stats", memoryService.getMemoryStats(user.username(), updated.isAutoExtract())
+        );
+    }
+
     @DeleteMapping("/api/bot/memory")
     public Map<String, Object> clearMemory(@RequestHeader(value = "Authorization", required = false) String auth) {
         AuthModels.AuthUser user = authService.requireAuth(auth);
         BotConversationEntity updated = botStore.clearMemory(user.username());
-        return memoryResponse(updated);
+        memoryService.clearAllMemory(user.username());
+        Map<String, Object> res = memoryResponse(updated);
+        res.put("memoryStats", memoryService.getMemoryStats(user.username(), updated.isAutoExtract()));
+        return res;
     }
 
     @DeleteMapping("/api/bot/messages")
@@ -156,8 +361,15 @@ public class BotController {
         }
         boolean withMem = "1".equals(includeMemory) || "true".equalsIgnoreCase(includeMemory);
         BotConversationEntity updated = botStore.clearMessages(user.username(), withMem);
-        return memoryResponse(updated);
+        if (withMem) {
+            memoryService.clearAllMemory(user.username());
+        }
+        Map<String, Object> res = memoryResponse(updated);
+        res.put("memoryStats", memoryService.getMemoryStats(user.username(), updated.isAutoExtract()));
+        return res;
     }
+
+    // --- Cron endpoints ---
 
     @GetMapping("/api/bot/crons")
     public Map<String, Object> listCrons(@RequestHeader(value = "Authorization", required = false) String auth) {
@@ -223,6 +435,8 @@ public class BotController {
         return Map.of("job", executed);
     }
 
+    // --- Streaming Chat with Multi-level Memory & Memory Tools ---
+
     @PostMapping(value = "/api/bot/messages", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
     public ResponseEntity<SseEmitter> sendMessage(
             @RequestHeader(value = "Authorization", required = false) String auth,
@@ -240,6 +454,7 @@ public class BotController {
             throw ApiException.conflict("上一条回复仍在生成中，请先停止或等待完成");
         }
 
+        BotMemoryConsolidationService.CompactionResult compaction = consolidationService.compactExpiredMessages(user.username());
         BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
         BotStoreService.BotModelSelection savedSel = conv.getModelProviderId() != null && conv.getModelId() != null
                 ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
@@ -256,6 +471,7 @@ public class BotController {
 
         BotStoreService.BotMessageDto userMsg = botStore.appendMessage(user.username(), "user", content, null, null, null);
         List<BotStoreService.BotMessageDto> activeMessages = botStore.listMessages(user.username());
+        List<BotStoreService.BotMessageDto> workingContext = BotLlmService.selectWorkingContextMessages(activeMessages);
 
         SseEmitter emitter = new SseEmitter(0L);
         AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -271,35 +487,86 @@ public class BotController {
                 initPayload.put("modelLabel", target.label());
                 initPayload.put("summary", conv.getSummary());
                 initPayload.put("compactedCount", conv.getCompactedCount());
-                initPayload.put("compactedNow", 0);
+                if (conv.getLastCompactedAt() != null) {
+                    initPayload.put("lastCompactedAt", conv.getLastCompactedAt());
+                }
+                initPayload.put("compactedNow", compaction.compactedCount());
+                initPayload.put("memoryStats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
                 sendSse(emitter, "init", initPayload);
 
-                BotLlmService.StreamResult result = botLlm.streamChatCompletion(
+                String memoryContext = memoryService.buildMemoryPromptContext(user.username(), content, conv.getSummary());
+                String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, true, false, null);
+                List<BotLlmService.ToolDefinition> tools = toolService.getToolDefinitions(true);
+
+                BotLlmService.ToolTurnResult result = botLlm.streamTurnWithTools(
                         target,
-                        conv.getSummary(),
-                        activeMessages,
-                        delta -> sendSse(emitter, "delta", Map.of("delta", delta)),
-                        reasoningDelta -> sendSse(emitter, "reasoning", Map.of("delta", reasoningDelta)),
+                        systemPrompt,
+                        workingContext,
+                        tools,
+                        call -> toolService.executeTool(user.username(), call),
+                        new BotLlmService.TurnCallbacks() {
+                            @Override
+                            public void onDelta(String delta) {
+                                sendSse(emitter, "delta", Map.of("delta", delta));
+                            }
+
+                            @Override
+                            public void onReasoning(String delta) {
+                                sendSse(emitter, "reasoning", Map.of("delta", delta));
+                            }
+
+                            @Override
+                            public void onToolStart(String callId, String name, String label) {
+                                sendSse(emitter, "tool_start", Map.of("callId", callId, "name", name, "label", label));
+                            }
+
+                            @Override
+                            public void onToolEnd(String callId, String name, String label, boolean ok, String summary) {
+                                sendSse(emitter, "tool_end", Map.of(
+                                        "callId", callId,
+                                        "name", name,
+                                        "label", label,
+                                        "ok", ok,
+                                        "summary", summary
+                                ));
+                            }
+                        },
                         cancelled
                 );
 
                 String replyText = result.content().isBlank()
                         ? (cancelled.get() ? "（已中断生成）" : "（无回复内容）")
                         : result.content();
+                Map<String, Object> msgMeta = null;
+                if (!result.tools().isEmpty()) {
+                    msgMeta = new LinkedHashMap<>();
+                    msgMeta.put("kind", "chat");
+                    msgMeta.put("tools", result.tools());
+                }
                 BotStoreService.BotMessageDto assistantMsg = botStore.appendMessage(
                         user.username(),
                         "assistant",
                         replyText,
                         result.reasoning().isBlank() ? null : result.reasoning(),
                         target.label(),
-                        null
+                        msgMeta
                 );
+
                 Map<String, Object> done = new LinkedHashMap<>();
                 done.put("assistantMessage", assistantMsg);
+                done.put("memoryUpdated", result.memoryMutated());
+                if (result.memoryMutated()) {
+                    done.put("memoryStats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
+                }
                 if (cancelled.get()) {
                     done.put("aborted", true);
                 }
                 sendSse(emitter, "done", done);
+
+                // 本轮正常结束后异步触发后台记忆提炼（零阻塞响应）
+                if (!cancelled.get()) {
+                    consolidationService.scheduleAsyncConsolidation(user.username());
+                }
             } catch (Exception ex) {
                 sendSse(emitter, "error", Map.of("error", ex.getMessage() != null ? ex.getMessage() : "生成回复失败"));
             } finally {

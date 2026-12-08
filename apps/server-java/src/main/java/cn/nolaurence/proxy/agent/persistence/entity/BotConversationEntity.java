@@ -7,6 +7,8 @@ public class BotConversationEntity {
     private Long lastCompactedAt;
     private String modelProviderId;
     private String modelId;
+    private boolean autoExtract = true;
+    private Long lastExtractedMsgAt;
     private long updatedAt;
 
     public BotConversationEntity() {
@@ -24,6 +26,10 @@ public class BotConversationEntity {
     public void setModelProviderId(String modelProviderId) { this.modelProviderId = modelProviderId; }
     public String getModelId() { return modelId; }
     public void setModelId(String modelId) { this.modelId = modelId; }
+    public boolean isAutoExtract() { return autoExtract; }
+    public void setAutoExtract(boolean autoExtract) { this.autoExtract = autoExtract; }
+    public Long getLastExtractedMsgAt() { return lastExtractedMsgAt; }
+    public void setLastExtractedMsgAt(Long lastExtractedMsgAt) { this.lastExtractedMsgAt = lastExtractedMsgAt; }
     public long getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(long updatedAt) { this.updatedAt = updatedAt; }
 }

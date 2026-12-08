@@ -29,16 +29,27 @@ import {
 import {
   clearBotMemory,
   clearBotMessages,
+  consolidateBotMemories,
   createBotCron,
+  createBotMemory,
   deleteBotCron,
+  deleteBotMemory,
+  deleteBotMemoryEpisode,
+  fetchBotMemories,
   fetchBotStream,
   runBotCronNow,
   sendBotMessage,
   subscribeBotEvents,
   updateBotCron,
+  updateBotMemory,
+  updateBotMemorySettings,
   updateBotModel,
   type BotCronJob,
   type BotDispatchedTaskRef,
+  type BotMemoryCategory,
+  type BotMemoryEpisode,
+  type BotMemoryItem,
+  type BotMemoryStats,
   type BotMessage,
   type BotModelOption,
   type BotModelSelection,
@@ -46,6 +57,7 @@ import {
 } from "../lib/botClient";
 import { useApp } from "../lib/store";
 import { Markdown } from "../components/Markdown";
+import { BotMemoryPanel } from "../components/bot/BotMemoryPanel";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Select,
@@ -148,7 +160,10 @@ function ToolIcon({ name }: { name: string }) {
   if (name === "web_search" || name === "web_fetch") {
     return <Globe className="size-3.5 shrink-0" strokeWidth={1.8} />;
   }
-  if (name === "search_threads" || name === "list_threads" || name === "read_thread") {
+  if (name === "memory_save" || name === "memory_update" || name === "memory_forget") {
+    return <BookOpen className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  }
+  if (name === "memory_search" || name === "search_threads" || name === "list_threads" || name === "read_thread") {
     return <Search className="size-3.5 shrink-0" strokeWidth={1.8} />;
   }
   if (name === "dispatch_coding_task" || name === "list_workspaces") {
@@ -266,6 +281,7 @@ interface LiveToolActivity {
 
 export function BotPage() {
   const user = useApp((s) => s.user);
+  const projects = useApp((s) => s.projects);
 
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -278,6 +294,18 @@ export function BotPage() {
   const [models, setModels] = useState<BotModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<BotModelSelection | null>(null);
   const [crons, setCrons] = useState<BotCronJob[]>([]);
+  const [memoryStats, setMemoryStats] = useState<BotMemoryStats>({
+    activeCount: 0,
+    pinnedCount: 0,
+    episodeCount: 0,
+    autoExtract: true,
+  });
+  const [memoryItems, setMemoryItems] = useState<BotMemoryItem[]>([]);
+  const [memoryEpisodes, setMemoryEpisodes] = useState<BotMemoryEpisode[]>([]);
+  const [memoriesLoading, setMemoriesLoading] = useState(false);
+  const [consolidating, setConsolidating] = useState(false);
+  const [consolidateNotice, setConsolidateNotice] = useState("");
+  const [memoryError, setMemoryError] = useState("");
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsView, setDetailsView] = useState<"overview" | "memory" | "crons">("overview");
@@ -323,6 +351,22 @@ export function BotPage() {
     window.setTimeout(() => setMemoryFlash(false), 3200);
   }, []);
 
+  const loadMemories = useCallback(async (opts: { silent?: boolean } = {}) => {
+    if (!opts.silent) setMemoriesLoading(true);
+    setMemoryError("");
+    try {
+      const snap = await fetchBotMemories();
+      setMemoryItems(snap.memories);
+      setMemoryEpisodes(snap.episodes);
+      setMemoryStats(snap.stats);
+      setSummary(snap.legacySummary ?? "");
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "加载记忆列表失败");
+    } finally {
+      setMemoriesLoading(false);
+    }
+  }, []);
+
   const loadStream = useCallback(async (opts: { silent?: boolean } = {}) => {
     if (opts.silent) setRefreshing(true);
     else setLoading(true);
@@ -337,6 +381,9 @@ export function BotPage() {
       setModels(snapshot.models);
       setSelectedModel(snapshot.model);
       setCrons(snapshot.crons ?? []);
+      if (snapshot.memoryStats) {
+        setMemoryStats(snapshot.memoryStats);
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "加载个人助手失败");
     } finally {
@@ -356,12 +403,22 @@ export function BotPage() {
       onCronsChanged: (nextCrons) => {
         setCrons(nextCrons);
       },
+      onMemoryUpdated: () => {
+        flashMemoryUpdated();
+        void loadMemories({ silent: true });
+      },
     });
     return () => {
       unsubscribe();
       abortRef.current?.abort();
     };
-  }, [loadStream]);
+  }, [loadStream, loadMemories, flashMemoryUpdated]);
+
+  useEffect(() => {
+    if (detailsOpen && detailsView === "memory") {
+      void loadMemories();
+    }
+  }, [detailsOpen, detailsView, loadMemories]);
 
   useEffect(() => {
     if (stickToBottomRef.current) {
@@ -471,6 +528,7 @@ export function BotPage() {
             setSummary(init.summary);
             setCompactedCount(init.compactedCount);
             setLastCompactedAt(init.lastCompactedAt);
+            if (init.memoryStats) setMemoryStats(init.memoryStats);
             if (init.compactedNow > 0) flashMemoryUpdated();
             setMessages((prev) => {
               const cutoff = Date.now() - retentionHours * 60 * 60 * 1000;
@@ -516,6 +574,11 @@ export function BotPage() {
                 ? prev
                 : [...prev, done.assistantMessage],
             );
+            if (done.memoryStats) setMemoryStats(done.memoryStats);
+            if (done.memoryUpdated) {
+              flashMemoryUpdated();
+              void loadMemories({ silent: true });
+            }
             setStreamingContent("");
             setStreamingReasoning("");
             setLiveTools([]);
@@ -561,6 +624,13 @@ export function BotPage() {
         setSummary(res.summary);
         setCompactedCount(res.compactedCount);
         setLastCompactedAt(res.lastCompactedAt);
+        setMemoryItems([]);
+        setMemoryEpisodes([]);
+        if (res.memoryStats) {
+          setMemoryStats(res.memoryStats);
+        } else {
+          setMemoryStats((prev) => ({ ...prev, activeCount: 0, pinnedCount: 0, episodeCount: 0 }));
+        }
         setDetailsView("overview");
       } else {
         const res = await clearBotMessages(false);
@@ -645,6 +715,118 @@ export function BotPage() {
     }
   };
 
+  const handleConsolidateMemories = async () => {
+    if (consolidating) return;
+    setConsolidating(true);
+    setMemoryError("");
+    setConsolidateNotice("");
+    try {
+      const res = await consolidateBotMemories();
+      setMemoryStats(res.stats);
+      const { added, updated, invalidated, processedMessages, error: cErr } = res.consolidation;
+      if (cErr) {
+        setMemoryError(`整理失败：${cErr}`);
+      } else {
+        const parts: string[] = [];
+        if (added > 0) parts.push(`新增 ${added} 条`);
+        if (updated > 0) parts.push(`更新 ${updated} 条`);
+        if (invalidated > 0) parts.push(`归档 ${invalidated} 条`);
+        if (res.compaction.compactedCount > 0) {
+          parts.push(`归档 ${res.compaction.compactedCount} 条 48h 历史消息`);
+        }
+        setConsolidateNotice(
+          parts.length > 0
+            ? `整理完成：${parts.join("，")}`
+            : processedMessages > 0
+              ? `已检查 ${processedMessages} 条近期消息，暂无需新增记忆`
+              : "近期消息均已整理完毕",
+        );
+      }
+      await loadMemories({ silent: true });
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "整理记忆失败");
+    } finally {
+      setConsolidating(false);
+    }
+  };
+
+  const handleToggleAutoExtract = async (next: boolean) => {
+    setMemoryError("");
+    setMemoryStats((prev) => ({ ...prev, autoExtract: next }));
+    try {
+      const res = await updateBotMemorySettings(next);
+      setMemoryStats(res.stats);
+    } catch (err) {
+      setMemoryStats((prev) => ({ ...prev, autoExtract: !next }));
+      setMemoryError(err instanceof Error ? err.message : "更新设置失败");
+    }
+  };
+
+  const handleCreateMemoryItem = async (input: {
+    content: string;
+    category: BotMemoryCategory;
+    scopeProjectId?: string | null;
+    tags?: string[];
+    pinned?: boolean;
+    expiresDate?: string | null;
+  }) => {
+    setMemoryError("");
+    try {
+      const res = await createBotMemory(input);
+      setMemoryItems((prev) => [res.memory, ...prev.filter((m) => m.id !== res.memory.id)]);
+      setMemoryStats(res.stats);
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "添加记忆失败");
+      throw err;
+    }
+  };
+
+  const handleUpdateMemoryItem = async (
+    id: string,
+    patch: {
+      content?: string;
+      category?: BotMemoryCategory;
+      scopeProjectId?: string | null;
+      clearScopeProject?: boolean;
+      tags?: string[];
+      pinned?: boolean;
+      expiresDate?: string | null;
+      clearExpiresAt?: boolean;
+    },
+  ) => {
+    setMemoryError("");
+    try {
+      const res = await updateBotMemory(id, patch);
+      setMemoryItems((prev) => prev.map((m) => (m.id === res.memory.id ? res.memory : m)));
+      setMemoryStats(res.stats);
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "更新记忆失败");
+      throw err;
+    }
+  };
+
+  const handleDeleteMemoryItem = async (id: string) => {
+    setMemoryError("");
+    try {
+      await deleteBotMemory(id);
+      setMemoryItems((prev) => prev.filter((m) => m.id !== id));
+      await loadMemories({ silent: true });
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "删除记忆失败");
+    }
+  };
+
+  const handleDeleteMemoryEpisode = async (id: string) => {
+    setMemoryError("");
+    try {
+      await deleteBotMemoryEpisode(id);
+      setMemoryEpisodes((prev) => prev.filter((ep) => ep.id !== id));
+      await loadMemories({ silent: true });
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "删除归档失败");
+    }
+  };
+
   const openDrawerSection = (view: "overview" | "memory" | "crons") => {
     setPlusMenuOpen(false);
     setDetailsOpen(true);
@@ -663,7 +845,8 @@ export function BotPage() {
   );
 
   const currentModelValue = modelKey(selectedModel);
-  const hasMemory = Boolean(summary.trim());
+  const hasMemory =
+    memoryStats.activeCount > 0 || memoryStats.episodeCount > 0 || Boolean(summary.trim());
   const activeCronCount = crons.filter((c) => c.enabled).length;
 
   const messageRows = useMemo(() => {
@@ -745,7 +928,9 @@ export function BotPage() {
                     >
                       <BookOpen className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
                       <span>
-                        已自动压缩 {compactedCount} 条 {retentionHours} 小时前的对话
+                        {memoryStats.activeCount > 0
+                          ? `已沉淀 ${memoryStats.activeCount} 条长期记忆${memoryStats.episodeCount > 0 ? ` · ${memoryStats.episodeCount} 段历史归档` : ""}`
+                          : `已自动压缩 ${compactedCount} 条 ${retentionHours} 小时前的对话`}
                       </span>
                       <ChevronRight className="size-3" />
                     </button>
@@ -1178,7 +1363,11 @@ export function BotPage() {
                     <span className="inline-flex min-w-0 items-center gap-2 text-[13.5px] text-[var(--bt-ink)]">
                       <BookOpen className="size-4 shrink-0 text-[var(--bt-ink-2)]" strokeWidth={1.75} />
                       <span className="truncate">
-                        {hasMemory ? `已压缩 ${compactedCount} 条` : "暂无长期记忆"}
+                        {memoryStats.activeCount > 0 || memoryStats.episodeCount > 0
+                          ? `${memoryStats.activeCount} 条记忆${memoryStats.pinnedCount > 0 ? ` · ${memoryStats.pinnedCount} 置顶` : ""}${memoryStats.episodeCount > 0 ? ` · ${memoryStats.episodeCount} 归档` : ""}`
+                          : hasMemory
+                            ? `已压缩 ${compactedCount} 条`
+                            : "暂无长期记忆"}
                       </span>
                     </span>
                     <span className="inline-flex shrink-0 items-center gap-0.5 text-[12.5px] text-[var(--bt-ink-3)]">
@@ -1249,61 +1438,29 @@ export function BotPage() {
               </div>
             </>
           ) : detailsView === "memory" ? (
-            /* 长期记忆子视图 */
-            <>
-              <div className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
-                <button
-                  type="button"
-                  onClick={() => setDetailsView("overview")}
-                  className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
-                >
-                  <ChevronLeft className="size-4" strokeWidth={1.8} />
-                  <span>长期记忆</span>
-                </button>
-                <button
-                  type="button"
-                  aria-label="关闭详情"
-                  onClick={() => setDetailsOpen(false)}
-                  className="dsb-round-btn flex size-8 items-center justify-center rounded-full"
-                >
-                  <X className="size-4" strokeWidth={1.8} />
-                </button>
-              </div>
-
-              <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-                <p className="mb-3 text-[12px] leading-5 text-[var(--bt-ink-3)]">
-                  超过 {retentionHours} 小时的旧对话会自动压缩汇总到此处并清理原文，后续对话会自动读取这份记忆。
-                </p>
-
-                {hasMemory ? (
-                  <>
-                    <div className="dsb-detail-card p-3.5 text-[13px] leading-6 text-[var(--bt-ink)]">
-                      <Markdown>{summary}</Markdown>
-                    </div>
-                    <div className="mt-3 flex items-center justify-between text-[12px] text-[var(--bt-ink-3)]">
-                      <span>
-                        累计压缩 {compactedCount} 条
-                        {lastCompactedAt
-                          ? ` · ${dateTimeFormatter.format(new Date(lastCompactedAt))}`
-                          : ""}
-                      </span>
-                      <button
-                        type="button"
-                        disabled={streaming}
-                        onClick={() => setClearDialog("memory")}
-                        className="text-[var(--bt-danger)] transition-opacity hover:opacity-80 disabled:opacity-40"
-                      >
-                        清除记忆
-                      </button>
-                    </div>
-                  </>
-                ) : (
-                  <div className="dsb-detail-card px-4 py-8 text-center text-[13px] text-[var(--bt-ink-3)]">
-                    目前还没有超过 {retentionHours} 小时被压缩的历史记录。
-                  </div>
-                )}
-              </div>
-            </>
+            <BotMemoryPanel
+              memories={memoryItems}
+              episodes={memoryEpisodes}
+              stats={memoryStats}
+              legacySummary={summary}
+              compactedCount={compactedCount}
+              retentionHours={retentionHours}
+              loading={memoriesLoading}
+              consolidating={consolidating}
+              consolidateNotice={consolidateNotice}
+              error={memoryError}
+              streaming={streaming}
+              projects={projects}
+              onBack={() => setDetailsView("overview")}
+              onClose={() => setDetailsOpen(false)}
+              onConsolidate={handleConsolidateMemories}
+              onToggleAutoExtract={handleToggleAutoExtract}
+              onCreateMemory={handleCreateMemoryItem}
+              onUpdateMemory={handleUpdateMemoryItem}
+              onDeleteMemory={handleDeleteMemoryItem}
+              onDeleteEpisode={handleDeleteMemoryEpisode}
+              onClearAll={() => setClearDialog("memory")}
+            />
           ) : (
             /* 定时任务子视图 */
             <>
@@ -1491,9 +1648,9 @@ export function BotPage() {
         title={clearDialog === "memory" ? "清除长期记忆？" : "清空当前对话消息？"}
         description={
           clearDialog === "memory"
-            ? "将清空已压缩的长期记忆摘要，当前 48 小时内的活跃消息会保留。"
+            ? "将清空所有结构化长期记忆、历史情节归档及早期摘要，当前 48 小时内的活跃消息会保留。"
             : hasMemory
-              ? "将清空当前活跃消息，已压缩的长期记忆摘要会保留。"
+              ? "将清空当前活跃消息，已沉淀的长期记忆与历史归档会保留。"
               : "将清空当前个人对话流中的所有消息，此操作不可恢复。"
         }
         confirmLabel={clearing ? "处理中…" : "确认清空"}

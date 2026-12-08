@@ -28,6 +28,7 @@ import java.util.function.Consumer;
 public class BotStoreService {
 
     public static final int BOT_MESSAGE_RETENTION_HOURS = 48;
+    public static final long BOT_MESSAGE_RETENTION_MS = BOT_MESSAGE_RETENTION_HOURS * 60L * 60L * 1000L;
 
     private final BotConversationMapper conversationMapper;
     private final BotMessageMapper messageMapper;
@@ -95,9 +96,47 @@ public class BotStoreService {
         created.setUserId(userId);
         created.setSummary("");
         created.setCompactedCount(0);
+        created.setAutoExtract(true);
         created.setUpdatedAt(System.currentTimeMillis());
         conversationMapper.upsert(created);
         return created;
+    }
+
+    public BotConversationEntity setAutoExtract(String userId, boolean autoExtract) {
+        BotConversationEntity conv = getOrCreateConversation(userId);
+        conv.setAutoExtract(autoExtract);
+        conv.setUpdatedAt(System.currentTimeMillis());
+        conversationMapper.upsert(conv);
+        return conv;
+    }
+
+    public BotConversationEntity updateLastExtractedMsgAt(String userId, long msgTs) {
+        BotConversationEntity conv = getOrCreateConversation(userId);
+        Long prev = conv.getLastExtractedMsgAt();
+        if (prev == null || msgTs > prev) {
+            conv.setLastExtractedMsgAt(msgTs);
+            conv.setUpdatedAt(System.currentTimeMillis());
+            conversationMapper.upsert(conv);
+        }
+        return conv;
+    }
+
+    public BotConversationEntity commitCompaction(String userId, List<String> removedIds, long compactedAt) {
+        BotConversationEntity conv = getOrCreateConversation(userId);
+        if (removedIds == null || removedIds.isEmpty()) {
+            return conv;
+        }
+        int batchSize = 200;
+        int deleted = 0;
+        for (int i = 0; i < removedIds.size(); i += batchSize) {
+            List<String> batch = removedIds.subList(i, Math.min(removedIds.size(), i + batchSize));
+            deleted += messageMapper.deleteByIds(batch);
+        }
+        conv.setCompactedCount(conv.getCompactedCount() + deleted);
+        conv.setLastCompactedAt(compactedAt);
+        conv.setUpdatedAt(Math.max(conv.getUpdatedAt(), compactedAt));
+        conversationMapper.upsert(conv);
+        return conv;
     }
 
     public BotConversationEntity setModel(String userId, BotModelSelection selection) {
@@ -128,6 +167,22 @@ public class BotStoreService {
         return messageMapper.selectByUserId(userId).stream()
                 .map(this::toMessageDto)
                 .toList();
+    }
+
+    public List<BotMessageDto> listMessagesAfter(String userId, long afterMs) {
+        return messageMapper.selectByUserIdAfter(userId, afterMs).stream()
+                .map(this::toMessageDto)
+                .toList();
+    }
+
+    public List<BotMessageDto> listExpiredMessages(String userId, long cutoffMs) {
+        return messageMapper.selectExpiredByUserId(userId, cutoffMs).stream()
+                .map(this::toMessageDto)
+                .toList();
+    }
+
+    public List<String> listUsersWithExpiredMessages(long cutoffMs) {
+        return messageMapper.selectUsersWithExpiredMessages(cutoffMs);
     }
 
     public BotMessageDto appendMessage(String userId, String role, String content, String reasoning, String modelLabel, Object meta) {
@@ -186,7 +241,7 @@ public class BotStoreService {
         entity.setCreatedAt(now);
         entity.setUpdatedAt(now);
         cronMapper.upsert(entity);
-        publishLive(userId, Map.of("type", "crons_updated"));
+        publishLive(userId, Map.of("type", "crons_changed", "crons", listCrons(userId)));
         return toCronDto(entity);
     }
 
@@ -218,7 +273,7 @@ public class BotStoreService {
         entity.setNextRunAt(entity.isEnabled() ? computeNextRunAt(entity.getCronExpr(), System.currentTimeMillis()) : null);
         entity.setUpdatedAt(System.currentTimeMillis());
         cronMapper.upsert(entity);
-        publishLive(userId, Map.of("type", "crons_updated"));
+        publishLive(userId, Map.of("type", "crons_changed", "crons", listCrons(userId)));
         return toCronDto(entity);
     }
 
@@ -228,7 +283,7 @@ public class BotStoreService {
             return false;
         }
         cronMapper.deleteById(id);
-        publishLive(userId, Map.of("type", "crons_updated"));
+        publishLive(userId, Map.of("type", "crons_changed", "crons", listCrons(userId)));
         return true;
     }
 
@@ -244,7 +299,7 @@ public class BotStoreService {
         entity.setNextRunAt(entity.isEnabled() ? computeNextRunAt(entity.getCronExpr(), now) : null);
         entity.setUpdatedAt(now);
         cronMapper.upsert(entity);
-        publishLive(entity.getUserId(), Map.of("type", "crons_updated"));
+        publishLive(entity.getUserId(), Map.of("type", "crons_changed", "crons", listCrons(entity.getUserId())));
         return toCronDto(entity);
     }
 

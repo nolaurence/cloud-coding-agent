@@ -65,6 +65,74 @@ export interface BotCronJob {
   updatedAt: number;
 }
 
+export type BotMemoryCategory = "profile" | "preference" | "project" | "fact" | "task";
+export type BotMemorySource = "explicit" | "extracted" | "compaction" | "manual";
+export type BotMemoryStatus = "active" | "superseded" | "archived";
+
+export interface BotMemoryItem {
+  id: string;
+  userId: string;
+  category: BotMemoryCategory;
+  scopeProjectId?: string | null;
+  scopeProjectName?: string | null;
+  content: string;
+  tags: string[];
+  source: BotMemorySource;
+  importance: number;
+  pinned: boolean;
+  status: BotMemoryStatus;
+  supersededBy?: string | null;
+  expiresAt?: number | null;
+  accessCount: number;
+  lastAccessedAt?: number | null;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface BotMemoryEpisode {
+  id: string;
+  userId: string;
+  periodStart: number;
+  periodEnd: number;
+  title: string;
+  summary: string;
+  messageCount: number;
+  relatedProjectIds: string[];
+  relatedThreadIds: string[];
+  createdAt: number;
+}
+
+export interface BotMemoryStats {
+  activeCount: number;
+  pinnedCount: number;
+  episodeCount: number;
+  autoExtract: boolean;
+}
+
+export interface BotMemoriesSnapshot {
+  memories: BotMemoryItem[];
+  episodes: BotMemoryEpisode[];
+  stats: BotMemoryStats;
+  legacySummary: string;
+}
+
+export interface BotConsolidateResponse {
+  compaction: {
+    compactedCount: number;
+    episode?: BotMemoryEpisode | null;
+    usedFallback: boolean;
+  };
+  consolidation: {
+    processedMessages: number;
+    added: number;
+    updated: number;
+    invalidated: number;
+    noop: number;
+    error?: string | null;
+  };
+  stats: BotMemoryStats;
+}
+
 export interface BotStreamSnapshot {
   summary: string;
   compactedCount: number;
@@ -74,6 +142,7 @@ export interface BotStreamSnapshot {
   models: BotModelOption[];
   messages: BotMessage[];
   crons: BotCronJob[];
+  memoryStats?: BotMemoryStats;
 }
 
 export interface BotStreamInitEvent {
@@ -84,6 +153,7 @@ export interface BotStreamInitEvent {
   compactedCount: number;
   lastCompactedAt: number | null;
   compactedNow: number;
+  memoryStats?: BotMemoryStats;
 }
 
 export interface BotStreamToolStartEvent {
@@ -104,6 +174,8 @@ export interface BotStreamToolEndEvent {
 export interface BotStreamDoneEvent {
   assistantMessage: BotMessage;
   aborted?: boolean;
+  memoryUpdated?: boolean;
+  memoryStats?: BotMemoryStats;
 }
 
 export interface SendBotMessageCallbacks {
@@ -165,8 +237,91 @@ export function clearBotMemory(): Promise<{
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  memoryStats?: BotMemoryStats;
 }> {
   return botJsonFetch("/api/bot/memory", { method: "DELETE" });
+}
+
+export function fetchBotMemories(params?: {
+  category?: string;
+  status?: string;
+  projectId?: string;
+  q?: string;
+  includeExpired?: boolean;
+}): Promise<BotMemoriesSnapshot> {
+  const qs = new URLSearchParams();
+  if (params?.category) qs.set("category", params.category);
+  if (params?.status) qs.set("status", params.status);
+  if (params?.projectId) qs.set("projectId", params.projectId);
+  if (params?.q) qs.set("q", params.q);
+  if (params?.includeExpired) qs.set("includeExpired", "true");
+  const suffix = qs.toString() ? `?${qs.toString()}` : "";
+  return botJsonFetch<BotMemoriesSnapshot>(`/api/bot/memories${suffix}`);
+}
+
+export function createBotMemory(input: {
+  content: string;
+  category: BotMemoryCategory;
+  scopeProjectId?: string | null;
+  tags?: string[];
+  importance?: number;
+  pinned?: boolean;
+  expiresDate?: string | null;
+}): Promise<{ memory: BotMemoryItem; stats: BotMemoryStats }> {
+  return botJsonFetch("/api/bot/memories", {
+    method: "POST",
+    body: input,
+  });
+}
+
+export function updateBotMemory(
+  id: string,
+  patch: {
+    content?: string;
+    category?: BotMemoryCategory;
+    scopeProjectId?: string | null;
+    clearScopeProject?: boolean;
+    tags?: string[];
+    importance?: number;
+    pinned?: boolean;
+    status?: BotMemoryStatus;
+    expiresDate?: string | null;
+    clearExpiresAt?: boolean;
+  },
+): Promise<{ memory: BotMemoryItem; stats: BotMemoryStats }> {
+  return botJsonFetch(`/api/bot/memories/${encodeURIComponent(id)}`, {
+    method: "PATCH",
+    body: patch,
+  });
+}
+
+export function deleteBotMemory(id: string, hard = false): Promise<void> {
+  const suffix = hard ? "?hard=1" : "";
+  return botJsonFetch<void>(`/api/bot/memories/${encodeURIComponent(id)}${suffix}`, {
+    method: "DELETE",
+  });
+}
+
+export function deleteBotMemoryEpisode(id: string): Promise<void> {
+  return botJsonFetch<void>(`/api/bot/memories/episodes/${encodeURIComponent(id)}`, {
+    method: "DELETE",
+  });
+}
+
+export function consolidateBotMemories(): Promise<BotConsolidateResponse> {
+  return botJsonFetch<BotConsolidateResponse>("/api/bot/memories/consolidate", {
+    method: "POST",
+  });
+}
+
+export function updateBotMemorySettings(autoExtract: boolean): Promise<{
+  autoExtract: boolean;
+  stats: BotMemoryStats;
+}> {
+  return botJsonFetch("/api/bot/memory/settings", {
+    method: "PUT",
+    body: { autoExtract },
+  });
 }
 
 export function clearBotMessages(includeMemory = false): Promise<{
@@ -215,6 +370,7 @@ export function runBotCronNow(id: string): Promise<{ job: BotCronJob }> {
 export function subscribeBotEvents(handlers: {
   onMessageAppended?: (message: BotMessage) => void;
   onCronsChanged?: (crons: BotCronJob[]) => void;
+  onMemoryUpdated?: () => void;
 }): () => void {
   let token: string;
   try {
@@ -240,13 +396,18 @@ export function subscribeBotEvents(handlers: {
       // ignore malformed event
     }
   };
+  const handleMemoryUpdated = () => {
+    handlers.onMemoryUpdated?.();
+  };
 
   es.addEventListener("message_appended", handleMessage);
   es.addEventListener("crons_changed", handleCrons);
+  es.addEventListener("memory_updated", handleMemoryUpdated);
 
   return () => {
     es.removeEventListener("message_appended", handleMessage);
     es.removeEventListener("crons_changed", handleCrons);
+    es.removeEventListener("memory_updated", handleMemoryUpdated);
     es.close();
   };
 }

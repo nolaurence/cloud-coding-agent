@@ -6,7 +6,27 @@
         SELECT id, user_id, role, content, reasoning, model_label, meta, created_at
         FROM bot_messages
         WHERE user_id = #{userId}
-        ORDER BY created_at ASC
+        ORDER BY created_at ASC, id ASC
+    </select>
+
+    <select id="selectByUserIdAfter" resultType="cn.nolaurence.proxy.agent.persistence.entity.BotMessageEntity">
+        SELECT id, user_id, role, content, reasoning, model_label, meta, created_at
+        FROM bot_messages
+        WHERE user_id = #{userId} AND created_at &gt; #{afterMs}
+        ORDER BY created_at ASC, id ASC
+    </select>
+
+    <select id="selectExpiredByUserId" resultType="cn.nolaurence.proxy.agent.persistence.entity.BotMessageEntity">
+        SELECT id, user_id, role, content, reasoning, model_label, meta, created_at
+        FROM bot_messages
+        WHERE user_id = #{userId} AND created_at &lt;= #{cutoffMs}
+        ORDER BY created_at ASC, id ASC
+    </select>
+
+    <select id="selectUsersWithExpiredMessages" resultType="java.lang.String">
+        SELECT DISTINCT user_id
+        FROM bot_messages
+        WHERE created_at &lt;= #{cutoffMs}
     </select>
 
     <insert id="upsert" parameterType="cn.nolaurence.proxy.agent.persistence.entity.BotMessageEntity">
