@@ -69,16 +69,17 @@ public class CodexRpcClient implements AutoCloseable {
     }
 
     public static List<String> resolveCodexCommand() {
+        return resolveCodexCommand(Path.of("").toAbsolutePath().normalize());
+    }
+
+    public static List<String> resolveCodexCommand(Path startDir) {
         String custom = System.getenv("CCA_CODEX_PATH");
         if (custom != null && !custom.isBlank()) {
             return List.of(custom.trim());
         }
-        // 自动探测仓库 node_modules/@openai/codex/bin/codex.js
-        Path cwd = Path.of("").toAbsolutePath().normalize();
-        for (Path base : List.of(cwd, cwd.getParent(), cwd.getParent() != null ? cwd.getParent().getParent() : cwd)) {
-            if (base == null) {
-                continue;
-            }
+        // 自动探测仓库 node_modules/@openai/codex/bin/codex.js（兼容容器 WORKDIR /app 等浅层目录）
+        Path base = startDir != null ? startDir.toAbsolutePath().normalize() : null;
+        for (int depth = 0; depth < 3 && base != null; depth++, base = base.getParent()) {
             Path loader = base.resolve("node_modules").resolve("@openai").resolve("codex").resolve("bin").resolve("codex.js");
             if (Files.isRegularFile(loader)) {
                 return List.of("node", loader.toString());

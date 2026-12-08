@@ -87,6 +87,14 @@ class RuntimeEnginesIntegrationTest {
     }
 
     @Test
+    void cliCommandResolutionDoesNotThrowNpeInShallowContainerWorkdir() {
+        assertThat(cn.nolaurence.proxy.agent.runtime.codex.CodexRpcClient.resolveCodexCommand(Path.of("/app"))).isNotEmpty();
+        assertThat(cn.nolaurence.proxy.agent.runtime.codex.CodexRpcClient.resolveCodexCommand(Path.of("/"))).isNotEmpty();
+        assertThat(DshConfigGenerator.resolveDshCommand(Path.of("/app"))).isNotEmpty();
+        assertThat(DshConfigGenerator.resolveDshCommand(Path.of("/"))).isNotEmpty();
+    }
+
+    @Test
     void dshPatchGeneratorProducesCordisArrayFormat() throws Exception {
         Path tmpHome = Files.createTempDirectory("cca-dsh-patch-test");
         try {

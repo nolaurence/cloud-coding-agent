@@ -318,9 +318,9 @@ public class PluginService {
         if (custom != null && !custom.isBlank()) {
             return Path.of(custom.trim()).toAbsolutePath().normalize();
         }
-        Path cwd = Path.of("").toAbsolutePath().normalize();
-        for (Path base : List.of(cwd, cwd.getParent(), cwd.getParent() != null ? cwd.getParent().getParent() : cwd)) {
-            if (base != null && Files.isDirectory(base.resolve("plugins"))) {
+        Path base = Path.of("").toAbsolutePath().normalize();
+        for (int depth = 0; depth < 3 && base != null; depth++, base = base.getParent()) {
+            if (Files.isDirectory(base.resolve("plugins"))) {
                 return base.resolve("plugins");
             }
         }

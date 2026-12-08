@@ -199,6 +199,7 @@ public class CodexEngineService {
                         .asText(resp.path("threadId").asText(UUID.randomUUID().toString()));
                 persistSnapshot();
             } catch (Exception ex) {
+                log.error("Codex session startup failed for thread {}", options.threadId(), ex);
                 close();
                 String msg = unwrapMessage(ex);
                 throw new IllegalStateException("启动 Codex 会话失败: " + (msg != null && !msg.isBlank() ? msg : ex.getClass().getSimpleName()), ex);

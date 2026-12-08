@@ -251,6 +251,7 @@ public class DshEngineService {
                     rpcRequest("session/resume", resumeParams).get(15, TimeUnit.SECONDS);
                 }
             } catch (Exception ex) {
+                log.error("DSH runtime startup failed for thread {}", options.threadId(), ex);
                 destroyProcess();
                 String detail = unwrapMessage(ex);
                 throw new IllegalStateException("启动 DSH 运行时失败: " + (detail != null && !detail.isBlank() ? detail : ex.getClass().getSimpleName()), ex);

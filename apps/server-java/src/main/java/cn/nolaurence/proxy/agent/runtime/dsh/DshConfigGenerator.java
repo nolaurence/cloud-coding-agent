@@ -231,6 +231,10 @@ public class DshConfigGenerator {
     }
 
     public static List<String> resolveDshCommand() {
+        return resolveDshCommand(Path.of("").toAbsolutePath().normalize());
+    }
+
+    public static List<String> resolveDshCommand(Path startDir) {
         String custom = System.getenv("CCA_DSH_PATH");
         if (custom == null || custom.isBlank()) {
             custom = System.getenv("DSH_BIN");
@@ -242,11 +246,9 @@ public class DshConfigGenerator {
             }
             return List.of(trimmed);
         }
-        Path cwd = Path.of("").toAbsolutePath().normalize();
-        for (Path base : List.of(cwd, cwd.getParent(), cwd.getParent() != null ? cwd.getParent().getParent() : cwd)) {
-            if (base == null) {
-                continue;
-            }
+        // 兼容容器 WORKDIR /app 等浅层目录，避免 List.of 传入 null 父目录触发 NPE
+        Path base = startDir != null ? startDir.toAbsolutePath().normalize() : null;
+        for (int depth = 0; depth < 3 && base != null; depth++, base = base.getParent()) {
             Path bin = base.resolve("node_modules").resolve("@deepseek-ai").resolve("dsh").resolve("lib").resolve("bin.js");
             if (Files.isRegularFile(bin)) {
                 return List.of("node", bin.toString());
