@@ -25,6 +25,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
@@ -105,6 +106,7 @@ public class CodexEngineService {
         private final Path cwdPath;
         private final AtomicBoolean running = new AtomicBoolean(false);
         private final CodexRpcClient rpc;
+        private final Map<String, RuntimeModels.ToolActivity> activeToolsById = new ConcurrentHashMap<>();
         private LlmGatewayService.GatewayHandle gateway;
         private volatile String nativeThreadId;
         private volatile String activeTurnId;
@@ -464,9 +466,11 @@ public class CodexEngineService {
             }
             String id = item.path("id").asText(UUID.randomUUID().toString());
             if (!done) {
+                long startedAt = System.currentTimeMillis();
                 RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                        id, turnId, toolName, "running", item.toString(), null, null, null, System.currentTimeMillis(), null
+                        id, turnId, toolName, "running", item.toString(), null, null, null, startedAt, null
                 );
+                activeToolsById.put(id, act);
                 emit(Map.of("kind", "tool.start", "activity", act));
             } else {
                 String statusStr = item.path("status").asText("");
@@ -479,8 +483,20 @@ public class CodexEngineService {
                 if (output.length() > 16_000) {
                     output = output.substring(0, 16_000);
                 }
+                RuntimeModels.ToolActivity started = activeToolsById.remove(id);
+                String args = started != null && started.args() != null ? started.args() : item.toString();
+                long now = System.currentTimeMillis();
                 RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                        id, turnId, toolName, failed ? "error" : "complete", null, output, null, null, System.currentTimeMillis(), System.currentTimeMillis()
+                        id,
+                        turnId,
+                        toolName,
+                        failed ? "error" : "complete",
+                        args,
+                        output,
+                        null,
+                        null,
+                        started != null ? started.startedAt() : now,
+                        now
                 );
                 emit(Map.of("kind", "tool.complete", "activity", act));
             }
@@ -605,6 +621,7 @@ public class CodexEngineService {
         @Override
         public void close() {
             running.set(false);
+            activeToolsById.clear();
             persistSnapshot();
             rpc.close();
             if (gateway != null) {

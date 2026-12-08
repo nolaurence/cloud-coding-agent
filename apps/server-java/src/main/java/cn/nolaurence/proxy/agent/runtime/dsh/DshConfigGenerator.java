@@ -7,6 +7,7 @@ import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
+import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -24,6 +25,10 @@ import java.util.Set;
 public class DshConfigGenerator {
 
     public static final String ROUTE_ID = "cca-primary";
+    private static final String DEEPSEEK_SEARCH_PATH = "/anthropic/v1";
+    private static final String OFFICIAL_SEARCH_BASE = "https://api.deepseek.com/anthropic/v1";
+    private static final String DSH_SEARCH_API_KEY_ENV = "DEEPSEEK_API_KEY";
+    private static final String DSH_SEARCH_BASE_URL_ENV = "DEEPSEEK_SEARCH_BASE_URL";
 
     private final ObjectMapper objectMapper;
 
@@ -57,12 +62,65 @@ public class DshConfigGenerator {
     }
 
     public Map<String, String> buildRuntimeCredentials(SettingsModels.ModelProviderConfig provider) {
+        return buildRuntimeCredentials(provider, System.getenv());
+    }
+
+    public Map<String, String> buildRuntimeCredentials(
+            SettingsModels.ModelProviderConfig provider,
+            Map<String, String> envSource
+    ) {
         Map<String, String> env = new LinkedHashMap<>();
         if (provider != null && provider.apiKey() != null && !provider.apiKey().isBlank()) {
             env.put(credentialEnvName(ROUTE_ID), provider.apiKey());
-            env.put("DEEPSEEK_API_KEY", provider.apiKey());
+            env.put(DSH_SEARCH_API_KEY_ENV, provider.apiKey());
+        }
+        String searchBase = resolveSearchBaseUrl(provider != null ? provider.baseUrl() : null, envSource);
+        if (searchBase != null) {
+            env.put(DSH_SEARCH_BASE_URL_ENV, searchBase);
         }
         return env;
+    }
+
+    static String resolveSearchBaseUrl(String chatBaseUrl, Map<String, String> envSource) {
+        String configured = null;
+        if (envSource != null) {
+            configured = envSource.get("CCA_DSH_SEARCH_BASE_URL");
+            if (configured == null || configured.isBlank()) {
+                configured = envSource.get(DSH_SEARCH_BASE_URL_ENV);
+            }
+        }
+        if (configured != null && !configured.isBlank()) {
+            String trimmed = configured.trim();
+            try {
+                URI uri = URI.create(trimmed);
+                String scheme = uri.getScheme();
+                if (("http".equalsIgnoreCase(scheme) || "https".equalsIgnoreCase(scheme))
+                        && (uri.getUserInfo() == null || uri.getUserInfo().isEmpty())) {
+                    String normalized = trimmed.replaceAll("/+$", "");
+                    if (!normalized.isEmpty()) {
+                        return normalized;
+                    }
+                }
+            } catch (IllegalArgumentException ignored) {
+                // fall through
+            }
+        }
+        if (chatBaseUrl == null || chatBaseUrl.isBlank()) {
+            return null;
+        }
+        try {
+            URI uri = URI.create(chatBaseUrl.trim());
+            String host = uri.getHost();
+            if (host != null) {
+                String lower = host.toLowerCase(Locale.ROOT);
+                if ("api.deepseek.com".equals(lower) || lower.endsWith(".deepseek.com")) {
+                    return OFFICIAL_SEARCH_BASE;
+                }
+            }
+        } catch (IllegalArgumentException ignored) {
+            // ignore
+        }
+        return null;
     }
 
     public Path prepareHomeAndPatch(
@@ -148,13 +206,29 @@ public class DshConfigGenerator {
         presets.putObject("workspace-write").put("sandbox", "workspace-write").put("approval", "never");
         presets.putObject("danger-full-access").put("sandbox", "danger-full-access").put("approval", "never");
 
-        // 5. agent-default-model
+        // 5. agent-default-model & web-search-deepseek
         if (provider != null && model != null && model.modelId() != null && !model.modelId().isBlank()) {
             ObjectNode defaultModelRow = rows.addObject();
             defaultModelRow.put("id", "agent-default-model");
             ObjectNode defCfg = defaultModelRow.putObject("config");
             defCfg.put("provider", ROUTE_ID);
             defCfg.put("model", model.modelId());
+
+            ObjectNode searchRow = rows.addObject();
+            searchRow.put("id", "web-search-deepseek");
+            ObjectNode searchCfg = searchRow.putObject("config");
+            boolean hasApiKey = provider.apiKey() != null && !provider.apiKey().isBlank();
+            searchCfg.put("apiKeyEnv", hasApiKey ? credentialEnvName(ROUTE_ID) : DSH_SEARCH_API_KEY_ENV);
+            searchCfg.put("model", "deepseek-v4-flash");
+            searchCfg.put("apiVersion", "2023-06-01");
+            searchCfg.put("maxTokens", 4096);
+            searchCfg.put("maxUses", 5);
+            String searchBase = resolveSearchBaseUrl(provider.baseUrl(), System.getenv());
+            if (searchBase != null) {
+                searchCfg.put("baseURL", searchBase.endsWith(DEEPSEEK_SEARCH_PATH)
+                        ? searchBase
+                        : searchBase.replaceAll("/+$", ""));
+            }
         }
 
         // 6. Enabled MCP servers via insert

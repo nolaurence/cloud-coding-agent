@@ -158,7 +158,7 @@ public class DshEngineService {
         private final AtomicLong rpcId = new AtomicLong(0);
         private final Map<Long, CompletableFuture<JsonNode>> pending = new ConcurrentHashMap<>();
         private final Deque<String> stderrTail = new ArrayDeque<>();
-        private final Map<String, String> toolNamesByCallId = new ConcurrentHashMap<>();
+        private final Map<String, RuntimeModels.ToolActivity> activeToolsByCallId = new ConcurrentHashMap<>();
 
         private volatile Process process;
         private volatile BufferedWriter stdin;
@@ -454,13 +454,14 @@ public class DshEngineService {
                 case "tool/call" -> {
                     String callId = data.path("callId").asText(UUID.randomUUID().toString());
                     String name = data.path("name").asText("tool");
-                    toolNamesByCallId.put(callId, name);
                     String rawArgs = data.path("arguments").isTextual()
                             ? data.path("arguments").asText()
                             : data.path("arguments").toString();
+                    long startedAt = System.currentTimeMillis();
                     RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                            callId, turnId, name, "running", rawArgs, null, null, null, System.currentTimeMillis(), null
+                            callId, turnId, name, "running", rawArgs, null, null, null, startedAt, null
                     );
+                    activeToolsByCallId.put(callId, act);
                     options.eventSink().accept(Map.of("kind", "tool.start", "activity", act));
                 }
                 case "tool/result" -> {
@@ -484,10 +485,10 @@ public class DshEngineService {
                     if (callId.isEmpty()) {
                         callId = data.path("callId").asText(UUID.randomUUID().toString());
                     }
-                    String name = toolNamesByCallId.remove(callId);
-                    if (name == null || name.isBlank()) {
-                        name = data.path("name").asText("tool");
-                    }
+                    RuntimeModels.ToolActivity started = activeToolsByCallId.remove(callId);
+                    String name = started != null && started.toolName() != null && !started.toolName().isBlank()
+                            ? started.toolName()
+                            : data.path("name").asText("tool");
                     boolean isError = message.path("isError").asBoolean(false)
                             || data.path("isError").asBoolean(false)
                             || (data.has("error") && !data.get("error").isNull());
@@ -503,8 +504,18 @@ public class DshEngineService {
                         output = data.path("error").path("name").asText("Error")
                                 + ": " + data.path("error").path("code").asText("failed");
                     }
+                    long now = System.currentTimeMillis();
                     RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
-                            callId, turnId, name, isError ? "error" : "complete", null, output, null, null, System.currentTimeMillis(), System.currentTimeMillis()
+                            callId,
+                            turnId,
+                            name,
+                            isError ? "error" : "complete",
+                            started != null ? started.args() : null,
+                            output,
+                            null,
+                            null,
+                            started != null ? started.startedAt() : now,
+                            now
                     );
                     options.eventSink().accept(Map.of("kind", "tool.complete", "activity", act));
                 }
@@ -569,6 +580,7 @@ public class DshEngineService {
                 fut.cancel(true);
             }
             pending.clear();
+            activeToolsByCallId.clear();
             Process proc = this.process;
             this.process = null;
             this.stdin = null;

@@ -276,3 +276,36 @@ test("collaborator user.message arriving during optimistic send does not overwri
   assert.deepEqual(withOther.messages.map((m) => m.id), ["bob-msg-1", "optimistic-user-4"]);
   assert.equal(withOther.pendingSend?.messageId, "optimistic-user-4");
 });
+
+test("tool.complete preserves args and startedAt from tool.start when server omits them", () => {
+  const started = applyThreadEvent(runningState(), {
+    kind: "tool.start",
+    activity: {
+      id: "call-1",
+      turnId: "turn-1",
+      toolName: "bash",
+      status: "running",
+      args: JSON.stringify({ command: "curl -s https://wttr.in/Hangzhou" }),
+      startedAt: 1_500,
+    },
+  });
+
+  const completed = applyThreadEvent(started, {
+    kind: "tool.complete",
+    activity: {
+      id: "call-1",
+      turnId: "turn-1",
+      toolName: "bash",
+      status: "error",
+      result: "/bin/bash: line 1: curl: command not found",
+      startedAt: 2_500,
+      endedAt: 2_500,
+    },
+  });
+
+  assert.equal(completed.activities.length, 1);
+  assert.equal(completed.activities[0]?.args, JSON.stringify({ command: "curl -s https://wttr.in/Hangzhou" }));
+  assert.equal(completed.activities[0]?.startedAt, 1_500);
+  assert.equal(completed.activities[0]?.endedAt, 2_500);
+  assert.equal(completed.activities[0]?.status, "error");
+});

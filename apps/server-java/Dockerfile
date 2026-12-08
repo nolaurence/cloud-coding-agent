@@ -9,7 +9,7 @@ RUN ./mvnw -B package -DskipTests
 FROM eclipse-temurin:17-jre
 WORKDIR /app
 # 保留 Node.js 运行时与 Git，供 Java 子进程拉起 codex / dsh CLI 与 Git 工作区操作
-RUN apt-get update && apt-get install -y --no-install-recommends git curl ca-certificates nodejs npm \
+RUN apt-get update && apt-get install -y --no-install-recommends git curl jq python3 wget ca-certificates nodejs npm \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=builder /build/target/agent-server-*.jar /app/agent-server.jar
 COPY apps/web/dist /app/web/dist

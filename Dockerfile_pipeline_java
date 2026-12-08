@@ -23,12 +23,16 @@ RUN apt-get update \
         openjdk-17-jre-headless \
         ca-certificates \
         chromium \
+        curl \
         fonts-noto-cjk \
         git \
+        jq \
         openssh-client \
         novnc \
+        python3 \
         ripgrep \
         websockify \
+        wget \
         x11vnc \
         xvfb \
     && rm -rf /var/lib/apt/lists/* \

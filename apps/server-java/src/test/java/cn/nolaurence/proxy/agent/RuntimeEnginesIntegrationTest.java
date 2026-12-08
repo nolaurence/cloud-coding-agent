@@ -175,6 +175,21 @@ class RuntimeEnginesIntegrationTest {
             assertThat(route.path("baseURL").asText()).isEqualTo("https://api.example.com/v1");
             assertThat(route.path("apiKeyEnv").asText()).isEqualTo("CCA_DSH_KEY_CCA_PRIMARY");
             assertThat(route.path("api").asText()).isEqualTo("openai-completions");
+            boolean hasSearchPatch = false;
+            for (JsonNode row : tree) {
+                if ("web-search-deepseek".equals(row.path("id").asText())) {
+                    hasSearchPatch = true;
+                    assertThat(row.path("config").path("apiKeyEnv").asText()).isEqualTo("CCA_DSH_KEY_CCA_PRIMARY");
+                }
+            }
+            assertThat(hasSearchPatch).isTrue();
+
+            SettingsModels.ModelProviderConfig officialDeepSeek = new SettingsModels.ModelProviderConfig(
+                    "p-ds-official", "DeepSeek", "openai", "https://api.deepseek.com/v1", "sk-ds", "completions", null, List.of()
+            );
+            Map<String, String> creds = dshConfigGenerator.buildRuntimeCredentials(officialDeepSeek, Map.of());
+            assertThat(creds.get("DEEPSEEK_SEARCH_BASE_URL")).isEqualTo("https://api.deepseek.com/anthropic/v1");
+            assertThat(creds.get("DEEPSEEK_API_KEY")).isEqualTo("sk-ds");
         } finally {
             deleteQuietly(tmpHome);
         }

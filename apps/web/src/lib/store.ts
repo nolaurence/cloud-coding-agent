@@ -613,7 +613,16 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
       return {
         ...state,
         activities: state.activities.some((a) => a.id === event.activity.id)
-          ? state.activities.map((a) => (a.id === event.activity.id ? event.activity : a))
+          ? state.activities.map((a) =>
+              a.id === event.activity.id
+                ? {
+                    ...a,
+                    ...event.activity,
+                    args: event.activity.args ?? a.args,
+                    startedAt: a.startedAt || event.activity.startedAt,
+                  }
+                : a,
+            )
           : [...state.activities, event.activity],
       };
     case "subagent.update":
