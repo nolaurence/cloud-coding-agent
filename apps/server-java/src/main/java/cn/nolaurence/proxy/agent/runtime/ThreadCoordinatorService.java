@@ -5,6 +5,7 @@ import cn.nolaurence.proxy.agent.protocol.model.ProtocolUtils;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
 import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
+import cn.nolaurence.proxy.agent.runtime.browser.BrowserPoolService;
 import cn.nolaurence.proxy.agent.runtime.codex.CodexEngineService;
 import cn.nolaurence.proxy.agent.runtime.dsh.DshEngineService;
 import cn.nolaurence.proxy.agent.workspace.UploadService;
@@ -42,6 +43,7 @@ public class ThreadCoordinatorService {
     private final CodexEngineService codexEngine;
     private final DshEngineService dshEngine;
     private final UploadService uploadService;
+    private final BrowserPoolService browserPoolService;
     private final ObjectMapper objectMapper;
 
     private final Map<String, AgentSession> activeSessions = new ConcurrentHashMap<>();
@@ -72,6 +74,7 @@ public class ThreadCoordinatorService {
             CodexEngineService codexEngine,
             DshEngineService dshEngine,
             UploadService uploadService,
+            BrowserPoolService browserPoolService,
             ObjectMapper objectMapper
     ) {
         this.store = store;
@@ -80,6 +83,7 @@ public class ThreadCoordinatorService {
         this.codexEngine = codexEngine;
         this.dshEngine = dshEngine;
         this.uploadService = uploadService;
+        this.browserPoolService = browserPoolService;
         this.objectMapper = objectMapper;
     }
 
@@ -199,6 +203,7 @@ public class ThreadCoordinatorService {
         }
         pendingPermissions.remove(threadId);
         liveTurns.remove(threadId);
+        browserPoolService.stopThread(threadId);
         eventStore.deleteEvents(threadId);
         snapshotService.deleteState(threadId);
         store.removeThread(threadId);

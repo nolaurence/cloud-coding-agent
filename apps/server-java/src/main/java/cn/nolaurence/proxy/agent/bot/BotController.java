@@ -86,7 +86,7 @@ public class BotController {
     }
 
     @GetMapping(value = "/api/bot/events", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter liveEvents(
+    public ResponseEntity<SseEmitter> liveEvents(
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestParam(value = "token", required = false) String queryToken
     ) {
@@ -115,7 +115,7 @@ public class BotController {
         emitter.onCompletion(cleanup);
         emitter.onTimeout(cleanup);
         emitter.onError(ex -> cleanup.run());
-        return emitter;
+        return sseResponse(emitter);
     }
 
     @PutMapping("/api/bot/model")
@@ -224,7 +224,7 @@ public class BotController {
     }
 
     @PostMapping(value = "/api/bot/messages", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public SseEmitter sendMessage(
+    public ResponseEntity<SseEmitter> sendMessage(
             @RequestHeader(value = "Authorization", required = false) String auth,
             @RequestBody(required = false) MessagePayload body
     ) {
@@ -308,7 +308,16 @@ public class BotController {
             }
         });
 
-        return emitter;
+        return sseResponse(emitter);
+    }
+
+    private static ResponseEntity<SseEmitter> sseResponse(SseEmitter emitter) {
+        return ResponseEntity.ok()
+                .header("Cache-Control", "no-cache, no-transform")
+                .header("X-Accel-Buffering", "no")
+                .header("Connection", "keep-alive")
+                .contentType(MediaType.TEXT_EVENT_STREAM)
+                .body(emitter);
     }
 
     private static void sendSse(SseEmitter emitter, String eventName, Object data) {

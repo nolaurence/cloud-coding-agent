@@ -41,7 +41,7 @@ public class BotStoreService {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
-    public record BotModelOption(String providerId, String modelId, String label) {
+    public record BotModelOption(String providerId, String providerName, String modelId, String label) {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)

@@ -144,7 +144,7 @@ public class DocumentPreviewService {
         try (ZipInputStream zis = new ZipInputStream(new ByteArrayInputStream(data))) {
             ZipEntry entry;
             while ((entry = zis.getNextEntry()) != null) {
-                if (!entry.isDirectory() && entry.getName().endsWith(".xml") || entry.getName().endsWith(".rels")) {
+                if (!entry.isDirectory() && (entry.getName().endsWith(".xml") || entry.getName().endsWith(".rels"))) {
                     entries.put(entry.getName(), new String(zis.readAllBytes(), StandardCharsets.UTF_8));
                 }
             }

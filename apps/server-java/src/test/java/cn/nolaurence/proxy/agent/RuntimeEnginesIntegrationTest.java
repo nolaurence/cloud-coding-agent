@@ -1,5 +1,7 @@
 package cn.nolaurence.proxy.agent;
 
+import cn.nolaurence.proxy.agent.bot.BotLlmService;
+import cn.nolaurence.proxy.agent.bot.BotStoreService;
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
@@ -46,6 +48,7 @@ class RuntimeEnginesIntegrationTest {
     @Autowired private AppStoreService store;
     @Autowired private WorkspaceProjectService workspaceProjectService;
     @Autowired private ThreadCoordinatorService coordinator;
+    @Autowired private BotLlmService botLlmService;
 
     @Test
     void llmGatewayTranslatesResponsesApiToChatCompletionsSse() throws Exception {
@@ -83,6 +86,59 @@ class RuntimeEnginesIntegrationTest {
             }
         } finally {
             mockUpstream.stop(0);
+        }
+    }
+
+    @Test
+    void botLlmSupportsResponsesApiStreamingAndExposesProviderName() throws Exception {
+        HttpServer mockResponses = HttpServer.create(new InetSocketAddress("127.0.0.1", 0), 0);
+        mockResponses.createContext("/v1/responses", ex -> {
+            String sse = ""
+                    + "event: response.reasoning_summary_text.delta\n"
+                    + "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"thinking...\"}\n\n"
+                    + "event: response.output_text.delta\n"
+                    + "data: {\"type\":\"response.output_text.delta\",\"delta\":\"BOT_RESP_OK\"}\n\n"
+                    + "event: response.completed\n"
+                    + "data: {\"type\":\"response.completed\"}\n\n";
+            byte[] bytes = sse.getBytes(StandardCharsets.UTF_8);
+            ex.getResponseHeaders().set("Content-Type", "text/event-stream; charset=utf-8");
+            ex.sendResponseHeaders(200, bytes.length);
+            try (OutputStream out = ex.getResponseBody()) {
+                out.write(bytes);
+            }
+        });
+        mockResponses.start();
+        try {
+            SettingsModels.ModelProviderConfig provider = new SettingsModels.ModelProviderConfig(
+                    "p-bot-resp", "RespProvider", "openai",
+                    "http://127.0.0.1:" + mockResponses.getAddress().getPort() + "/v1",
+                    "sk-bot-resp", "responses", null,
+                    List.of(new SettingsModels.ModelEntry("gpt-resp", "GPT Resp", 128000, null, null, null))
+            );
+            SettingsModels.AppSettings next = store.getSettings().copy();
+            next.getProviders().add(provider);
+            store.saveSettings(next);
+
+            assertThat(botLlmService.listBotModels())
+                    .anyMatch(m -> "p-bot-resp".equals(m.providerId()) && "RespProvider".equals(m.providerName()));
+
+            BotLlmService.ResolvedTarget target = new BotLlmService.ResolvedTarget(provider, "gpt-resp", "RespProvider / GPT Resp");
+            StringBuilder deltas = new StringBuilder();
+            StringBuilder reasonings = new StringBuilder();
+            BotLlmService.StreamResult res = botLlmService.streamChatCompletion(
+                    target,
+                    "",
+                    List.of(new BotStoreService.BotMessageDto("u1", "admin", "user", "hi", null, null, null, System.currentTimeMillis())),
+                    deltas::append,
+                    reasonings::append,
+                    new java.util.concurrent.atomic.AtomicBoolean(false)
+            );
+            assertThat(res.content()).isEqualTo("BOT_RESP_OK");
+            assertThat(res.reasoning()).isEqualTo("thinking...");
+            assertThat(deltas.toString()).isEqualTo("BOT_RESP_OK");
+            assertThat(reasonings.toString()).isEqualTo("thinking...");
+        } finally {
+            mockResponses.stop(0);
         }
     }
 

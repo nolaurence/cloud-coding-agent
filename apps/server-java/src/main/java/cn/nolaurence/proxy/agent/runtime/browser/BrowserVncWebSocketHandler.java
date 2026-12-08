@@ -3,21 +3,31 @@ package cn.nolaurence.proxy.agent.runtime.browser;
 import org.springframework.stereotype.Component;
 import org.springframework.web.socket.BinaryMessage;
 import org.springframework.web.socket.CloseStatus;
+import org.springframework.web.socket.SubProtocolCapable;
 import org.springframework.web.socket.TextMessage;
+import org.springframework.web.socket.WebSocketHttpHeaders;
 import org.springframework.web.socket.WebSocketMessage;
 import org.springframework.web.socket.WebSocketSession;
 import org.springframework.web.socket.client.standard.StandardWebSocketClient;
 import org.springframework.web.socket.handler.AbstractWebSocketHandler;
 
 import java.io.IOException;
+import java.net.URI;
+import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.TimeUnit;
 
 /**
  * 对应 apps/server/src/index.ts 中的 /browser-vnc WebSocket 双向透传代理。
  */
 @Component
-public class BrowserVncWebSocketHandler extends AbstractWebSocketHandler {
+public class BrowserVncWebSocketHandler extends AbstractWebSocketHandler implements SubProtocolCapable {
+
+    @Override
+    public List<String> getSubProtocols() {
+        return List.of("binary");
+    }
 
     public static final String ATTR_TICKET = "cca.vnc.ticket";
     private static final CloseStatus CLOSE_UNAUTHORIZED = new CloseStatus(4401, "unauthorized");
@@ -45,40 +55,39 @@ public class BrowserVncWebSocketHandler extends AbstractWebSocketHandler {
             client.close(CLOSE_UNAVAILABLE);
             return;
         }
-        wsClient.execute(new AbstractWebSocketHandler() {
-            @Override
-            public void handleMessage(WebSocketSession upstream, WebSocketMessage<?> message) throws Exception {
-                if (client.isOpen()) {
-                    client.sendMessage(message);
+        WebSocketHttpHeaders headers = new WebSocketHttpHeaders();
+        headers.setSecWebSocketProtocol(List.of("binary"));
+        try {
+            WebSocketSession upstream = wsClient.execute(new AbstractWebSocketHandler() {
+                @Override
+                public void handleMessage(WebSocketSession upstreamSession, WebSocketMessage<?> message) throws Exception {
+                    if (client.isOpen()) {
+                        client.sendMessage(message);
+                    }
                 }
-            }
 
-            @Override
-            public void afterConnectionClosed(WebSocketSession upstream, CloseStatus status) throws Exception {
-                upstreamByClient.remove(client.getId());
-                if (client.isOpen()) {
-                    client.close();
+                @Override
+                public void afterConnectionClosed(WebSocketSession upstreamSession, CloseStatus status) throws Exception {
+                    upstreamByClient.remove(client.getId());
+                    if (client.isOpen()) {
+                        client.close();
+                    }
                 }
-            }
 
-            @Override
-            public void handleTransportError(WebSocketSession upstream, Throwable exception) throws Exception {
-                upstreamByClient.remove(client.getId());
-                if (client.isOpen()) {
-                    client.close(CLOSE_UNAVAILABLE);
+                @Override
+                public void handleTransportError(WebSocketSession upstreamSession, Throwable exception) throws Exception {
+                    upstreamByClient.remove(client.getId());
+                    if (client.isOpen()) {
+                        client.close(CLOSE_UNAVAILABLE);
+                    }
                 }
+            }, headers, URI.create("ws://127.0.0.1:" + port)).get(5, TimeUnit.SECONDS);
+            upstreamByClient.put(client.getId(), upstream);
+        } catch (Exception ex) {
+            if (client.isOpen()) {
+                client.close(CLOSE_UNAVAILABLE);
             }
-        }, "ws://127.0.0.1:" + port).whenComplete((upstream, err) -> {
-            if (err != null) {
-                try {
-                    client.close(CLOSE_UNAVAILABLE);
-                } catch (IOException ignored) {
-                    // ignore
-                }
-            } else {
-                upstreamByClient.put(client.getId(), upstream);
-            }
-        });
+        }
     }
 
     @Override
