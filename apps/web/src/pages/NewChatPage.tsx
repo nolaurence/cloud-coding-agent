@@ -242,7 +242,7 @@ export function NewChatPage() {
           <div className="mb-7 text-center">
             <BrandLogo className="mx-auto mb-3.5 h-10 w-10" />
             {orderedProjects.length > 0 && effectiveProjectName ? (
-              <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-2 text-[21px] font-medium leading-8 tracking-[-0.015em] text-label-1">
+              <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[24px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1">
                 <span>我们应该在</span>
                 <WorkspacePicker
                   projects={orderedProjects}
@@ -253,7 +253,7 @@ export function NewChatPage() {
                 <span>中做些什么？</span>
               </h1>
             ) : (
-              <h1 className="text-[21px] font-medium leading-8 tracking-[-0.015em] text-label-1">
+              <h1 className="text-[24px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1">
                 今天要处理什么？
               </h1>
             )}

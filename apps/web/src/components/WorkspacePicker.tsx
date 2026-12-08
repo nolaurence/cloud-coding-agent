@@ -1,11 +1,46 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { Check, ChevronDown, Folder, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 import { Popover } from "radix-ui";
 import type { Workspace } from "@cca/protocol";
 import { cn } from "../lib/utils";
 import "./composer.css";
 
-const SEARCH_THRESHOLD = 6;
+const BADGE_PALETTE = [
+  "bg-sky-100 text-sky-700 dark:bg-sky-500/20 dark:text-sky-300",
+  "bg-rose-100 text-rose-700 dark:bg-rose-500/20 dark:text-rose-300",
+  "bg-amber-100 text-amber-700 dark:bg-amber-500/20 dark:text-amber-300",
+  "bg-emerald-100 text-emerald-700 dark:bg-emerald-500/20 dark:text-emerald-300",
+  "bg-indigo-100 text-indigo-700 dark:bg-indigo-500/20 dark:text-indigo-300",
+  "bg-violet-100 text-violet-700 dark:bg-violet-500/20 dark:text-violet-300",
+  "bg-teal-100 text-teal-700 dark:bg-teal-500/20 dark:text-teal-300",
+  "bg-slate-200/80 text-slate-700 dark:bg-slate-500/25 dark:text-slate-300",
+] as const;
+
+const CJK_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
+
+function workspaceBadgeText(name: string): string {
+  const trimmed = name.trim();
+  if (!trimmed) return "W";
+  const segments = trimmed.split(/[\s\-_./]+/).filter(Boolean);
+  if (segments.length >= 2) {
+    const first = Array.from(segments[0]!)[0] ?? "";
+    const last = Array.from(segments[segments.length - 1]!)[0] ?? "";
+    return `${first}${last}`.toUpperCase();
+  }
+  const chars = Array.from(trimmed);
+  if (CJK_RE.test(chars[0] ?? "")) {
+    return chars[0]!;
+  }
+  return chars.slice(0, 2).join("").toUpperCase();
+}
+
+function workspaceBadgeClass(name: string): string {
+  let hash = 0;
+  for (let i = 0; i < name.length; i += 1) {
+    hash = (hash * 31 + name.charCodeAt(i)) | 0;
+  }
+  return BADGE_PALETTE[Math.abs(hash) % BADGE_PALETTE.length]!;
+}
 
 export function WorkspacePicker({
   projects,
@@ -24,7 +59,6 @@ export function WorkspacePicker({
   const searchRef = useRef<HTMLInputElement>(null);
 
   const current = projects.find((project) => project.id === value) ?? projects[0];
-  const showSearch = projects.length >= SEARCH_THRESHOLD;
   const filtered = useMemo(() => {
     const keyword = query.trim().toLowerCase();
     if (!keyword) return projects;
@@ -44,75 +78,58 @@ export function WorkspacePicker({
           aria-haspopup="listbox"
           title={current ? `切换工作区：${current.name}` : "选择工作区"}
           disabled={disabled || projects.length === 0}
-          className="group inline-flex max-w-[260px] items-center gap-1.5 rounded-xl border-[0.5px] border-line-2 bg-panel px-2.5 py-1 align-middle text-[18px] font-medium leading-6 text-label-1 shadow-[0_1px_2px_rgb(17_24_39/5%)] transition-[background-color,border-color,color] duration-150 hover:border-line-3 hover:bg-hover-solid focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:border-line-3 data-[state=open]:bg-hover-solid disabled:opacity-50 dark:bg-card dark:shadow-[0_1px_2px_rgb(0_0_0/20%)] dark:hover:bg-accent dark:data-[state=open]:bg-accent"
+          className="inline-block max-w-full cursor-pointer truncate border-0 bg-transparent p-0 text-inherit decoration-current decoration-[1.75px] underline-offset-[5px] hover:underline focus-visible:rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring data-[state=open]:underline disabled:cursor-default disabled:opacity-50 disabled:no-underline sm:max-w-[360px]"
         >
-          <Folder
-            className="size-4 shrink-0 text-label-3 transition-colors group-hover:text-label-2 group-data-[state=open]:text-label-2"
-            strokeWidth={1.8}
-            aria-hidden="true"
-          />
-          <span className="min-w-0 truncate">{current?.name ?? "选择工作区"}</span>
-          <ChevronDown
-            className="size-3.5 shrink-0 text-label-3 transition-transform duration-150 group-data-[state=open]:rotate-180"
-            aria-hidden="true"
-          />
+          {current?.name ?? "选择工作区"}
         </button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content
-          className="composer-popover w-[280px] max-w-[calc(100vw-24px)] p-1.5"
+          className="composer-popover w-[272px] max-w-[calc(100vw-24px)] rounded-xl p-1.5"
           side="bottom"
-          align="center"
+          align="start"
           sideOffset={8}
           collisionPadding={12}
           aria-label="工作区列表"
           onOpenAutoFocus={(event) => {
             event.preventDefault();
-            if (showSearch) {
-              searchRef.current?.focus();
-              return;
-            }
-            const selected =
-              listRef.current?.querySelector<HTMLButtonElement>('[aria-selected="true"]:not(:disabled)') ??
-              listRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)");
-            selected?.focus({ preventScroll: true });
+            searchRef.current?.focus({ preventScroll: true });
           }}
         >
-          <div className="px-2.5 pb-1.5 pt-1 text-[12px] font-medium text-muted-foreground">
-            选择工作区
+          <div className="mx-1 mb-1 flex items-center gap-2 border-b border-border px-1.5 py-2 transition-colors focus-within:border-ring">
+            <Search
+              className="size-4 shrink-0 text-muted-foreground"
+              strokeWidth={1.8}
+              aria-hidden="true"
+            />
+            <input
+              ref={searchRef}
+              type="text"
+              value={query}
+              onChange={(event) => setQuery(event.target.value)}
+              placeholder="搜索工作区…"
+              aria-label="搜索工作区"
+              className="w-full min-w-0 bg-transparent text-[13.5px] leading-5 text-foreground placeholder:text-muted-foreground focus:outline-none"
+              onKeyDown={(event) => {
+                if (event.key === "ArrowDown") {
+                  event.preventDefault();
+                  listRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+                } else if (event.key === "Enter" && filtered.length > 0) {
+                  event.preventDefault();
+                  const target = query.trim()
+                    ? filtered[0]!
+                    : (filtered.find((project) => project.id === current?.id) ?? filtered[0]!);
+                  setOpen(false);
+                  onChange(target.id);
+                }
+              }}
+            />
           </div>
-          {showSearch && (
-            <div className="relative mb-1.5 px-1">
-              <Search
-                className="pointer-events-none absolute left-3.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <input
-                ref={searchRef}
-                type="text"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-                placeholder="搜索工作区…"
-                aria-label="搜索工作区"
-                className="h-8 w-full rounded-lg border-[0.5px] border-line-2 bg-background pl-8 pr-2.5 text-[12.5px] text-foreground placeholder:text-muted-foreground focus:border-line-3 focus:outline-none"
-                onKeyDown={(event) => {
-                  if (event.key === "ArrowDown") {
-                    event.preventDefault();
-                    listRef.current?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
-                  } else if (event.key === "Enter" && filtered.length === 1) {
-                    event.preventDefault();
-                    setOpen(false);
-                    onChange(filtered[0]!.id);
-                  }
-                }}
-              />
-            </div>
-          )}
           <div
             ref={listRef}
             role="listbox"
             aria-label="工作区"
-            className="max-h-[280px] overflow-y-auto overscroll-contain"
+            className="max-h-[280px] space-y-0.5 overflow-y-auto overscroll-contain pt-0.5"
             onKeyDown={(event) => {
               if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
               event.preventDefault();
@@ -121,6 +138,10 @@ export function WorkspacePicker({
               );
               if (buttons.length === 0) return;
               const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
+              if (event.key === "ArrowUp" && index === 0) {
+                searchRef.current?.focus();
+                return;
+              }
               const next =
                 event.key === "Home"
                   ? 0
@@ -144,22 +165,28 @@ export function WorkspacePicker({
                     onChange(project.id);
                   }}
                   className={cn(
-                    "flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left text-[13px] leading-5 transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none disabled:opacity-50",
-                    selected ? "bg-accent/45 font-medium text-foreground" : "text-label-2",
+                    "flex w-full cursor-pointer items-center gap-2.5 rounded-lg px-2 py-2 text-left text-[13.5px] leading-5 transition-colors hover:bg-accent/70 focus-visible:bg-accent/70 focus-visible:outline-none disabled:cursor-default disabled:opacity-50",
+                    selected ? "bg-accent/70 font-medium text-foreground" : "text-foreground/90",
                   )}
                 >
-                  <Folder
-                    className={cn("size-4 shrink-0", selected ? "text-foreground" : "text-muted-foreground")}
-                    strokeWidth={1.8}
+                  <span
+                    className={cn(
+                      "inline-flex size-5 shrink-0 select-none items-center justify-center rounded-[5px] text-[10px] font-semibold leading-none tracking-tight",
+                      workspaceBadgeClass(project.name),
+                    )}
                     aria-hidden="true"
-                  />
+                  >
+                    {workspaceBadgeText(project.name)}
+                  </span>
                   <span className="min-w-0 flex-1 truncate">{project.name}</span>
-                  {selected && <Check className="size-4 shrink-0 text-foreground" aria-hidden="true" />}
+                  {selected && (
+                    <Check className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
                 </button>
               );
             })}
             {filtered.length === 0 && (
-              <div className="px-2.5 py-4 text-center text-[12px] text-muted-foreground">
+              <div className="px-2.5 py-4 text-center text-[12.5px] text-muted-foreground">
                 未找到匹配的工作区
               </div>
             )}
