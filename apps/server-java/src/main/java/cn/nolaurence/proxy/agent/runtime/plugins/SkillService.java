@@ -3,6 +3,7 @@ package cn.nolaurence.proxy.agent.runtime.plugins;
 import cn.nolaurence.proxy.agent.config.CcaProperties;
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.io.IOException;
@@ -14,6 +15,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -30,10 +32,17 @@ public class SkillService {
 
     private final CcaProperties properties;
     private final AppStoreService store;
+    private final PluginService pluginService;
 
     public SkillService(CcaProperties properties, AppStoreService store) {
+        this(properties, store, null);
+    }
+
+    @Autowired
+    public SkillService(CcaProperties properties, AppStoreService store, PluginService pluginService) {
         this.properties = properties;
         this.store = store;
+        this.pluginService = pluginService;
     }
 
     public List<SettingsModels.SkillInfo> listSkills() {
@@ -41,10 +50,15 @@ public class SkillService {
         List<SettingsModels.SkillInfo> out = new ArrayList<>();
         Set<String> seen = new HashSet<>();
 
-        scanSkillDir(properties.skillsDir(), "platform", false, null, disabled, seen, out);
+        scanSkillDir(properties.skillsDir(), "platform", true, null, disabled, seen, out);
         for (String extra : store.getSettings().getSkillDirectories()) {
             if (extra != null && !extra.isBlank()) {
-                scanSkillDir(Path.of(extra.trim()), "workspace", false, null, disabled, seen, out);
+                scanSkillDir(Path.of(extra.trim()), "platform", false, null, disabled, seen, out);
+            }
+        }
+        if (pluginService != null) {
+            for (Map.Entry<String, Path> entry : pluginService.enabledPluginSkillDirectories().entrySet()) {
+                scanSkillDir(entry.getValue(), "platform", false, entry.getKey(), disabled, seen, out);
             }
         }
         out.sort(Comparator.comparing(SettingsModels.SkillInfo::name));
@@ -64,7 +78,7 @@ public class SkillService {
             String markdown = "---\nname: " + normalized + "\ndescription: " + desc.replace("\n", " ") + "\n---\n\n" + body;
             Files.writeString(dir.resolve("SKILL.md"), markdown, StandardCharsets.UTF_8);
             boolean disabled = store.getSettings().getDisabledSkills().contains(normalized);
-            return new SettingsModels.SkillInfo(normalized, desc, dir.toString(), body, disabled, false, "platform", null);
+            return new SettingsModels.SkillInfo(normalized, desc, dir.toString(), body, disabled, true, "platform", null);
         } catch (IOException ex) {
             throw new IllegalStateException("保存技能失败: " + ex.getMessage(), ex);
         }

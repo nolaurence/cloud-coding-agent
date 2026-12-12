@@ -1416,18 +1416,21 @@ export const useApp = create<AppState>((set, get) => {
         request<InstalledPlugin[]>({ type: "plugins.list" }),
         request<PluginMarketplace[]>({ type: "plugins.marketplaces.list" }),
       ]);
-      // 远程市场拉取失败不应影响其它市场与已安装列表
-      const catalogs = await Promise.all(marketplaces.map(async (marketplace) => {
+      set({ plugins, pluginMarketplaces: marketplaces });
+      // 远程市场拉取失败不应影响其它市场与已安装列表；内置/本地市场先返回时立即渲染，避免长时间空白
+      const catalogs: Array<MarketplacePlugin[] | undefined> = Array.from({ length: marketplaces.length });
+      await Promise.all(marketplaces.map(async (marketplace, index) => {
         try {
-          return await request<MarketplacePlugin[]>(
+          catalogs[index] = await request<MarketplacePlugin[]>(
             { type: "plugins.marketplace.browse", marketplaceId: marketplace.id },
             60_000,
           );
         } catch {
-          return [] as MarketplacePlugin[];
+          catalogs[index] = [];
         }
+        set({ pluginCatalog: catalogs.flatMap((items) => items ?? []) });
       }));
-      set({ plugins, pluginMarketplaces: marketplaces, pluginCatalog: catalogs.flat() });
+      set({ plugins, pluginMarketplaces: marketplaces, pluginCatalog: catalogs.flatMap((items) => items ?? []) });
     },
 
     installPlugin: async (source, subdirectory) => {

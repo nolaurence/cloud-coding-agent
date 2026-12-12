@@ -2,21 +2,33 @@ import fs from "node:fs";
 import path from "node:path";
 import type { ResourceScope, SkillInfo } from "@cca/protocol";
 import { pluginSkillDirectories } from "./agentPlugins.js";
-import { DATA_DIR, PLUGIN_DATA_DIR, SKILLS_DIR } from "./env.js";
+import { DATA_DIR, PLUGINS_DIR, PLUGIN_DATA_DIR, SKILLS_DIR } from "./env.js";
 import { store } from "./store.js";
 
 const WORKSPACE_SKILLS_PATH = path.join(".github", "skills");
 const SKILL_NAME = /^[a-z0-9](?:[a-z0-9-]{0,62}[a-z0-9])?$/;
 
-/** 插件技能视图位于 PLUGIN_DATA/<插件名>/skills,用于标注来源与只读状态。 */
+/** 插件技能视图位于 PLUGIN_DATA/<插件名>/skills（回退时位于 PLUGINS_DIR/<插件名>/...），用于标注来源与只读状态。 */
 function pluginNameOfDirectory(directory: string): string | undefined {
-  const root = path.resolve(PLUGIN_DATA_DIR);
   const target = path.resolve(directory);
-  const relative = path.relative(root, target);
-  if (relative === "" || relative.startsWith(`..${path.sep}`) || relative === ".." || path.isAbsolute(relative)) {
-    return undefined;
+  for (const base of [PLUGIN_DATA_DIR, PLUGINS_DIR]) {
+    const root = path.resolve(base);
+    const relative = path.relative(root, target);
+    if (relative !== "" && !relative.startsWith(`..${path.sep}`) && relative !== ".." && !path.isAbsolute(relative)) {
+      return relative.split(path.sep)[0];
+    }
   }
-  return relative.split(path.sep)[0];
+  return undefined;
+}
+
+function isDirectoryEntry(dir: string, entry: fs.Dirent): boolean {
+  if (entry.isDirectory()) return true;
+  if (!entry.isSymbolicLink()) return false;
+  try {
+    return fs.statSync(path.join(dir, entry.name)).isDirectory();
+  } catch {
+    return false;
+  }
 }
 
 export function unquoteYamlScalar(value: string): string {
@@ -111,7 +123,7 @@ function scanSkills(scope: ResourceScope, workspacePath?: string, extraDirectori
       throw error;
     }
     for (const entry of entries) {
-      if (!entry.isDirectory()) continue;
+      if (!isDirectoryEntry(dir, entry)) continue;
       const skillFile = path.join(dir, entry.name, "SKILL.md");
       if (scope === "workspace" && fs.existsSync(skillFile)) {
         const root = fs.realpathSync(dir);
@@ -242,7 +254,7 @@ export function enabledSkillDirectories(workspacePath: string): { dirs: string[]
   const dirs = [workspaceDir, ...platformDirs].filter((dir) => {
     try {
       return fs.readdirSync(dir, { withFileTypes: true }).some((entry) =>
-        entry.isDirectory() && fs.existsSync(path.join(dir, entry.name, "SKILL.md"))
+        isDirectoryEntry(dir, entry) && fs.existsSync(path.join(dir, entry.name, "SKILL.md"))
       );
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT") return false;

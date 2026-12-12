@@ -14,6 +14,7 @@ export function ComposerCompletionMenu({
   items,
   activeIndex,
   searching,
+  placement = "top",
   onSelect,
   onHover,
 }: {
@@ -22,6 +23,7 @@ export function ComposerCompletionMenu({
   items: readonly ComposerCompletionItem[];
   activeIndex: number;
   searching: boolean;
+  placement?: "top" | "bottom";
   onSelect: (key: string) => void;
   onHover: (index: number) => void;
 }) {
@@ -30,7 +32,10 @@ export function ComposerCompletionMenu({
       id={id}
       role="listbox"
       aria-label={kind === "file" ? "引用文件" : "命令与技能"}
-      className="absolute bottom-full left-0 z-50 mb-2 max-h-72 w-full overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg"
+      className={cn(
+        "absolute left-0 z-50 w-full overflow-y-auto rounded-2xl border border-border bg-popover p-1.5 text-popover-foreground shadow-lg",
+        placement === "bottom" ? "top-full mt-2 max-h-60" : "bottom-full mb-2 max-h-72",
+      )}
     >
       <div className="flex items-center gap-2 px-2 py-1.5 text-[11px] font-medium text-muted-foreground">
         {kind === "file" ? (

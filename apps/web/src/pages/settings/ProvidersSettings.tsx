@@ -293,7 +293,13 @@ export function ProvidersSettings() {
               <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[10px] font-normal">
                 {p.type === "openai" ? (p.wireApi === "responses" ? "openai-responses" : "openai") : p.type}
               </Badge>
-              <Button variant="ghost" size="icon" onClick={() => openEdit(p)}>
+              <Button
+                variant="ghost"
+                size="icon"
+                aria-label={`编辑 ${p.name}`}
+                title="编辑"
+                onClick={() => openEdit(p)}
+              >
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
               <Button

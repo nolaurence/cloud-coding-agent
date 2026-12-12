@@ -135,6 +135,24 @@ class M3EndToEndTest {
         var mkt = pluginService.addMarketplace("https://example.com/plugins.json");
         pluginService.removeMarketplace(mkt.id());
 
+        java.nio.file.Path tempPlugin = java.nio.file.Files.createTempDirectory("cca-windbg-plugin-");
+        java.nio.file.Files.writeString(
+                tempPlugin.resolve("plugin.json"),
+                "{\"name\":\"windbg\",\"version\":\"1.0.0\",\"description\":\"WinDbg skills\"}"
+        );
+        java.nio.file.Path pluginSkillDir = tempPlugin.resolve("skills").resolve("windbg-analyze");
+        java.nio.file.Files.createDirectories(pluginSkillDir);
+        java.nio.file.Files.writeString(
+                pluginSkillDir.resolve("SKILL.md"),
+                "---\nname: windbg-analyze\ndescription: Crash dump analysis\n---\n\n# WinDbg Analyze"
+        );
+        pluginService.installPlugin(tempPlugin.toString(), null);
+        assertThat(skillService.listSkills())
+                .anyMatch(s -> "windbg-analyze".equals(s.name()) && "windbg".equals(s.plugin()) && !s.builtin());
+        pluginService.setPluginEnabled("windbg", false);
+        assertThat(skillService.listSkills()).noneMatch(s -> "windbg-analyze".equals(s.name()));
+        pluginService.uninstallPlugin("windbg");
+
         // Cleanup
         coordinator.deleteThreadCompletely(forked.getId());
         coordinator.deleteThreadCompletely(thread.getId());

@@ -88,13 +88,14 @@ export async function startServer(options: { port?: number; host?: string; insta
   app.get("/api/browser/status", async (req, reply) => {
     const user = authenticate(req.headers.authorization);
     if (!user) return reply.code(401).send({ error: "未授权" });
-    const { threadId } = req.query as { threadId?: string };
+    const { threadId, retry } = req.query as { threadId?: string; retry?: string };
     const thread = threadId ? store.getThread(threadId) : undefined;
     if (!thread || getThreadAccess(user, thread) !== "owner") {
       return reply.code(403).send({ error: "只有会话所有者可以查看 Agent 浏览器" });
     }
     const manager = browserPool.forThread(thread.id);
-    if (manager.enabled && !manager.status().ready && !manager.status().starting) {
+    const current = manager.status();
+    if (manager.enabled && !current.ready && !current.starting && (!current.error || retry === "1")) {
       void manager.start().catch((error) => console.error(`[cca] 会话 ${thread.id} 浏览器启动失败`, error));
     }
     return manager.status();

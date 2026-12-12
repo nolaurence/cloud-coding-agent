@@ -59,10 +59,32 @@ export function NewChatPage() {
     () => sortSidebarWorkspaces(projects, workspaceOrder),
     [projects, workspaceOrder],
   );
+  const isDshCompatibleProvider = (providerId: string) => {
+    if (providerId === DEFAULT_MODEL_PROVIDER_ID) return false;
+    const provider = settings?.providers.find((candidate) => candidate.id === providerId);
+    return Boolean(provider && provider.type !== "azure");
+  };
+
+  const firstDshModel = useMemo(
+    () => models.find((option) => isDshCompatibleProvider(option.ref.providerId)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [models, settings?.providers],
+  );
+
   const effectiveProject =
     orderedProjects.find((project) => project.id === projectId) ?? orderedProjects[0];
   const effectiveProjectId = effectiveProject?.id ?? "";
-  const effectiveModel = model ?? settings?.defaultModel;
+  const effectiveModel = useMemo<ModelRef | undefined>(() => {
+    if (runtime !== "dsh") return model ?? settings?.defaultModel;
+    if (model && isDshCompatibleProvider(model.providerId)) return model;
+    if (settings?.defaultModel && isDshCompatibleProvider(settings.defaultModel.providerId)) {
+      return settings.defaultModel;
+    }
+    return firstDshModel
+      ? { ...firstDshModel.ref, reasoningEffort: firstDshModel.defaultReasoningEffort }
+      : undefined;
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [runtime, model, settings?.defaultModel, settings?.providers, firstDshModel]);
   const effectiveProjectName = effectiveProject?.name ?? "";
   const hasWorkspace = Boolean(effectiveProjectId);
   const panelOpen = useApp((s) => s.workspacePanelOpen);
@@ -79,22 +101,15 @@ export function NewChatPage() {
     setRuntime(next);
     setRuntimeError("");
     if (next !== "dsh") return;
-    const current = effectiveModel;
-    if (current && current.providerId !== DEFAULT_MODEL_PROVIDER_ID) return;
-    const fallback = models.find((option) => {
-      if (option.ref.providerId === DEFAULT_MODEL_PROVIDER_ID) return false;
-      const provider = settings?.providers.find(
-        (candidate) => candidate.id === option.ref.providerId,
-      );
-      return provider?.type !== "azure";
-    });
-    if (!fallback) {
-      setRuntimeError("DSH 引擎需要先在「设置 → 模型服务」中配置自定义模型");
+    const current = model ?? settings?.defaultModel;
+    if (current && isDshCompatibleProvider(current.providerId)) return;
+    if (!firstDshModel) {
+      setRuntimeError("DSH 引擎需要先在「设置 → 模型」中配置自定义模型");
       return;
     }
     setModel({
-      ...fallback.ref,
-      reasoningEffort: fallback.defaultReasoningEffort,
+      ...firstDshModel.ref,
+      reasoningEffort: firstDshModel.defaultReasoningEffort,
     });
   };
 
@@ -202,6 +217,7 @@ export function NewChatPage() {
           key={effectiveProjectId}
           threadId={`workspace-${effectiveProjectId}`}
           projectId={effectiveProjectId}
+          hasSession={false}
           panelVisible={panelOpen}
           onClose={() => setPanelOpen(false)}
         />
@@ -307,6 +323,7 @@ export function NewChatPage() {
                   <ComposerPermissionPicker
                     value={permissionMode}
                     onChange={setPermissionMode}
+                    runtime={runtime}
                     disabled={creating}
                   />
                 </>
@@ -315,6 +332,7 @@ export function NewChatPage() {
                 <ComposerModelPicker
                   value={effectiveModel}
                   onChange={selectModel}
+                  runtime={runtime}
                   disabled={creating}
                   agentMode={agentMode}
                   onAgentModeChange={setAgentMode}

@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { AlertCircle, Check, ChevronDown, Hand, ShieldCheck } from "lucide-react";
 import { Popover } from "radix-ui";
-import type { PermissionMode } from "@cca/protocol";
+import type { AgentRuntime, PermissionMode } from "@cca/protocol";
 import { cn } from "../lib/utils";
 import "./composer.css";
 
@@ -34,11 +34,13 @@ const options: Array<{
 export function ComposerPermissionPicker({
   value,
   onChange,
+  runtime = "codex",
   disabled = false,
   updating = false,
 }: {
   value: PermissionMode;
   onChange: (mode: PermissionMode) => void | Promise<void>;
+  runtime?: AgentRuntime;
   disabled?: boolean;
   updating?: boolean;
 }) {
@@ -46,6 +48,7 @@ export function ComposerPermissionPicker({
   const controlsDisabled = disabled || updating;
   const current = options.find((option) => option.mode === value) ?? options[2]!;
   const TriggerIcon = current.icon;
+  const runtimeLabel = runtime === "dsh" ? "DSH" : "Codex";
 
   return (
     <Popover.Root open={open} onOpenChange={(next) => setOpen(next && !controlsDisabled)}>
@@ -53,7 +56,7 @@ export function ComposerPermissionPicker({
         <button
           type="button"
           className={cn(
-            "composer-model-trigger max-w-[190px]",
+            "composer-model-trigger shrink-0",
             current.mode === "full" && "text-orange-600 dark:text-orange-400",
           )}
           aria-label="选择权限模式"
@@ -75,7 +78,7 @@ export function ComposerPermissionPicker({
           aria-label="权限模式"
         >
           <div className="px-2 pb-1.5 pt-1 text-[13px] font-medium">
-            应如何批准 Codex 操作？
+            应如何批准 {runtimeLabel} 操作？
           </div>
           {options.map((option) => {
             const selected = option.mode === value;

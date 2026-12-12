@@ -72,6 +72,7 @@ function PanelLoading() {
 export function RightPanel({
   threadId,
   projectId,
+  hasSession = true,
   onClose,
   panelVisible,
   imageToOpen,
@@ -79,10 +80,12 @@ export function RightPanel({
   tabToOpen,
   overview,
   overviewInline = false,
+  canInlineOverview = false,
   onActiveTabChange,
 }: {
   threadId: string;
   projectId?: string;
+  hasSession?: boolean;
   onClose: () => void;
   panelVisible: boolean;
   imageToOpen?: ImagePreviewTarget | null;
@@ -90,7 +93,8 @@ export function RightPanel({
   tabToOpen?: { id: "diff" | "overview"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
   overviewInline?: boolean;
-  onActiveTabChange?: (tabId: string | null) => void;
+  canInlineOverview?: boolean;
+  onActiveTabChange?: (tabId: string | null, openTabCount: number) => void;
 }) {
   const [openTabs, setOpenTabs] = useState<PanelTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
@@ -100,16 +104,21 @@ export function RightPanel({
   const canManageWorkspace = thread ? thread.access === "owner" : ownsProject;
   const overviewInTab = Boolean(overview) && !overviewInline;
   const options = panelOptions.filter((option) => option.id !== "overview" || overviewInTab);
-  const visibleTabs = openTabs.filter((tab) => tab.id !== "overview" || overviewInTab);
+  const visibleTabs = openTabs.filter((tab) => (tab.id !== "overview" || overviewInTab) && (hasSession || tab.id !== "browser"));
+  const hasNonOverviewTab = openTabs.some((tab) => tab.id !== "overview");
+  const resolvedActiveTab = visibleTabs.some((tab) => tab.id === activeTab)
+    ? activeTab
+    : (visibleTabs[0]?.id ?? null);
 
   const openTab = useCallback((tabId: StaticPanelTab) => {
+    if (!hasSession && tabId === "browser") return;
     const option = panelOptions.find((candidate) => candidate.id === tabId);
     if (!option) return;
     setOpenTabs((current) => current.some((tab) => tab.id === tabId)
       ? current
       : [...current, { id: option.id, kind: "static", label: option.label, icon: option.icon }]);
     setActiveTab(tabId);
-  }, []);
+  }, [hasSession]);
 
   useEffect(() => {
     if (!imageToOpen) return;
@@ -161,7 +170,7 @@ export function RightPanel({
     const next = openTabs.filter((tab) => tab.id !== tabId);
     setOpenTabs(next);
     const remaining = next.filter((tab) => tab.id !== "overview" || overviewInTab);
-    if (activeTab === tabId) setActiveTab(remaining[index]?.id ?? remaining[index - 1]?.id ?? null);
+    if (resolvedActiveTab === tabId) setActiveTab(remaining[index]?.id ?? remaining[index - 1]?.id ?? null);
   };
 
   useEffect(() => {
@@ -170,11 +179,13 @@ export function RightPanel({
 
   useEffect(() => {
     if (!overviewInTab) return;
+    if (canInlineOverview && !hasNonOverviewTab) return;
     const option = panelOptions.find((candidate) => candidate.id === "overview")!;
     setOpenTabs((current) => current.some((tab) => tab.id === "overview")
       ? current
       : [{ id: option.id, kind: "static", label: option.label, icon: option.icon }, ...current]);
-  }, [overviewInTab]);
+    setActiveTab((current) => current ?? "overview");
+  }, [overviewInTab, canInlineOverview, hasNonOverviewTab]);
 
   useEffect(() => {
     if (!panelVisible && !overviewInTab && activeTab === "overview") {
@@ -183,19 +194,19 @@ export function RightPanel({
   }, [panelVisible, overviewInTab, activeTab, openTabs]);
 
   useEffect(() => {
-    onActiveTabChange?.(activeTab);
-  }, [activeTab, onActiveTabChange]);
+    onActiveTabChange?.(resolvedActiveTab, visibleTabs.length);
+  }, [resolvedActiveTab, visibleTabs.length, onActiveTabChange]);
 
   const renderPanel = (tab: PanelTab) => {
     if (tab.kind === "image") return <ImagePreviewPanel image={tab.image} />;
     if (tab.kind === "html-render") return <HtmlRenderPanel target={tab.target} />;
     switch (tab.id) {
       case "overview":
-        return panelVisible && activeTab === "overview" && overview
+        return panelVisible && resolvedActiveTab === "overview" && overview
           ? <SessionOverview threadId={threadId} onJump={overview.onJump} onOpenChanges={overview.onOpenChanges} />
           : null;
       case "browser":
-        return <BrowserPanel threadId={threadId} />;
+        return <BrowserPanel threadId={threadId} hasSession={hasSession} />;
       case "terminal":
         return <TerminalPanel threadId={threadId} projectId={projectId} />;
       case "files":
@@ -222,7 +233,7 @@ export function RightPanel({
 
   return (
     <Tabs
-      value={activeTab ?? ""}
+      value={resolvedActiveTab ?? ""}
       onValueChange={setActiveTab}
       className="flex h-full min-h-0 w-full flex-col gap-0 bg-background"
     >
@@ -230,7 +241,7 @@ export function RightPanel({
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
           <TabsList variant="line" className="h-full min-w-0 max-w-[calc(100%_-_1.75rem)] flex-none justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {visibleTabs.map((item) => {
-              const selected = activeTab === item.id;
+              const selected = resolvedActiveTab === item.id;
               return (
                 <div
                   key={item.id}
@@ -261,7 +272,7 @@ export function RightPanel({
               );
             })}
           </TabsList>
-          <PanelPicker openTabs={visibleTabs} options={options} onSelect={openTab} />
+          <PanelPicker openTabs={visibleTabs} options={options} hasSession={hasSession} onSelect={openTab} />
         </div>
         <Button
           type="button"
@@ -276,8 +287,8 @@ export function RightPanel({
         </Button>
       </div>
       <div className="min-h-0 flex-1">
-        {!visibleTabs.some((tab) => tab.id === activeTab) ? (
-          <PanelEmptyState options={options} onSelect={openTab} />
+        {visibleTabs.length === 0 ? (
+          <PanelEmptyState options={options} hasSession={hasSession} onSelect={openTab} />
         ) : visibleTabs.map((tab) => (
           <TabsContent
             key={tab.id}
@@ -304,10 +315,12 @@ export function RightPanel({
 function PanelPicker({
   openTabs,
   options,
+  hasSession,
   onSelect,
 }: {
   openTabs: PanelTab[];
   options: typeof panelOptions;
+  hasSession: boolean;
   onSelect: (tab: StaticPanelTab) => void;
 }) {
   return (
@@ -328,43 +341,67 @@ function PanelPicker({
         <DropdownMenu.Content
           sideOffset={6}
           align="start"
-          className="z-50 min-w-44 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none"
+          className="z-50 min-w-48 rounded-lg border border-border bg-popover p-1 text-popover-foreground shadow-lg outline-none"
         >
-          {options.map((item) => (
-            <DropdownMenu.Item
-              key={item.id}
-              className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs outline-none data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
-              onSelect={() => onSelect(item.id)}
-            >
-              <item.icon className="size-3.5 shrink-0 text-muted-foreground" />
-              <span className="flex-1">{item.label}</span>
-              {openTabs.some((tab) => tab.id === item.id) && <span className="text-[10px] text-muted-foreground">已打开</span>}
-            </DropdownMenu.Item>
-          ))}
+          {options.map((item) => {
+            const disabled = !hasSession && item.id === "browser";
+            return (
+              <DropdownMenu.Item
+                key={item.id}
+                disabled={disabled}
+                title={disabled ? "发送首条消息启动会话后可用" : item.description}
+                className="flex h-7 cursor-default select-none items-center gap-2 rounded-md px-2 text-xs outline-none data-[disabled]:pointer-events-none data-[disabled]:opacity-50 data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"
+                onSelect={() => { if (!disabled) onSelect(item.id); }}
+              >
+                <item.icon className="size-3.5 shrink-0 text-muted-foreground" />
+                <span className="flex-1">{item.label}</span>
+                {disabled ? (
+                  <span className="text-[10px] text-muted-foreground">启动会话后可用</span>
+                ) : openTabs.some((tab) => tab.id === item.id) ? (
+                  <span className="text-[10px] text-muted-foreground">已打开</span>
+                ) : null}
+              </DropdownMenu.Item>
+            );
+          })}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>
     </DropdownMenu.Root>
   );
 }
 
-function PanelEmptyState({ options, onSelect }: { options: typeof panelOptions; onSelect: (tab: StaticPanelTab) => void }) {
+function PanelEmptyState({
+  options,
+  hasSession,
+  onSelect,
+}: {
+  options: typeof panelOptions;
+  hasSession: boolean;
+  onSelect: (tab: StaticPanelTab) => void;
+}) {
   return (
     <div className="flex h-full min-h-0 items-center justify-center overflow-y-auto px-6 pb-[var(--workspace-topbar-height)]">
       <div className="w-full max-w-xs py-6">
         <h2 className="mb-3 text-center text-sm font-medium text-foreground">打开面板</h2>
         <div className="flex flex-col gap-0.5">
-          {options.map((item) => (
-            <button
-              key={item.id}
-              type="button"
-              title={item.description}
-              className="group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--control-radius)] px-2.5 text-left text-sm text-foreground transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
-              onClick={() => onSelect(item.id)}
-            >
-              <item.icon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:text-foreground" />
-              <span className="min-w-0 flex-1 truncate">{item.label}</span>
-            </button>
-          ))}
+          {options.map((item) => {
+            const disabled = !hasSession && item.id === "browser";
+            return (
+              <button
+                key={item.id}
+                type="button"
+                disabled={disabled}
+                title={disabled ? "发送首条消息启动会话后可用" : item.description}
+                className="group flex h-8 w-full cursor-pointer items-center gap-2.5 rounded-[var(--control-radius)] px-2.5 text-left text-sm text-foreground transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent"
+                onClick={() => { if (!disabled) onSelect(item.id); }}
+              >
+                <item.icon className="size-4 shrink-0 text-muted-foreground transition-colors group-hover:group-enabled:text-foreground" />
+                <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                {disabled && (
+                  <span className="shrink-0 text-[11px] text-muted-foreground">发送首条消息启动会话后可用</span>
+                )}
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>
@@ -375,24 +412,42 @@ function Empty({ text }: { text: string }) {
   return <div className="flex h-full items-center justify-center p-6 text-sm text-muted-foreground">{text}</div>;
 }
 
-function BrowserPanel({ threadId }: { threadId: string }) {
+const BROWSER_START_TIMEOUT_MS = 20_000;
+
+function BrowserPanel({ threadId, hasSession = true }: { threadId: string; hasSession?: boolean }) {
   const connected = useApp((s) => s.connected);
   const [reloadKey, setReloadKey] = useState(0);
   const [browser, setBrowser] = useState<{ ready: boolean; ticket?: string; error?: string } | null>(null);
   useEffect(() => {
-    if (!connected) return;
+    if (!hasSession || !connected) return;
     const controller = new AbortController();
     let timer: ReturnType<typeof setTimeout> | undefined;
+    const startedAt = Date.now();
+    let forceRetry = reloadKey > 0;
     const load = async () => {
       try {
-        const data = await fetchBrowserStatus(threadId, controller.signal);
+        const shouldRetry = forceRetry;
+        forceRetry = false;
+        const data = await fetchBrowserStatus(threadId, controller.signal, shouldRetry);
+        if (data.enabled === false) {
+          setBrowser({ ready: false, error: "当前环境未启用 Agent 浏览器" });
+          return;
+        }
         if (data.ready) {
           const access = await issueBrowserTicket(threadId, controller.signal);
           setBrowser({ ready: true, ...access });
-        } else {
-          setBrowser({ ready: false, error: data.error });
-          timer = setTimeout(() => void load(), 1_000);
+          return;
         }
+        if (data.error) {
+          setBrowser({ ready: false, error: data.error });
+          return;
+        }
+        if (Date.now() - startedAt >= BROWSER_START_TIMEOUT_MS) {
+          setBrowser({ ready: false, error: "浏览器启动超时，请点击重新连接或检查运行环境依赖" });
+          return;
+        }
+        setBrowser({ ready: false });
+        timer = setTimeout(() => void load(), 1_000);
       } catch (error) {
         if (!controller.signal.aborted) {
           setBrowser({ ready: false, error: error instanceof Error ? error.message : String(error) });
@@ -405,7 +460,11 @@ function BrowserPanel({ threadId }: { threadId: string }) {
       controller.abort();
       if (timer) clearTimeout(timer);
     };
-  }, [connected, reloadKey, threadId]);
+  }, [connected, hasSession, reloadKey, threadId]);
+
+  if (!hasSession) {
+    return <Empty text="发送首条消息启动会话后可用" />;
+  }
 
   const openInNewWindow = () => {
     const popup = window.open("about:blank", "_blank", "noopener,noreferrer");
@@ -435,8 +494,15 @@ function BrowserPanel({ threadId }: { threadId: string }) {
       {browser?.ready && url ? (
         <iframe key={reloadKey} src={url} title="Agent 浏览器" className="min-h-0 flex-1 bg-black" allow="clipboard-read; clipboard-write" />
       ) : (
-        <div className="flex min-h-0 flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
-          {browser?.error || "浏览器正在启动…"}
+        <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-xs text-muted-foreground">
+          {!browser?.error && <Loader2 className="size-4 animate-spin text-muted-foreground" />}
+          <span className="max-w-xs break-words">{browser?.error || "浏览器正在启动…"}</span>
+          {browser?.error && (
+            <Button type="button" variant="outline" size="sm" onClick={() => setReloadKey((value) => value + 1)}>
+              <RefreshCw className="size-3.5" />
+              重新连接
+            </Button>
+          )}
         </div>
       )}
       <div className="border-t border-border px-3 py-1.5 text-[11px] text-muted-foreground">

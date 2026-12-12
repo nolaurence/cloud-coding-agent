@@ -70,6 +70,32 @@ function parentPath(path: string) {
   return index < 0 ? "" : path.slice(0, index);
 }
 
+function shortenSegment(segment: string, maxSegment = 20) {
+  if (segment.length <= maxSegment) return segment;
+  return `${segment.slice(0, 6)}…${segment.slice(-8)}`;
+}
+
+function formatSearchParentPath(dir: string, maxLength = 44) {
+  if (!dir) return ".";
+  if (dir.length <= maxLength) return dir;
+  const segments = dir.split("/").filter(Boolean).map((seg, idx, arr) =>
+    idx < arr.length - 1 ? shortenSegment(seg) : shortenSegment(seg, 28),
+  );
+  const compact = segments.join("/");
+  if (compact.length <= maxLength || segments.length <= 2) return compact;
+  const head = segments[0]!;
+  const tailSegments: string[] = [];
+  let tailLen = 0;
+  for (let i = segments.length - 1; i >= 1; i--) {
+    const seg = segments[i]!;
+    const added = tailSegments.length === 0 ? seg.length : seg.length + 1;
+    if (tailSegments.length >= 1 && head.length + 3 + tailLen + added > maxLength) break;
+    tailSegments.unshift(seg);
+    tailLen += added;
+  }
+  return `${head}/…/${tailSegments.join("/")}`;
+}
+
 function sortEntries(entries: readonly ProjectDirectoryEntry[]) {
   return [...entries].sort((left, right) => {
     if (left.kind !== right.kind) return left.kind === "directory" ? -1 : 1;
@@ -661,10 +687,20 @@ export function FilesPanel({ projectId, threadId, draftOwner, editable }: FilesP
                   onDownload={() => void runFileAction(path, "download")}
                   onDelete={() => setPendingDeletePath(path)}
                 >
-                  <button type="button" role="listitem" title={path} className="flex min-h-8 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50" onClick={() => void openFile(path)}>
+                  <button
+                    type="button"
+                    role="listitem"
+                    title={path}
+                    className="flex min-h-9 w-full min-w-0 items-center gap-2 rounded-md px-2 py-1 text-left text-xs transition-colors hover:bg-accent/60 focus-visible:bg-accent/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring/50"
+                    onClick={() => void openFile(path)}
+                  >
                     <FileTypeIcon path={path} />
-                    <span className="min-w-0 flex-1 truncate font-medium text-foreground">{baseName(path)}</span>
-                    <span className="hidden min-w-0 max-w-[50%] truncate text-[10px] text-muted-foreground sm:block">{parentPath(path) || "."}</span>
+                    <span className="flex min-w-0 flex-1 flex-col">
+                      <span className="truncate font-medium text-foreground">{baseName(path)}</span>
+                      <span className="truncate font-mono text-[10px] leading-4 text-muted-foreground">
+                        {formatSearchParentPath(parentPath(path))}
+                      </span>
+                    </span>
                   </button>
                 </FileContextMenu>
               ))}

@@ -28,6 +28,13 @@ import java.util.stream.Stream;
 @Service
 public class PluginService {
 
+    private static final List<String> MANIFEST_PATHS = List.of(
+            "plugin.json",
+            ".codex-plugin/plugin.json",
+            ".claude-plugin/plugin.json",
+            ".cursor-plugin/plugin.json"
+    );
+
     private final CcaProperties properties;
     private final ObjectMapper objectMapper;
 
@@ -113,6 +120,27 @@ public class PluginService {
         return out;
     }
 
+    /**
+     * 返回所有已启用插件的有效技能根目录（key 为插件名，value 为含子技能目录的 skills 根目录）。
+     */
+    public synchronized Map<String, Path> enabledPluginSkillDirectories() {
+        Map<String, Path> dirs = new LinkedHashMap<>();
+        for (InstalledRecord rec : loadState().installed) {
+            if (!rec.enabled || rec.name == null || rec.name.isBlank()) {
+                continue;
+            }
+            Path pluginRoot = properties.pluginsDir().resolve(rec.name).normalize();
+            if (!pluginRoot.startsWith(properties.pluginsDir().normalize()) || !Files.isDirectory(pluginRoot)) {
+                continue;
+            }
+            Path skillsDir = resolvePluginSkillsDir(pluginRoot);
+            if (skillsDir != null && Files.isDirectory(skillsDir)) {
+                dirs.put(rec.name, skillsDir);
+            }
+        }
+        return dirs;
+    }
+
     public synchronized RuntimeModels.PluginInstallResult installPlugin(String source, String subdirectory) {
         String trimmed = source == null ? "" : source.trim();
         if (trimmed.isEmpty()) {
@@ -182,8 +210,8 @@ public class PluginService {
                 if (!Files.isDirectory(dir)) {
                     continue;
                 }
-                Path manifest = dir.resolve("plugin.json");
-                if (!Files.isRegularFile(manifest)) {
+                Path manifest = findManifest(dir);
+                if (manifest == null) {
                     continue;
                 }
                 JsonNode json = objectMapper.readTree(Files.readString(manifest, StandardCharsets.UTF_8));
@@ -225,8 +253,8 @@ public class PluginService {
         if (!Files.isDirectory(dir)) {
             error = "插件目录缺失";
         } else {
-            Path manifest = dir.resolve("plugin.json");
-            if (Files.isRegularFile(manifest)) {
+            Path manifest = findManifest(dir);
+            if (manifest != null) {
                 try {
                     JsonNode json = objectMapper.readTree(Files.readString(manifest, StandardCharsets.UTF_8));
                     displayName = json.path("name").asText(rec.name);
@@ -239,13 +267,36 @@ public class PluginService {
                     warnings.add("解析 plugin.json 失败: " + ex.getMessage());
                 }
             }
-            Path skillsDir = dir.resolve("skills");
-            if (Files.isDirectory(skillsDir)) {
+            Path skillsDir = resolvePluginSkillsDir(dir);
+            if (skillsDir != null && Files.isDirectory(skillsDir)) {
                 try (DirectoryStream<Path> stream = Files.newDirectoryStream(skillsDir)) {
                     for (Path sub : stream) {
-                        if (Files.isDirectory(sub) && Files.isRegularFile(sub.resolve("SKILL.md"))) {
+                        Path skillMd = sub.resolve("SKILL.md");
+                        if (Files.isDirectory(sub) && Files.isRegularFile(skillMd)) {
+                            String skillName = sub.getFileName().toString();
+                            String skillDesc = "";
+                            try {
+                                String raw = Files.readString(skillMd, StandardCharsets.UTF_8);
+                                String[] lines = raw.split("\\R");
+                                if (lines.length > 0 && "---".equals(lines[0].trim())) {
+                                    for (int i = 1; i < lines.length; i++) {
+                                        String line = lines[i];
+                                        if ("---".equals(line.trim())) break;
+                                        int colon = line.indexOf(':');
+                                        if (colon > 0) {
+                                            String key = line.substring(0, colon).trim();
+                                            String val = line.substring(colon + 1).trim().replaceAll("^[\"']|[\"']$", "");
+                                            if ("name".equals(key) && !val.isEmpty()) skillName = val;
+                                            else if ("description".equals(key)) skillDesc = val;
+                                        }
+                                    }
+                                }
+                            } catch (IOException ignored) {
+                                // ignore unreadable SKILL.md metadata
+                            }
+                            Path relPath = dir.toAbsolutePath().normalize().relativize(sub.toAbsolutePath().normalize());
                             skills.add(new RuntimeModels.PluginSkillInfo(
-                                    sub.getFileName().toString(), "", "skills/" + sub.getFileName(), true, null
+                                    skillName, skillDesc, relPath.toString().replace('\\', '/'), true, null
                             ));
                         }
                     }
@@ -297,9 +348,43 @@ public class PluginService {
         return base;
     }
 
+    private Path findManifest(Path pluginRoot) {
+        for (String rel : MANIFEST_PATHS) {
+            Path candidate = pluginRoot.resolve(rel);
+            if (Files.isRegularFile(candidate)) {
+                return candidate;
+            }
+        }
+        return null;
+    }
+
+    private Path resolvePluginSkillsDir(Path pluginRoot) {
+        Path normalizedRoot = pluginRoot.toAbsolutePath().normalize();
+        Path manifest = findManifest(normalizedRoot);
+        if (manifest != null) {
+            try {
+                JsonNode json = objectMapper.readTree(Files.readString(manifest, StandardCharsets.UTF_8));
+                if (!json.has("$schema") && json.has("skills") && json.get("skills").isTextual()) {
+                    String customSkills = json.get("skills").asText("").trim();
+                    if (!customSkills.isEmpty()) {
+                        Path candidate = normalizedRoot.resolve(customSkills).normalize();
+                        if (candidate.startsWith(normalizedRoot)) {
+                            return candidate;
+                        }
+                        return null;
+                    }
+                }
+            } catch (Exception ignored) {
+                // fallback to default skills directory
+            }
+        }
+        Path defaultDir = normalizedRoot.resolve("skills").normalize();
+        return defaultDir.startsWith(normalizedRoot) ? defaultDir : null;
+    }
+
     private String derivePluginName(Path dir) {
-        Path manifest = dir.resolve("plugin.json");
-        if (Files.isRegularFile(manifest)) {
+        Path manifest = findManifest(dir);
+        if (manifest != null) {
             try {
                 JsonNode json = objectMapper.readTree(Files.readString(manifest, StandardCharsets.UTF_8));
                 String name = json.path("name").asText("").trim().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9-]+", "-");

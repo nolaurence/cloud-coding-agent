@@ -232,15 +232,22 @@ export function prepareCodexSkillHome(home: string, skillDirectories: string[] =
   const skillsHome = path.join(home, "skills");
   fs.mkdirSync(skillsHome, { recursive: true });
   const linked = new Set<string>();
+  const symlinkType = process.platform === "win32" ? "junction" : "dir";
   for (const directory of skillDirectories) {
     if (!fs.existsSync(directory)) continue;
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-      if (!entry.isDirectory() || disabledSkills.includes(entry.name)) continue;
-      const source = fs.realpathSync(path.join(directory, entry.name));
+      if ((!entry.isDirectory() && !entry.isSymbolicLink()) || disabledSkills.includes(entry.name)) continue;
+      let source: string;
+      try {
+        source = fs.realpathSync(path.join(directory, entry.name));
+        if (!fs.statSync(source).isDirectory()) continue;
+      } catch {
+        continue;
+      }
       if (!fs.existsSync(path.join(source, "SKILL.md"))) continue;
       const target = path.join(skillsHome, entry.name);
-      if (fs.existsSync(target)) fs.rmSync(target, { recursive: true, force: true });
-      fs.symlinkSync(source, target, "junction");
+      fs.rmSync(target, { recursive: true, force: true });
+      fs.symlinkSync(source, target, symlinkType);
       linked.add(entry.name);
     }
   }

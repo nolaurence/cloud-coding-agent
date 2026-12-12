@@ -23,8 +23,10 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.regex.Pattern;
 
@@ -63,6 +65,7 @@ public class BrowserPoolService {
         private final Integer externalVncPort;
 
         private final List<Process> processes = new ArrayList<>();
+        private final AtomicBoolean asyncStartScheduled = new AtomicBoolean(false);
         private volatile boolean ready;
         private volatile boolean starting;
         private volatile Integer vncPort;
@@ -93,6 +96,34 @@ public class BrowserPoolService {
 
         public Integer vncPort() {
             return vncPort;
+        }
+
+        public void ensureStarting(boolean forceRetry) {
+            if (!enabled || externalVncPort != null) {
+                return;
+            }
+            if (ready && vncPort != null && allProcessesAlive()) {
+                return;
+            }
+            if (starting || (error != null && !forceRetry)) {
+                return;
+            }
+            if (!asyncStartScheduled.compareAndSet(false, true)) {
+                return;
+            }
+            this.starting = true;
+            if (forceRetry) {
+                this.error = null;
+            }
+            CompletableFuture.runAsync(() -> {
+                try {
+                    start();
+                } catch (Exception ex) {
+                    log.warn("[cca] 会话 {} 浏览器启动失败: {}", threadId, ex.getMessage());
+                } finally {
+                    asyncStartScheduled.set(false);
+                }
+            });
         }
 
         public synchronized void start() {

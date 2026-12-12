@@ -334,7 +334,7 @@ export function registerBotRoutes(
         inFlightUsers.delete(user.username);
         return reply.code(400).send({
           error:
-            "尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL",
+            "尚未配置可用的模型服务，请先在「设置 → 模型」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL",
         });
       }
 

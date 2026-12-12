@@ -362,8 +362,15 @@ function discoverSkills(root: string, directory: string, warnings: string[]): { 
   }
   const skills: ValidSkill[] = [];
   for (const entry of fs.readdirSync(resolved, { withFileTypes: true })) {
-    if (!entry.isDirectory()) continue;
     const skillDir = path.join(resolved, entry.name);
+    if (!entry.isDirectory()) {
+      if (!entry.isSymbolicLink()) continue;
+      try {
+        if (!fs.statSync(skillDir).isDirectory()) continue;
+      } catch {
+        continue;
+      }
+    }
     const skillFile = path.join(skillDir, "SKILL.md");
     try {
       if (!fs.statSync(skillFile).isFile()) continue;
@@ -752,10 +759,20 @@ function materializeSkillView(name: string, directories: string[], fallback?: st
     for (const entry of fs.readdirSync(view)) {
       if (!wanted.has(entry)) fs.rmSync(path.join(view, entry), { recursive: true, force: true });
     }
+    const symlinkType = process.platform === "win32" ? "junction" : "dir";
     for (const directory of directories) {
+      const target = fs.realpathSync(directory);
       const link = path.join(view, path.basename(directory));
-      if (fs.existsSync(link)) continue;
-      fs.symlinkSync(fs.realpathSync(directory), link, "junction");
+      const stat = fs.lstatSync(link, { throwIfNoEntry: false });
+      if (stat) {
+        try {
+          if (fs.realpathSync(link) === target) continue;
+        } catch {
+          // 失效软链需要重建
+        }
+        fs.rmSync(link, { recursive: true, force: true });
+      }
+      fs.symlinkSync(target, link, symlinkType);
     }
     return view;
   } catch {

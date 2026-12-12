@@ -487,7 +487,7 @@ export function BotPage() {
     const text = (rawText ?? input).trim();
     if (!text || streaming) return;
     if (models.length === 0) {
-      setError("尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型");
+      setError("尚未配置可用的模型，请先在「设置 → 模型」中添加模型");
       setDetailsOpen(true);
       setDetailsView("overview");
       return;
@@ -957,7 +957,7 @@ export function BotPage() {
 
                       {models.length === 0 ? (
                         <div className="rounded-[12px] border border-[var(--bt-line-2)] bg-[var(--bt-card)] px-3.5 py-2.5 text-[13px] text-[var(--bt-ink-2)]">
-                          尚未配置可用模型服务。
+                          尚未配置可用模型。
                           {user?.role === "admin" ? (
                             <>
                               请前往{" "}
@@ -965,12 +965,12 @@ export function BotPage() {
                                 to="/settings/providers"
                                 className="font-medium text-[var(--bt-accent)] underline underline-offset-2"
                               >
-                                设置 → 模型服务
+                                设置 → 模型
                               </Link>{" "}
                               添加模型。
                             </>
                           ) : (
-                            "请联系管理员在「设置 → 模型服务」中添加模型。"
+                            "请联系管理员在「设置 → 模型」中添加模型。"
                           )}
                         </div>
                       ) : (
@@ -1214,9 +1214,11 @@ export function BotPage() {
                   }
                 }}
                 placeholder={
-                  models.length === 0
-                    ? "请先在「设置 → 模型服务」中配置模型"
-                    : `给 ${BOT_NAME} 发消息`
+                  loading
+                    ? "正在加载对话…"
+                    : models.length === 0
+                      ? "请先在「设置 → 模型」中配置模型"
+                      : `给 ${BOT_NAME} 发消息`
                 }
                 className="m-0 block max-h-[168px] min-h-[32px] min-w-0 flex-1 resize-none self-center bg-transparent py-[5px] text-[14px] leading-[22px] text-[var(--bt-ink)] outline-none placeholder:leading-[22px] placeholder:text-[var(--bt-ink-3)]"
               />
@@ -1310,9 +1312,14 @@ export function BotPage() {
                 {/* 模型区块 */}
                 <section className="mb-5">
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">模型</div>
-                  {models.length === 0 ? (
+                  {loading && models.length === 0 ? (
+                    <div className="dsb-detail-card flex items-center gap-2 px-3.5 py-3 text-[12.5px] leading-5 text-[var(--bt-ink-3)]">
+                      <Loader2 className="size-3.5 animate-spin" />
+                      <span>正在加载模型…</span>
+                    </div>
+                  ) : models.length === 0 ? (
                     <div className="dsb-detail-card px-3.5 py-3 text-[12.5px] leading-5 text-[var(--bt-ink-2)]">
-                      暂未配置模型服务。
+                      暂未配置模型。
                       {user?.role === "admin" && (
                         <Link
                           to="/settings/providers"

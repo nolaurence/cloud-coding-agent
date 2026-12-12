@@ -45,7 +45,7 @@ export function SkillsSettings() {
         <div>
           <h2 className="text-base">技能 (Skills)</h2>
           <p className="text-xs text-zinc-500">
-            可复用的提示词模块,在会话中通过输入框的 <span className="mono">/技能名</span> 调用
+            可复用的提示词模块，在会话中通过输入框的 <span className="mono">/技能名</span> 调用
           </p>
         </div>
         <Button
@@ -89,6 +89,8 @@ export function SkillsSettings() {
                 <Button
                   variant="ghost"
                   size="icon"
+                  aria-label={`编辑技能 ${sk.name}`}
+                  title="编辑技能"
                   onClick={() => {
                     setIsNew(false);
                     setEditing({ name: sk.name, description: sk.description, content: sk.content });
@@ -114,7 +116,7 @@ export function SkillsSettings() {
 
       <section>
         <h3 className="mb-2 text-sm">额外技能目录</h3>
-        <p className="mb-2 text-xs text-zinc-500">服务器上的目录,扫描其下一级子目录中的 SKILL.md</p>
+        <p className="mb-2 text-xs text-zinc-500">服务器上的目录，扫描其下一级子目录中的 SKILL.md</p>
         <div className="flex flex-col gap-2">
           {settings.skillDirectories.map((dir) => (
             <div key={dir} className="flex items-center gap-2 rounded-md border border-zinc-200 px-3 py-2 dark:border-zinc-800">
@@ -122,6 +124,8 @@ export function SkillsSettings() {
               <Button
                 variant="ghost"
                 size="icon"
+                aria-label={`移除技能目录 ${dir}`}
+                title="移除技能目录"
                 onClick={() =>
                   void updateSettings({
                     ...settings,
@@ -134,8 +138,19 @@ export function SkillsSettings() {
             </div>
           ))}
           <div className="flex gap-2">
-            <Input value={newDir} onChange={(e) => setNewDir(e.target.value)} placeholder="/path/to/skills" />
-            <Button variant="outline" onClick={addDirectory}>
+            <Input
+              value={newDir}
+              onChange={(e) => setNewDir(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && newDir.trim()) {
+                  e.preventDefault();
+                  addDirectory();
+                }
+              }}
+              aria-label="额外技能目录路径"
+              placeholder="/path/to/skills"
+            />
+            <Button variant="outline" disabled={!newDir.trim()} onClick={addDirectory}>
               添加
             </Button>
           </div>
@@ -145,7 +160,7 @@ export function SkillsSettings() {
       <FormDialog open={editing !== null} onClose={() => setEditing(null)} title={isNew ? "新建技能" : `编辑技能 /${editing?.name}`} wide>
         {editing && (
           <>
-            <LabeledField label="名称(小写字母、数字、中划线)">
+            <LabeledField label="名称（小写字母、数字、中划线）">
               <Input
                 className="mono"
                 value={editing.name}
@@ -157,7 +172,7 @@ export function SkillsSettings() {
             <LabeledField label="描述">
               <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="这个技能做什么" />
             </LabeledField>
-            <LabeledField label="内容(Markdown,将注入到 Agent 上下文)">
+            <LabeledField label="内容（Markdown，将注入到 Agent 上下文）">
               <Textarea
                 rows={14}
                 className="mono"
@@ -171,6 +186,7 @@ export function SkillsSettings() {
                 取消
               </Button>
               <Button
+                disabled={!editing.name.trim()}
                 onClick={() => {
                   if (!editing.name.trim()) return;
                   void saveSkill(editing.name.trim(), editing.description.trim(), editing.content);

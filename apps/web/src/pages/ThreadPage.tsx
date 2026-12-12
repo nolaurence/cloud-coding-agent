@@ -81,6 +81,7 @@ export function ThreadPage() {
     try { return localStorage.getItem("cca:session-overview") !== "0"; } catch { return true; }
   });
   const [activePanelTab, setActivePanelTab] = useState<string | null>(null);
+  const [panelTabCount, setPanelTabCount] = useState(0);
   const [revealTurn, setRevealTurn] = useState<{ turnId: string; requestId: number } | null>(null);
   const [tabToOpen, setTabToOpen] = useState<{ id: "diff" | "overview"; requestId: number } | null>(null);
   const [composerHeight, setComposerHeight] = useState(0);
@@ -95,8 +96,9 @@ export function ThreadPage() {
     thread?.runtime === "dsh" && (runtimeStats || contextUsage),
   );
 
+  const canInlineOverview = view === "chat" && inlineOverviewWidth(layoutSizes.layoutWidth) !== null;
   const overviewWidth = view === "chat" ? inlineOverviewWidth(
-    panelOpen && activePanelTab !== "overview" ? layoutSizes.conversationWidth : layoutSizes.layoutWidth,
+    panelOpen && (activePanelTab !== "overview" || panelTabCount > 1) ? layoutSizes.conversationWidth : layoutSizes.layoutWidth,
   ) : null;
   const inlineOverviewAvailable = overviewWidth !== null;
   const overviewVisible = inlineOverviewAvailable ? overviewOpen : panelOpen && activePanelTab === "overview";
@@ -225,14 +227,15 @@ export function ThreadPage() {
     setRevealTurn(null);
     setTabToOpen(null);
     setActivePanelTab(null);
+    setPanelTabCount(0);
   }, [threadId]);
 
   useEffect(() => {
-    if (!inlineOverviewAvailable || !panelOpen || activePanelTab !== "overview") return;
+    if (!inlineOverviewAvailable || !panelOpen || activePanelTab !== "overview" || panelTabCount > 1) return;
     setOverviewOpen(true);
     try { localStorage.setItem("cca:session-overview", "1"); } catch {}
     setPanelOpen(false);
-  }, [inlineOverviewAvailable, panelOpen, activePanelTab, setPanelOpen]);
+  }, [inlineOverviewAvailable, panelOpen, activePanelTab, panelTabCount, setPanelOpen]);
 
   useEffect(() => {
     if (!canManageThread && panelOpen) setPanelOpen(false);
@@ -275,7 +278,11 @@ export function ThreadPage() {
             tabToOpen={tabToOpen}
             overview={overviewCallbacks}
             overviewInline={inlineOverviewAvailable}
-            onActiveTabChange={setActivePanelTab}
+            canInlineOverview={canInlineOverview}
+            onActiveTabChange={(tabId, tabCount) => {
+              setActivePanelTab(tabId);
+              setPanelTabCount(tabCount);
+            }}
             imageToOpen={imageToOpen?.threadId === threadId ? imageToOpen : null}
             htmlRenderToOpen={htmlRenderToOpen?.threadId === threadId ? htmlRenderToOpen : null}
             onClose={() => setPanelOpen(false)}
@@ -442,7 +449,7 @@ export function ThreadPage() {
                       <div className="flex items-start gap-2">
                         <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
                         <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium">Codex 请求权限</div>
+                          <div className="text-[13px] font-medium">{thread?.runtime === "dsh" ? "DSH" : "Codex"} 请求权限</div>
                           <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">
                             {pendingPermission.kind === "command"
                               ? "执行命令"
@@ -506,6 +513,7 @@ export function ThreadPage() {
                         <ComposerPermissionPicker
                           value={permissionMode}
                           onChange={onPermissionModeChange}
+                          runtime={thread?.runtime}
                           disabled={running || switchingMode || switchingModel}
                           updating={switchingPermission}
                         />
@@ -514,6 +522,7 @@ export function ThreadPage() {
                         <ComposerModelPicker
                           value={effectiveModel}
                           onChange={(ref) => void onModelChange(ref)}
+                          runtime={thread?.runtime}
                           disabled={running || switchingMode || switchingPermission}
                           updating={switchingModel}
                           lockedProviderId={modelProviderId}

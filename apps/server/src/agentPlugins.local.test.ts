@@ -44,4 +44,25 @@ test("local marketplace discovers jev-browser as not installed by default", asyn
   assert.equal(discovery.manifest.conformance, "agent-plugins-1.0.0");
   const skill = discovery.skills.find((entry) => entry.name === "jev-browser");
   assert.ok(skill?.valid, "jev-browser skill invalid");
+
+  const { installPlugin, setPluginEnabled, uninstallPlugin } = await import("./agentPlugins.js");
+  const { listSkills, enabledSkillDirectories } = await import("./skills.js");
+  const { prepareCodexSkillHome } = await import("./codex.js");
+
+  await installPlugin("local:jev-browser");
+  const listed = listSkills();
+  const pluginSkill = listed.find((entry) => entry.name === "jev-browser");
+  assert.ok(pluginSkill, "installed plugin skill missing from listSkills()");
+  assert.equal(pluginSkill.plugin, "jev-browser");
+  assert.equal(pluginSkill.builtin, false);
+
+  const wsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cca-ws-test-"));
+  const codexHome = fs.mkdtempSync(path.join(os.tmpdir(), "cca-codex-home-"));
+  const { dirs, disabled } = enabledSkillDirectories(wsDir);
+  prepareCodexSkillHome(codexHome, dirs, disabled);
+  assert.ok(fs.existsSync(path.join(codexHome, "skills", "jev-browser", "SKILL.md")));
+
+  setPluginEnabled("jev-browser", false);
+  assert.equal(listSkills().some((entry) => entry.name === "jev-browser"), false);
+  uninstallPlugin("jev-browser");
 });

@@ -151,7 +151,7 @@ export function createBotCodingBridge(options: {
         input.runtime && isAgentRuntime(input.runtime) ? input.runtime : DEFAULT_AGENT_RUNTIME;
       const model = chooseCodingModel(runtime);
       if (runtime === "dsh" && !model) {
-        throw new Error("DSH 引擎需要先在「设置 → 模型服务」中配置自定义模型");
+        throw new Error("DSH 引擎需要先在「设置 → 模型」中配置自定义模型");
       }
 
       const now = Date.now();

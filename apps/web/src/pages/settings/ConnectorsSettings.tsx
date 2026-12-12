@@ -221,7 +221,13 @@ export function ConnectorsSettings() {
                 >
                   {statusLabels[state]}
                 </Badge>
-                <Button variant="ghost" size="icon" onClick={() => openEdit(connector)}>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`编辑 ${connector.name}`}
+                  title="编辑"
+                  onClick={() => openEdit(connector)}
+                >
                   <Pencil className="h-3.5 w-3.5" />
                 </Button>
                 <Button

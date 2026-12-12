@@ -365,13 +365,21 @@ export function mcpAppUpdateModelContext(
 export async function fetchBrowserStatus(
   threadId: string,
   signal?: AbortSignal,
-): Promise<{ ready?: boolean; error?: string }> {
+  retry = false,
+): Promise<{ enabled?: boolean; ready?: boolean; starting?: boolean; error?: string }> {
   if (!currentToken) throw new Error("未登录");
-  const response = await fetch(`/api/browser/status?threadId=${encodeURIComponent(threadId)}`, {
+  const params = new URLSearchParams({ threadId });
+  if (retry) params.set("retry", "1");
+  const response = await fetch(`/api/browser/status?${params.toString()}`, {
     headers: { Authorization: `Bearer ${currentToken}` },
     signal,
   });
-  const data = (await response.json().catch(() => ({}))) as { ready?: boolean; error?: string };
+  const data = (await response.json().catch(() => ({}))) as {
+    enabled?: boolean;
+    ready?: boolean;
+    starting?: boolean;
+    error?: string;
+  };
   if (!response.ok) throw new Error(data.error || "无法获取浏览器状态");
   return data;
 }

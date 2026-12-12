@@ -131,7 +131,13 @@ export function McpSettings() {
             <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
               {s.type === "http" ? "HTTP" : "本地"}
             </Badge>
-            <Button variant="ghost" size="icon" onClick={() => openEdit(s)}>
+            <Button
+              variant="ghost"
+              size="icon"
+              aria-label={`编辑 ${s.name}`}
+              title="编辑"
+              onClick={() => openEdit(s)}
+            >
               <Pencil className="h-3.5 w-3.5" />
             </Button>
             <Button

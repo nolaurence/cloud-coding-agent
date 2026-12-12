@@ -462,7 +462,7 @@ public class BotController {
         BotLlmService.ResolvedTarget target = botLlm.resolveTarget(body.model(), savedSel);
         if (target == null) {
             inFlightUsers.remove(user.username());
-            throw ApiException.badRequest("尚未配置可用的模型服务，请先在「设置 → 模型服务」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL");
+            throw ApiException.badRequest("尚未配置可用的模型服务，请先在「设置 → 模型」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL");
         }
 
         if (body.model() != null) {

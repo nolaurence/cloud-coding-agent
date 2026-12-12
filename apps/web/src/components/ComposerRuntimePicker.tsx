@@ -45,7 +45,7 @@ export function ComposerRuntimePicker({
       <Popover.Trigger asChild>
         <button
           type="button"
-          className="composer-model-trigger"
+          className="composer-model-trigger shrink-0"
           aria-label="选择执行引擎"
           title={`执行引擎：${current.label}`}
           disabled={disabled}

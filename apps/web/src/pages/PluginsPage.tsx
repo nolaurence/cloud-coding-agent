@@ -196,7 +196,7 @@ function InstalledCard({
             </div>
           ))}
           {invalidComponents && (
-            <p className="text-[11px] text-label-3">无效组件已按规范跳过,不会进入会话。</p>
+            <p className="text-[11px] text-label-3">无效组件已按规范跳过，不会进入会话。</p>
           )}
         </div>
       )}
@@ -285,7 +285,7 @@ export function PluginsPage() {
       const name = result.plugin.displayName || result.plugin.name;
       setNotice(
         result.skillsInstalled > 0
-          ? `已安装 ${name},包含 ${result.skillsInstalled} 个技能`
+          ? `已安装 ${name}，包含 ${result.skillsInstalled} 个技能`
           : `已安装 ${name}`,
       );
       setInstallOpen(false);
@@ -329,7 +329,7 @@ export function PluginsPage() {
             >
               Agent Plugins 1.0.0
             </a>{" "}
-            标准:插件里的技能与 MCP 服务器直接进入会话,停用后立即撤出。
+            标准：插件里的技能与 MCP 服务器直接进入会话，停用后立即撤出。
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -369,12 +369,12 @@ export function PluginsPage() {
             className="mt-2"
             value={installSubdirectory}
             onChange={(event) => setInstallSubdirectory(event.target.value)}
-            placeholder="可选:仓库内子目录,例如 plugins/aws-serverless"
+            placeholder="可选：仓库内子目录，例如 plugins/aws-serverless"
             aria-label="插件子目录"
           />
           <p className="mt-2 text-[12px] leading-5 text-label-3">
-            支持标准 Agent Plugin(<code>plugin.json</code> 声明 <code>$schema</code>),也支持
-            Claude/Codex/Copilot 的插件目录(<code>.codex-plugin/plugin.json</code> 等,按兼容模式加载)。
+            支持标准 Agent Plugin（<code>plugin.json</code> 声明 <code>$schema</code>），也支持
+            Claude/Codex/Copilot 的插件目录（<code>.codex-plugin/plugin.json</code> 等，按兼容模式加载）。
           </p>
         </div>
       )}
@@ -434,7 +434,7 @@ export function PluginsPage() {
             <Input
               value={marketSource}
               onChange={(event) => setMarketSource(event.target.value)}
-              placeholder="市场清单 URL(JSON,包含 plugins 数组)"
+              placeholder="市场清单 URL（JSON，包含 plugins 数组）"
               aria-label="市场源地址"
             />
             <Button type="button" disabled={!marketSource.trim()} onClick={() => void addMarket()}>
@@ -499,10 +499,19 @@ export function PluginsPage() {
           )}
           {filtered.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-[16px] border-[0.5px] border-line-3 bg-elevated px-4 py-10 text-center">
-              <Package className="h-5 w-5 text-label-caption" />
-              <p className="text-[13px] text-label-3">
-                {catalog.length === 0 ? "当前没有市场条目,检查网络后刷新,或添加自己的市场源。" : "没有匹配的插件。"}
-              </p>
+              {(loading || busy) && catalog.length === 0 ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin text-label-caption" />
+                  <p className="text-[13px] text-label-3">正在加载插件市场…</p>
+                </>
+              ) : (
+                <>
+                  <Package className="h-5 w-5 text-label-caption" />
+                  <p className="text-[13px] text-label-3">
+                    {catalog.length === 0 ? "当前没有市场条目，请检查网络后刷新，或添加自己的市场源。" : "没有匹配的插件。"}
+                  </p>
+                </>
+              )}
             </div>
           ) : (
             <div className="grid gap-3 lg:grid-cols-2">
@@ -524,11 +533,20 @@ export function PluginsPage() {
         <div className="space-y-3">
           {plugins.length === 0 ? (
             <div className="flex flex-col items-center gap-2 rounded-[16px] border-[0.5px] border-line-3 bg-elevated px-4 py-10 text-center">
-              <Package className="h-5 w-5 text-label-caption" />
-              <p className="text-[13px] text-label-3">还没有安装插件。</p>
-              <Button type="button" variant="outline" size="sm" onClick={() => setTab("market")}>
-                去市场看看
-              </Button>
+              {loading || busy ? (
+                <>
+                  <Loader2 className="h-5 w-5 animate-spin text-label-caption" />
+                  <p className="text-[13px] text-label-3">正在加载已安装插件…</p>
+                </>
+              ) : (
+                <>
+                  <Package className="h-5 w-5 text-label-caption" />
+                  <p className="text-[13px] text-label-3">还没有安装插件。</p>
+                  <Button type="button" variant="outline" size="sm" onClick={() => setTab("market")}>
+                    去市场看看
+                  </Button>
+                </>
+              )}
             </div>
           ) : (
             plugins.map((plugin) => (
@@ -549,14 +567,14 @@ export function PluginsPage() {
 
       <p className="text-[12px] leading-5 text-label-3">
         已加载 {plugins.length} 个插件 · 市场条目 {catalog.length} 个 · {marketplaces.length} 个市场源。
-        插件的技能会出现在「技能」页且只读,可在输入框用 <code>/技能名</code> 调用。
+        插件的技能会出现在「技能」页且只读，可在输入框用 <code>/技能名</code> 调用。
       </p>
 
       <ConfirmDialog
         open={confirmName !== null}
         onOpenChange={(open) => !open && setConfirmName(null)}
-        title="卸载插件?"
-        description={`将删除插件“${confirmName ?? ""}”的文件与其数据目录,已加入会话的技能和 MCP 会立即移除。`}
+        title="卸载插件？"
+        description={`将删除插件“${confirmName ?? ""}”的文件与其数据目录，已加入会话的技能和 MCP 会立即移除。`}
         confirmLabel="卸载"
         destructive
         onConfirm={() => {

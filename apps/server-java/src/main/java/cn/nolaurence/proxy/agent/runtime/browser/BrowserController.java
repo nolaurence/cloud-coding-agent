@@ -33,10 +33,13 @@ public class BrowserController {
     @GetMapping("/api/browser/status")
     public Map<String, Object> status(
             @RequestHeader(value = "Authorization", required = false) String auth,
-            @RequestParam(value = "threadId", required = false) String threadId
+            @RequestParam(value = "threadId", required = false) String threadId,
+            @RequestParam(value = "retry", required = false) String retry
     ) {
         WorkspaceModels.ThreadMeta thread = requireOwnerThread(auth, threadId);
-        return browserPool.forThread(thread.getId()).toStatusMap();
+        BrowserPoolService.BrowserSlot slot = browserPool.forThread(thread.getId());
+        slot.ensureStarting("1".equals(retry));
+        return slot.toStatusMap();
     }
 
     @PostMapping("/api/browser/ticket")

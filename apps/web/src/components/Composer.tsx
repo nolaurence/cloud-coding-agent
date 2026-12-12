@@ -433,6 +433,7 @@ export function Composer({
           items={items}
           activeIndex={activeIndex}
           searching={searchingFiles}
+          placement={threadId ? "top" : "bottom"}
           onSelect={applyItem}
           onHover={setActiveIndex}
         />
@@ -540,7 +541,7 @@ export function Composer({
         )}
 
         <div className="composer-toolbar">
-          <div className="flex min-w-0 flex-1 items-center gap-2">
+          <div className="composer-leading-tools">
             <input
               ref={fileInputRef}
               type="file"

@@ -7,9 +7,11 @@ import {
 } from "lucide-react";
 import { Popover, Slider } from "radix-ui";
 import {
+  DEFAULT_MODEL_PROVIDER_ID,
   REASONING_EFFORTS,
   normalizeModelRefReasoning,
   type AgentMode,
+  type AgentRuntime,
   type ModelRef,
   type ReasoningEffort,
 } from "@cca/protocol";
@@ -52,6 +54,7 @@ function readSize(node: HTMLElement | null): SizeBox | null {
 export function ComposerModelPicker({
   value,
   onChange,
+  runtime = "codex",
   disabled = false,
   updating = false,
   lockedProviderId,
@@ -61,6 +64,7 @@ export function ComposerModelPicker({
 }: {
   value: ModelRef | undefined;
   onChange: (model: ModelRef) => void;
+  runtime?: AgentRuntime;
   disabled?: boolean;
   updating?: boolean;
   lockedProviderId?: string;
@@ -72,6 +76,7 @@ export function ComposerModelPicker({
   const settings = useApp((state) => state.settings);
   const refreshModels = useApp((state) => state.refreshModels);
   const [open, setOpen] = useState(false);
+  const [tooltipOpen, setTooltipOpen] = useState(false);
   const [showModels, setShowModels] = useState(false);
   const [previewIndex, setPreviewIndex] = useState<number | null>(null);
   const [sizeLock, setSizeLock] = useState<SizeBox | null>(null);
@@ -83,23 +88,38 @@ export function ComposerModelPicker({
   const pendingFromRef = useRef<MorphRect | null>(null);
   const morphKindRef = useRef<"open" | "view" | null>(null);
   const closingRef = useRef(false);
+  const suppressTooltipRef = useRef(false);
   const closeGenerationRef = useRef(0);
   const activeAnimationRef = useRef<Animation | null>(null);
 
+  const isProviderCompatible = (providerId: string) => {
+    if (runtime !== "dsh") return true;
+    if (providerId === DEFAULT_MODEL_PROVIDER_ID) return false;
+    const provider = settings?.providers.find((candidate) => candidate.id === providerId);
+    return Boolean(provider && provider.type !== "azure");
+  };
+
+  const availableModels = models.filter((model) => isProviderCompatible(model.ref.providerId));
   const defaultModel = settings?.defaultModel;
-  const current = value ?? (
-    lockedProviderId === undefined || defaultModel?.providerId === lockedProviderId
+  const fallbackDefault =
+    defaultModel &&
+    isProviderCompatible(defaultModel.providerId) &&
+    (lockedProviderId === undefined || defaultModel.providerId === lockedProviderId)
       ? defaultModel
-      : undefined
-  );
-  const option = models.find(
+      : undefined;
+  const current = value && isProviderCompatible(value.providerId) ? value : fallbackDefault;
+  const option = availableModels.find(
     (model) => model.ref.providerId === current?.providerId && model.ref.modelId === current?.modelId,
   );
   const modelName = (model: ModelRef) =>
     settings?.providers
       .find((provider) => provider.id === model.providerId)?.models
       .find((entry) => entry.id === model.modelId)?.name ?? model.modelId;
-  const modelLabel = current ? modelName(current) : "默认模型";
+  const modelLabel = current
+    ? modelName(current)
+    : runtime === "dsh" && availableModels.length === 0
+      ? "未配置模型"
+      : "默认模型";
   const efforts = REASONING_EFFORTS.filter((effort) => option?.supportedReasoningEfforts?.includes(effort));
   const selectedEffort = current?.reasoningEffort && efforts.includes(current.reasoningEffort)
     ? current.reasoningEffort
@@ -109,7 +129,7 @@ export function ComposerModelPicker({
   const displayedIndex = previewIndex ?? effortIndex;
   const displayedEffort = choices[displayedIndex];
   const effortLabel = displayedEffort ? effortLabels[displayedEffort] : "默认";
-  const groups = [...new Set(models.map((model) => model.ref.providerId))];
+  const groups = [...new Set(availableModels.map((model) => model.ref.providerId))];
   const controlsDisabled = disabled || updating;
   const triggerCopy = pickerTriggerCopy({
     open,
@@ -143,6 +163,8 @@ export function ComposerModelPicker({
   const closeWithMorph = async () => {
     if (!open || closingRef.current) return;
     closingRef.current = true;
+    suppressTooltipRef.current = true;
+    setTooltipOpen(false);
     const generation = closeGenerationRef.current + 1;
     closeGenerationRef.current = generation;
     const element = morphRef.current;
@@ -259,7 +281,7 @@ export function ComposerModelPicker({
       const changed = await onAgentModeChange("standard");
       if (changed === false) return;
     }
-    onChange(normalizeModelRefReasoning(model, models));
+    onChange(normalizeModelRefReasoning(model, availableModels));
   };
 
   return (
@@ -268,6 +290,8 @@ export function ComposerModelPicker({
       onOpenChange={(next) => {
         if (controlsDisabled) return;
         if (next) {
+          suppressTooltipRef.current = true;
+          setTooltipOpen(false);
           pendingFromRef.current = readRect(triggerRef.current);
           morphKindRef.current = "open";
           closingRef.current = false;
@@ -279,7 +303,19 @@ export function ComposerModelPicker({
         void closeWithMorph();
       }}
     >
-      <Tooltip delayDuration={200} open={open || controlsDisabled ? false : undefined}>
+      <Tooltip
+        delayDuration={200}
+        open={!open && !controlsDisabled && tooltipOpen}
+        onOpenChange={(next) => {
+          if (!next) {
+            setTooltipOpen(false);
+            return;
+          }
+          if (!suppressTooltipRef.current && !open && !controlsDisabled) {
+            setTooltipOpen(true);
+          }
+        }}
+      >
         <TooltipTrigger asChild>
           <Popover.Trigger asChild>
             <button
@@ -288,6 +324,16 @@ export function ComposerModelPicker({
               className={`composer-model-trigger${triggerCopy.muted ? " is-prompt" : ""}`}
               aria-label="选择模型与推理强度"
               disabled={controlsDisabled}
+              onPointerEnter={() => {
+                suppressTooltipRef.current = false;
+              }}
+              onPointerLeave={() => {
+                setTooltipOpen(false);
+              }}
+              onBlur={() => {
+                suppressTooltipRef.current = false;
+                setTooltipOpen(false);
+              }}
             >
               <span className="composer-model-name">{triggerCopy.name}</span>
               {triggerCopy.effort && (
@@ -316,6 +362,10 @@ export function ComposerModelPicker({
           collisionPadding={12}
           updatePositionStrategy="always"
           aria-label="模型与推理强度"
+          onCloseAutoFocus={() => {
+            suppressTooltipRef.current = true;
+            setTooltipOpen(false);
+          }}
           onEscapeKeyDown={(event) => {
             if (showModels) {
               event.preventDefault();
@@ -343,8 +393,9 @@ export function ComposerModelPicker({
                   disabled={controlsDisabled || !current}
                   onClick={() => {
                     const canUseDefault = defaultModel &&
+                      isProviderCompatible(defaultModel.providerId) &&
                       (lockedProviderId === undefined || defaultModel.providerId === lockedProviderId) &&
-                      models.some((model) =>
+                      availableModels.some((model) =>
                         model.ref.providerId === defaultModel.providerId &&
                         model.ref.modelId === defaultModel.modelId,
                       );
@@ -427,7 +478,7 @@ export function ComposerModelPicker({
                     ? providerId === defaultModel.providerId
                     : groupIndex === 0;
                   const heading = modelSectionHeading(providerName, isDefaultGroup);
-                  const groupModels = models.filter((model) => model.ref.providerId === providerId);
+                  const groupModels = availableModels.filter((model) => model.ref.providerId === providerId);
                   return (
                     <div key={providerId} role="group" aria-label={providerName}>
                       <div className="composer-model-section">
@@ -460,8 +511,12 @@ export function ComposerModelPicker({
                     </div>
                   );
                 })}
-                {models.length === 0 && (
-                  <p className="composer-model-empty">暂无可用模型，请先在设置中配置</p>
+                {availableModels.length === 0 && (
+                  <p className="composer-model-empty">
+                    {runtime === "dsh"
+                      ? "暂无支持 DSH 的模型，请先在「设置 → 模型」中配置"
+                      : "暂无可用模型，请先在「设置 → 模型」中配置"}
+                  </p>
                 )}
               </div>
             </div>
