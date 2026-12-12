@@ -7,14 +7,14 @@ import path from "node:path";
 import test from "node:test";
 import { CodexRpc, codexAppServerArgs, codexCommand } from "./codexRpc.js";
 
-test("pinned Codex app-server is the latest stable 0.167.0 binary", () => {
+test("pinned Codex app-server is the latest stable 0.177.1 binary", () => {
   const require = createRequire(import.meta.url);
   const pkg = JSON.parse(fs.readFileSync(require.resolve("@openai/codex/package.json"), "utf8")) as { version: string };
-  assert.equal(pkg.version, "0.167.0");
+  assert.equal(pkg.version, "0.177.1");
   const binary = codexCommand();
   const result = spawnSync(binary.command, [...binary.prefix, "--version"], { encoding: "utf8" });
   assert.equal(result.status, 0, result.stderr);
-  assert.match(result.stdout, /codex-cli 0\.167\.0\b/);
+  assert.match(result.stdout, /codex-cli 0\.177\.1\b/);
   assert.deepEqual(codexAppServerArgs(), [
     "app-server",
     "--disable", "plugins",
