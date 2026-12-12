@@ -1147,13 +1147,26 @@ public final class SessionEventProjector {
         }
     }
 
-    private static boolean isHtmlRenderToolName(String toolName) {
+    public static RuntimeModels.HtmlRenderReference extractHtmlRenderFromToolOutput(
+            String toolName,
+            String result,
+            ObjectMapper objectMapper
+    ) {
+        if (result == null || result.isEmpty() || !isHtmlRenderToolName(toolName)) {
+            return null;
+        }
+        JsonNode parsed = tryParseJson(result, objectMapper);
+        return readHtmlRenderFromEnvelope(parsed, objectMapper);
+    }
+
+    public static boolean isHtmlRenderToolName(String toolName) {
         if (toolName == null) {
             return false;
         }
         String normalized = toolName.trim().toLowerCase(Locale.ROOT);
         return "html_render".equals(normalized)
                 || "cca_ui/html_render".equals(normalized)
+                || "cca_ui.html_render".equals(normalized)
                 || "mcp__cca_ui__html_render".equals(normalized);
     }
 

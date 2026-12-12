@@ -131,12 +131,24 @@ public class DshConfigGenerator {
             SettingsModels.ModelRef model,
             List<SettingsModels.McpServerConfig> mcpServers
     ) throws IOException {
+        return prepareHomeAndPatch(homeDir, workspaceRoot, permissionMode, provider, model, mcpServers, null);
+    }
+
+    public Path prepareHomeAndPatch(
+            Path homeDir,
+            String workspaceRoot,
+            String permissionMode,
+            SettingsModels.ModelProviderConfig provider,
+            SettingsModels.ModelRef model,
+            List<SettingsModels.McpServerConfig> mcpServers,
+            String systemInstructions
+    ) throws IOException {
         Files.createDirectories(homeDir);
         Files.createDirectories(homeDir.resolve("profiles"));
         Files.createDirectories(homeDir.resolve("skills"));
 
         String sandboxMode = sandboxModeFor(permissionMode);
-        ArrayNode rows = buildPatchRows(workspaceRoot, sandboxMode, provider, model, mcpServers);
+        ArrayNode rows = buildPatchRows(workspaceRoot, sandboxMode, provider, model, mcpServers, systemInstructions);
 
         Path patchFile = homeDir.resolve("cca.patch.json");
         Files.writeString(
@@ -153,6 +165,17 @@ public class DshConfigGenerator {
             SettingsModels.ModelProviderConfig provider,
             SettingsModels.ModelRef model,
             List<SettingsModels.McpServerConfig> mcpServers
+    ) {
+        return buildPatchRows(workspaceRoot, sandboxMode, provider, model, mcpServers, null);
+    }
+
+    ArrayNode buildPatchRows(
+            String workspaceRoot,
+            String sandboxMode,
+            SettingsModels.ModelProviderConfig provider,
+            SettingsModels.ModelRef model,
+            List<SettingsModels.McpServerConfig> mcpServers,
+            String systemInstructions
     ) {
         ArrayNode rows = objectMapper.createArrayNode();
 
@@ -205,6 +228,12 @@ public class DshConfigGenerator {
         presets.putObject("read-only").put("sandbox", "read-only").put("approval", "never");
         presets.putObject("workspace-write").put("sandbox", "workspace-write").put("approval", "never");
         presets.putObject("danger-full-access").put("sandbox", "danger-full-access").put("approval", "never");
+
+        if (systemInstructions != null && !systemInstructions.isBlank()) {
+            ObjectNode sysRow = rows.addObject();
+            sysRow.put("id", "system-prompt");
+            sysRow.putObject("config").put("personaPrefix", systemInstructions);
+        }
 
         // 5. agent-default-model & web-search-deepseek
         if (provider != null && model != null && model.modelId() != null && !model.modelId().isBlank()) {

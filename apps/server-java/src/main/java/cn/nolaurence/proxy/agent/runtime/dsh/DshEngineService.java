@@ -7,6 +7,7 @@ import cn.nolaurence.proxy.agent.runtime.AgentSession;
 import cn.nolaurence.proxy.agent.runtime.RuntimeStateSnapshotService;
 import cn.nolaurence.proxy.agent.runtime.SessionEventProjector;
 import cn.nolaurence.proxy.agent.runtime.ThreadEventStoreService;
+import cn.nolaurence.proxy.agent.runtime.render.HtmlRenderService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -50,17 +51,20 @@ public class DshEngineService {
     private final DshConfigGenerator configGenerator;
     private final RuntimeStateSnapshotService snapshotService;
     private final ThreadEventStoreService eventStoreService;
+    private final HtmlRenderService htmlRenderService;
 
     public DshEngineService(
             ObjectMapper objectMapper,
             DshConfigGenerator configGenerator,
             RuntimeStateSnapshotService snapshotService,
-            ThreadEventStoreService eventStoreService
+            ThreadEventStoreService eventStoreService,
+            HtmlRenderService htmlRenderService
     ) {
         this.objectMapper = objectMapper;
         this.configGenerator = configGenerator;
         this.snapshotService = snapshotService;
         this.eventStoreService = eventStoreService;
+        this.htmlRenderService = htmlRenderService;
     }
 
     public AgentSession openSession(AgentSession.SessionStartOptions options) {
@@ -162,6 +166,7 @@ public class DshEngineService {
 
         private volatile Process process;
         private volatile BufferedWriter stdin;
+        private volatile HtmlRenderService.McpServerHandle htmlRenderServer;
         private volatile String activeTurnId;
         private volatile String activeMessageId;
         private volatile SettingsModels.ModelRef currentModel;
@@ -204,13 +209,41 @@ public class DshEngineService {
                     snapshotLoaded = true;
                 }
 
+                if (this.htmlRenderServer == null) {
+                    this.htmlRenderServer = htmlRenderService.startHtmlRenderMcpServer(
+                            options.threadId(),
+                            cwdPath,
+                            () -> "full".equals(this.permissionMode)
+                    );
+                }
+
+                List<SettingsModels.McpServerConfig> mcpServers = new ArrayList<>();
+                mcpServers.add(new SettingsModels.McpServerConfig(
+                        "cca-ui-render",
+                        HtmlRenderService.CCA_UI_MCP_SERVER_NAME,
+                        true,
+                        "http",
+                        null,
+                        null,
+                        null,
+                        null,
+                        this.htmlRenderServer.url(),
+                        Map.of("Authorization", "Bearer " + this.htmlRenderServer.token()),
+                        null,
+                        120_000
+                ));
+                if (options.settings() != null && options.settings().getMcpServers() != null) {
+                    mcpServers.addAll(options.settings().getMcpServers());
+                }
+
                 Path patchFile = configGenerator.prepareHomeAndPatch(
                         tempHome,
                         cwdPath.toString(),
                         permissionMode,
                         provider,
                         currentModel,
-                        options.settings() != null ? options.settings().getMcpServers() : List.of()
+                        mcpServers,
+                        HtmlRenderService.HTML_RENDER_SYSTEM_INSTRUCTIONS
                 );
 
                 List<String> cmd = new ArrayList<>(DshConfigGenerator.resolveDshCommand());
@@ -253,6 +286,7 @@ public class DshEngineService {
             } catch (Exception ex) {
                 log.error("DSH runtime startup failed for thread {}", options.threadId(), ex);
                 destroyProcess();
+                closeHtmlRenderServer();
                 String detail = unwrapMessage(ex);
                 throw new IllegalStateException("启动 DSH 运行时失败: " + (detail != null && !detail.isBlank() ? detail : ex.getClass().getSimpleName()), ex);
             }
@@ -504,6 +538,9 @@ public class DshEngineService {
                         output = data.path("error").path("name").asText("Error")
                                 + ": " + data.path("error").path("code").asText("failed");
                     }
+                    RuntimeModels.HtmlRenderReference htmlRender = isError
+                            ? null
+                            : SessionEventProjector.extractHtmlRenderFromToolOutput(name, output, objectMapper);
                     long now = System.currentTimeMillis();
                     RuntimeModels.ToolActivity act = new RuntimeModels.ToolActivity(
                             callId,
@@ -512,7 +549,7 @@ public class DshEngineService {
                             isError ? "error" : "complete",
                             started != null ? started.args() : null,
                             output,
-                            null,
+                            htmlRender,
                             null,
                             started != null ? started.startedAt() : now,
                             now
@@ -680,11 +717,20 @@ public class DshEngineService {
             }
         }
 
+        private void closeHtmlRenderServer() {
+            HtmlRenderService.McpServerHandle ui = this.htmlRenderServer;
+            this.htmlRenderServer = null;
+            if (ui != null) {
+                ui.close();
+            }
+        }
+
         @Override
         public void close() {
             running.set(false);
             persistSnapshot();
             destroyProcess();
+            closeHtmlRenderServer();
         }
     }
 

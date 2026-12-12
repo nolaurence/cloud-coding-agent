@@ -8,6 +8,7 @@ import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
 import cn.nolaurence.proxy.agent.runtime.browser.BrowserPoolService;
 import cn.nolaurence.proxy.agent.runtime.codex.CodexEngineService;
 import cn.nolaurence.proxy.agent.runtime.dsh.DshEngineService;
+import cn.nolaurence.proxy.agent.runtime.render.HtmlRenderService;
 import cn.nolaurence.proxy.agent.workspace.UploadService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -44,6 +45,7 @@ public class ThreadCoordinatorService {
     private final DshEngineService dshEngine;
     private final UploadService uploadService;
     private final BrowserPoolService browserPoolService;
+    private final HtmlRenderService htmlRenderService;
     private final ObjectMapper objectMapper;
 
     private final Map<String, AgentSession> activeSessions = new ConcurrentHashMap<>();
@@ -75,6 +77,7 @@ public class ThreadCoordinatorService {
             DshEngineService dshEngine,
             UploadService uploadService,
             BrowserPoolService browserPoolService,
+            HtmlRenderService htmlRenderService,
             ObjectMapper objectMapper
     ) {
         this.store = store;
@@ -84,6 +87,7 @@ public class ThreadCoordinatorService {
         this.dshEngine = dshEngine;
         this.uploadService = uploadService;
         this.browserPoolService = browserPoolService;
+        this.htmlRenderService = htmlRenderService;
         this.objectMapper = objectMapper;
     }
 
@@ -191,6 +195,7 @@ public class ThreadCoordinatorService {
 
         eventStore.copyEvents(source.getId(), forked.getId());
         snapshotService.copyState(source.getId(), forked.getId());
+        htmlRenderService.copyThreadHtmlRenders(source.getId(), forked.getId());
         store.saveThread(forked);
         notifyShellChanged();
         return forked;
@@ -206,6 +211,7 @@ public class ThreadCoordinatorService {
         browserPoolService.stopThread(threadId);
         eventStore.deleteEvents(threadId);
         snapshotService.deleteState(threadId);
+        htmlRenderService.deleteThreadHtmlRenders(threadId);
         store.removeThread(threadId);
         notifyShellChanged();
     }
@@ -536,6 +542,29 @@ public class ThreadCoordinatorService {
             case "tool.complete" -> {
                 if (event.get("activity") instanceof RuntimeModels.ToolActivity act) {
                     boolean ok = !"error".equalsIgnoreCase(act.status());
+                    RuntimeModels.HtmlRenderReference htmlRender = act.htmlRender();
+                    if (htmlRender == null && ok && act.result() != null) {
+                        htmlRender = SessionEventProjector.extractHtmlRenderFromToolOutput(
+                                act.toolName(), act.result(), objectMapper
+                        );
+                        if (htmlRender != null) {
+                            act = new RuntimeModels.ToolActivity(
+                                    act.id(),
+                                    act.turnId(),
+                                    act.toolName(),
+                                    act.status(),
+                                    act.args(),
+                                    act.result(),
+                                    htmlRender,
+                                    act.mcpApp(),
+                                    act.startedAt(),
+                                    act.endedAt()
+                            );
+                            Map<String, Object> enriched = new LinkedHashMap<>(event);
+                            enriched.put("activity", act);
+                            event = enriched;
+                        }
+                    }
                     Map<String, Object> persisted = new LinkedHashMap<>();
                     persisted.put("toolCallId", act.id());
                     persisted.put("toolName", act.toolName() != null ? act.toolName() : "tool");
@@ -546,6 +575,9 @@ public class ThreadCoordinatorService {
                         } else {
                             persisted.put("error", Map.of("message", act.result()));
                         }
+                    }
+                    if (htmlRender != null) {
+                        persisted.put("htmlRender", htmlRender);
                     }
                     if (act.turnId() != null && !act.turnId().isEmpty()) {
                         persisted.put("turnId", act.turnId());

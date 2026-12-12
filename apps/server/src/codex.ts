@@ -857,7 +857,13 @@ export class CodexSession implements AgentSession {
         ...(item.type === "mcpToolCall" ? { mcpServerName: text(item.server), mcpToolName: text(item.tool) } : {}) } });
     } else {
       const success = item.status !== "failed" && item.status !== "declined" && item.success !== false && !(typeof item.exitCode === "number" && item.exitCode !== 0);
-      this.emit({ type: "tool.execution_complete", data: { toolCallId: id, success, result: { content: typeof item.aggregatedOutput === "string" ? item.aggregatedOutput : JSON.stringify(item).slice(0, 16000) } } });
+      const content =
+        typeof item.aggregatedOutput === "string"
+          ? item.aggregatedOutput
+          : item.type === "mcpToolCall" && item.result !== undefined && item.result !== null
+            ? (typeof item.result === "string" ? item.result : JSON.stringify(item.result)).slice(0, 16000)
+            : JSON.stringify(item).slice(0, 16000);
+      this.emit({ type: "tool.execution_complete", data: { toolCallId: id, success, result: { content } } });
       if (success && item.type === "mcpToolCall") {
         const server = optionalText(item.server);
         const tool = optionalText(item.tool);

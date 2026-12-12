@@ -201,7 +201,8 @@ class RuntimeEnginesIntegrationTest {
         Assumptions.assumeTrue(codexCmd.size() > 1, "Skip real Codex E2E when repo node_modules/@openai/codex is absent");
         AtomicInteger hits = new AtomicInteger();
         AtomicReference<String> capturedAuth = new AtomicReference<>();
-        HttpServer mockUpstream = startMockChatCompletionsServer("CODEX_MOCK_OK", capturedAuth, new AtomicReference<>(), hits);
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        HttpServer mockUpstream = startMockChatCompletionsServer("CODEX_MOCK_OK", capturedAuth, capturedBody, hits);
         WorkspaceModels.Project project = workspaceProjectService.createUserWorkspace("admin", "Codex E2E");
         String threadId = null;
         try {
@@ -241,6 +242,10 @@ class RuntimeEnginesIntegrationTest {
             assertThat(done.await(30, TimeUnit.SECONDS)).as("Codex turn should finish within 30s; events=" + events).isTrue();
             assertThat(hits.get()).isGreaterThanOrEqualTo(1);
             assertThat(capturedAuth.get()).isEqualTo("Bearer sk-codex-e2e");
+            assertThat(capturedBody.get())
+                    .contains("html_render")
+                    .contains("html_preview")
+                    .contains("可视化与生成式 UI（cca_ui）");
             assertThat(events).noneMatch(e -> "error".equals(e.get("kind")));
             assertThat(events).anyMatch(e -> "assistant.message".equals(e.get("kind"))
                     && e.get("message") instanceof RuntimeModels.ChatMessage msg
@@ -261,7 +266,8 @@ class RuntimeEnginesIntegrationTest {
         Assumptions.assumeTrue(dshCmd.size() > 1, "Skip real DSH E2E when repo node_modules/@deepseek-ai/dsh is absent");
         AtomicInteger hits = new AtomicInteger();
         AtomicReference<String> capturedAuth = new AtomicReference<>();
-        HttpServer mockUpstream = startMockChatCompletionsServer("DSH_MOCK_OK", capturedAuth, new AtomicReference<>(), hits);
+        AtomicReference<String> capturedBody = new AtomicReference<>();
+        HttpServer mockUpstream = startMockChatCompletionsServer("DSH_MOCK_OK", capturedAuth, capturedBody, hits);
         WorkspaceModels.Project project = workspaceProjectService.createUserWorkspace("admin", "DSH E2E");
         String threadId = null;
         try {
@@ -301,6 +307,10 @@ class RuntimeEnginesIntegrationTest {
             assertThat(done.await(30, TimeUnit.SECONDS)).as("DSH turn should finish within 30s; events=" + events).isTrue();
             assertThat(hits.get()).isGreaterThanOrEqualTo(1);
             assertThat(capturedAuth.get()).isEqualTo("Bearer sk-dsh-e2e");
+            assertThat(capturedBody.get())
+                    .contains("html_render")
+                    .contains("html_preview")
+                    .contains("可视化与生成式 UI（cca_ui）");
             assertThat(events).noneMatch(e -> "error".equals(e.get("kind")));
             assertThat(events).anyMatch(e -> "assistant.message".equals(e.get("kind"))
                     && e.get("message") instanceof RuntimeModels.ChatMessage msg
