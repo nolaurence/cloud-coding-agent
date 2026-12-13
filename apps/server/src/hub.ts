@@ -448,6 +448,9 @@ export class Hub {
     return {
       ...store.settings,
       providers: store.settings.providers.map(({ apiKey: _apiKey, ...provider }) => provider),
+      ...(store.settings.mem0
+        ? { mem0: (({ apiKey: _apiKey, ...rest }) => rest)(store.settings.mem0) }
+        : {}),
       connectors: [],
       mcpServers: [],
       skillDirectories: [],
@@ -1206,9 +1209,29 @@ export class Hub {
             mcpIds.add(normalized.id);
             return normalized;
           });
+          let normalizedMem0 = prev.mem0;
+          if (msg.settings.mem0 !== undefined) {
+            const raw = msg.settings.mem0;
+            if (raw.topK !== undefined && (!Number.isInteger(raw.topK) || raw.topK < 1 || raw.topK > 20)) {
+              throw new Error("Mem0 召回条数 topK 必须在 1~20 之间");
+            }
+            const mode = raw.mode === "self_hosted" ? "self_hosted" : "cloud";
+            const apiKey = raw.apiKey?.trim() || prev.mem0?.apiKey || undefined;
+            normalizedMem0 = {
+              enabled: Boolean(raw.enabled),
+              mode,
+              ...(raw.baseUrl?.trim() ? { baseUrl: raw.baseUrl.trim() } : {}),
+              ...(apiKey ? { apiKey } : {}),
+              ...(raw.orgId?.trim() ? { orgId: raw.orgId.trim() } : {}),
+              ...(raw.projectId?.trim() ? { projectId: raw.projectId.trim() } : {}),
+              ...(raw.agentId?.trim() ? { agentId: raw.agentId.trim() } : {}),
+              ...(raw.topK !== undefined ? { topK: raw.topK } : {}),
+            };
+          }
           let nextSettings = {
             ...msg.settings,
             imageGenerationEnabled: msg.settings.imageGenerationEnabled ?? prev.imageGenerationEnabled ?? true,
+            ...(normalizedMem0 ? { mem0: normalizedMem0 } : {}),
             mcpServers,
           };
           this.validateModelContextWindows(nextSettings);

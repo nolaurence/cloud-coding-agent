@@ -1,3 +1,5 @@
+import type { Mem0Config, Mem0Mode } from "@cca/protocol";
+
 const TOKEN_KEY = "cca-token";
 
 export interface BotModelSelection {
@@ -66,7 +68,7 @@ export interface BotCronJob {
 }
 
 export type BotMemoryCategory = "profile" | "preference" | "project" | "fact" | "task";
-export type BotMemorySource = "explicit" | "extracted" | "compaction" | "manual";
+export type BotMemorySource = "explicit" | "extracted" | "compaction" | "manual" | "mem0";
 export type BotMemoryStatus = "active" | "superseded" | "archived";
 
 export interface BotMemoryItem {
@@ -102,11 +104,30 @@ export interface BotMemoryEpisode {
   createdAt: number;
 }
 
+export interface BotMem0Status {
+  enabled: boolean;
+  mode: Mem0Mode;
+  configured: boolean;
+  fromEnv: boolean;
+  memoryCount?: number;
+  error?: string;
+}
+
+export interface BotMem0TestResult {
+  ok: boolean;
+  mode: Mem0Mode;
+  baseUrl: string;
+  latencyMs: number;
+  memoryCount?: number;
+  message: string;
+}
+
 export interface BotMemoryStats {
   activeCount: number;
   pinnedCount: number;
   episodeCount: number;
   autoExtract: boolean;
+  mem0?: BotMem0Status;
 }
 
 export interface BotMemoriesSnapshot {
@@ -321,6 +342,13 @@ export function updateBotMemorySettings(autoExtract: boolean): Promise<{
   return botJsonFetch("/api/bot/memory/settings", {
     method: "PUT",
     body: { autoExtract },
+  });
+}
+
+export function testBotMem0Connection(config?: Mem0Config): Promise<BotMem0TestResult> {
+  return botJsonFetch<BotMem0TestResult>("/api/bot/memory/mem0/test", {
+    method: "POST",
+    ...(config ? { body: config } : {}),
   });
 }
 

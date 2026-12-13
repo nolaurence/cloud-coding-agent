@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import type { FastifyInstance, FastifyReply } from "fastify";
-import type { AuthUser } from "@cca/protocol";
+import type { AuthUser, Mem0Config } from "@cca/protocol";
 import type { ThreadSearchDependencies } from "../threadSearch.js";
 import type { BotCodingBridge } from "./botCodingBridge.js";
 import { compactExpiredBotMessages, type BotCompactionOptions } from "./botCompaction.js";
@@ -19,6 +19,20 @@ import {
   resolveBotTarget,
   type BotLlmDependencies,
 } from "./botLlm.js";
+import {
+  addMem0Messages,
+  deleteAllMem0UserMemories,
+  deleteMem0Memory,
+  getMem0Status,
+  listMem0Memories,
+  resolveMem0Config,
+  searchMem0Memories,
+  testMem0Connection,
+  toMem0PrefixedId,
+  updateMem0Memory,
+  type BotMem0Dependencies,
+  type Mem0Record,
+} from "./botMem0.js";
 import { botStore, type BotStore } from "./botStore.js";
 import {
   BOT_MESSAGE_RETENTION_HOURS,
@@ -42,6 +56,7 @@ export interface BotRouteDependencies {
   threadSearchDeps?: ThreadSearchDependencies;
   webFetchImpl?: typeof fetch;
   webEnv?: NodeJS.ProcessEnv;
+  mem0Deps?: BotMem0Dependencies;
 }
 
 const MAX_USER_MESSAGE_CHARS = 32_000;
@@ -119,6 +134,13 @@ export function registerBotRoutes(
       models,
       messages,
       crons,
+      memoryStats: {
+        activeCount: 0,
+        pinnedCount: 0,
+        episodeCount: 0,
+        autoExtract: true,
+        mem0: getMem0Status(deps.mem0Deps),
+      },
     };
     return snapshot;
   });
@@ -173,11 +195,151 @@ export function registerBotRoutes(
     return { model: updated.model };
   });
 
+  app.post("/api/bot/memory/mem0/test", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const body = req.body as Mem0Config | undefined;
+    if (body && typeof body === "object" && Object.keys(body).length > 0 && user.role !== "admin") {
+      return reply.code(403).send({ error: "仅管理员可测试自定义 Mem0 配置" });
+    }
+    const override = body && typeof body === "object" && Object.keys(body).length > 0 ? body : null;
+    return testMem0Connection(user.username, override, deps.mem0Deps);
+  });
+
+  app.get("/api/bot/memories", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const conversation = await storeInstance.getConversation(user.username);
+    const query = ((req.query ?? {}) as { q?: string }).q?.trim();
+    const mem0Cfg = resolveMem0Config(deps.mem0Deps);
+    let records: Mem0Record[] = [];
+    let mem0Error: string | undefined;
+    if (mem0Cfg.active) {
+      try {
+        records = query
+          ? await searchMem0Memories(user.username, query, { limit: 20, deps: deps.mem0Deps })
+          : await listMem0Memories(user.username, deps.mem0Deps);
+      } catch (error) {
+        mem0Error = error instanceof Error ? error.message : "无法连接 Mem0 服务";
+      }
+    }
+    const memories = records.map((rec) => ({
+      id: toMem0PrefixedId(rec.id),
+      userId: user.username,
+      category: rec.category,
+      content: rec.memory,
+      tags: rec.tags,
+      source: "mem0" as const,
+      importance: 3,
+      pinned: false,
+      status: "active" as const,
+      accessCount: 0,
+      createdAt: rec.createdAt,
+      updatedAt: rec.updatedAt,
+    }));
+    return {
+      memories,
+      episodes: [],
+      stats: {
+        activeCount: memories.length,
+        pinnedCount: 0,
+        episodeCount: 0,
+        autoExtract: true,
+        mem0: getMem0Status(deps.mem0Deps, {
+          ...(mem0Cfg.active && !mem0Error ? { memoryCount: memories.length } : {}),
+          ...(mem0Error ? { error: mem0Error } : {}),
+        }),
+      },
+      legacySummary: conversation.summary,
+    };
+  });
+
+  app.post("/api/bot/memories", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const body = (req.body ?? {}) as { content?: string; category?: string; tags?: string[] };
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+    if (!content) return reply.code(400).send({ error: "记忆内容不能为空" });
+    if (!resolveMem0Config(deps.mem0Deps).active) {
+      return reply.code(400).send({ error: "请先在「设置 → 通用」中启用并配置 Mem0 记忆服务" });
+    }
+    const category = body.category ?? "fact";
+    const tags = Array.isArray(body.tags) ? body.tags : [];
+    const res = await addMem0Messages(user.username, [{ role: "user", content }], {
+      infer: false,
+      metadata: { category, tags, source: "manual" },
+      deps: deps.mem0Deps,
+    });
+    if (!res.ok) return reply.code(502).send({ error: res.error ?? "写入 Mem0 失败" });
+    const now = Date.now();
+    return {
+      memory: {
+        id: toMem0PrefixedId(res.ids[0] ?? crypto.randomUUID()),
+        userId: user.username,
+        category,
+        content,
+        tags,
+        source: "mem0",
+        importance: 3,
+        pinned: false,
+        status: "active",
+        accessCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      stats: { activeCount: 0, pinnedCount: 0, episodeCount: 0, autoExtract: true, mem0: getMem0Status(deps.mem0Deps) },
+    };
+  });
+
+  app.patch("/api/bot/memories/:id", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const { id } = req.params as { id: string };
+    const body = (req.body ?? {}) as { content?: string; category?: string; tags?: string[] };
+    const content = typeof body.content === "string" ? body.content.trim() : "";
+    if (!content) return reply.code(400).send({ error: "记忆内容不能为空" });
+    const ok = await updateMem0Memory(id, content, {
+      metadata: { ...(body.category ? { category: body.category } : {}), ...(body.tags ? { tags: body.tags } : {}) },
+      deps: deps.mem0Deps,
+    });
+    if (!ok) return reply.code(404).send({ error: "更新 Mem0 记忆失败或条目不存在" });
+    const now = Date.now();
+    return {
+      memory: {
+        id,
+        userId: user.username,
+        category: body.category ?? "fact",
+        content,
+        tags: body.tags ?? [],
+        source: "mem0",
+        importance: 3,
+        pinned: false,
+        status: "active",
+        accessCount: 0,
+        createdAt: now,
+        updatedAt: now,
+      },
+      stats: { activeCount: 0, pinnedCount: 0, episodeCount: 0, autoExtract: true, mem0: getMem0Status(deps.mem0Deps) },
+    };
+  });
+
+  app.delete("/api/bot/memories/:id", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+    const { id } = req.params as { id: string };
+    const ok = await deleteMem0Memory(id, deps.mem0Deps);
+    if (!ok) return reply.code(404).send({ error: "记忆条目不存在" });
+    return reply.code(204).send();
+  });
+
   app.delete("/api/bot/memory", async (req, reply) => {
     const user = authenticate(req.headers.authorization);
     if (!user) return reply.code(401).send({ error: "未授权" });
 
     const updated = await storeInstance.clearMemory(user.username);
+    if (resolveMem0Config(deps.mem0Deps).active) {
+      await deleteAllMem0UserMemories(user.username, deps.mem0Deps);
+    }
     return {
       summary: updated.summary,
       compactedCount: updated.compactedCount,
@@ -195,6 +357,9 @@ export function registerBotRoutes(
     const queryParams = (req.query ?? {}) as { includeMemory?: string };
     const includeMemory = queryParams.includeMemory === "1" || queryParams.includeMemory === "true";
     const updated = await storeInstance.clearMessages(user.username, includeMemory);
+    if (includeMemory && resolveMem0Config(deps.mem0Deps).active) {
+      await deleteAllMem0UserMemories(user.username, deps.mem0Deps);
+    }
     return {
       summary: updated.summary,
       compactedCount: updated.compactedCount,
@@ -389,9 +554,15 @@ export function registerBotRoutes(
       const observedTasks: BotDispatchedTaskRef[] = [];
 
       try {
+        const mem0Cfg = resolveMem0Config(deps.mem0Deps);
+        const mem0Memories = mem0Cfg.active
+          ? await searchMem0Memories(user.username, content, { deps: deps.mem0Deps })
+          : [];
         const llmMessages = buildLlmMessages(conversation.summary, activeMessages, {
           now,
           hasCodingBridge: Boolean(deps.codingBridge),
+          mem0Active: mem0Cfg.active,
+          mem0Memories,
         });
         const turn = await runBotToolLoop(
           target,
@@ -403,6 +574,8 @@ export function registerBotRoutes(
             threadSearchDeps: deps.threadSearchDeps,
             webFetchImpl: deps.webFetchImpl,
             webEnv: deps.webEnv,
+            mem0Deps: deps.mem0Deps,
+            mem0Active: mem0Cfg.active,
           },
           {
             onDelta: (delta) => {
@@ -454,6 +627,17 @@ export function registerBotRoutes(
         };
         await storeInstance.appendMessage(assistantMessage);
         writeSseEvent(reply, "done", { assistantMessage });
+
+        if (mem0Cfg.active && assistantMessage.content.trim()) {
+          void addMem0Messages(
+            user.username,
+            [
+              { role: "user", content },
+              { role: "assistant", content: assistantMessage.content },
+            ],
+            { infer: true, metadata: { source: "extracted" }, deps: deps.mem0Deps },
+          ).catch(() => {});
+        }
       } catch (error) {
         const isAbort =
           clientDisconnected ||

@@ -41,6 +41,7 @@ public class BotMemoryConsolidationService {
 
     private final BotStoreService botStore;
     private final BotMemoryService memoryService;
+    private final BotMem0Service mem0Service;
     private final BotLlmService botLlm;
     private final ObjectMapper objectMapper;
 
@@ -77,11 +78,13 @@ public class BotMemoryConsolidationService {
     public BotMemoryConsolidationService(
             BotStoreService botStore,
             BotMemoryService memoryService,
+            BotMem0Service mem0Service,
             BotLlmService botLlm,
             ObjectMapper objectMapper
     ) {
         this.botStore = botStore;
         this.memoryService = memoryService;
+        this.mem0Service = mem0Service;
         this.botLlm = botLlm;
         this.objectMapper = objectMapper;
     }
@@ -228,6 +231,42 @@ public class BotMemoryConsolidationService {
             List<BotStoreService.BotMessageDto> messages,
             String sourceTag
     ) {
+        // 启用 Mem0 时优先交由 Mem0 语义提炼与冲突消解管道处理；失败时自动回退本地四级记忆提炼
+        if (mem0Service.isActive()) {
+            List<Map<String, String>> mem0Messages = new ArrayList<>();
+            for (BotStoreService.BotMessageDto m : messages) {
+                if (m.content() == null || m.content().isBlank()) {
+                    continue;
+                }
+                String role = "assistant".equalsIgnoreCase(m.role()) ? "assistant" : "user";
+                String content = m.content().trim();
+                if (content.length() > 4000) {
+                    content = content.substring(0, 4000) + "…";
+                }
+                mem0Messages.add(Map.of("role", role, "content", content));
+            }
+            if (!mem0Messages.isEmpty()) {
+                BotMem0Service.Mem0AddResult mem0Res = mem0Service.addConversationMessages(
+                        userId,
+                        mem0Messages,
+                        Map.of("source", sourceTag)
+                );
+                if (mem0Res.ok()) {
+                    memoryService.publishMemoryUpdated(userId);
+                    return new ConsolidationResult(
+                            messages.size(),
+                            mem0Res.addedCount(),
+                            mem0Res.updatedCount(),
+                            mem0Res.deletedCount(),
+                            0,
+                            null
+                    );
+                }
+                log.warn("[cca-bot-memory] Mem0 consolidation failed for {}, falling back to local LLM pipeline: {}",
+                        userId, mem0Res.error());
+            }
+        }
+
         BotStoreService.BotModelSelection savedSel = conv.getModelProviderId() != null && conv.getModelId() != null
                 ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
                 : null;

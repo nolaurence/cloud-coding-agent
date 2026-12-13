@@ -10,6 +10,13 @@ import {
   type BotLlmMessage,
   type ResolvedBotTarget,
 } from "./botLlm.js";
+import {
+  resolveMem0Config,
+  searchMem0Memories,
+  toMem0PrefixedId,
+  type BotMem0Dependencies,
+  type Mem0Record,
+} from "./botMem0.js";
 import { botStore, type BotStore } from "./botStore.js";
 import {
   botToolLabel,
@@ -52,7 +59,14 @@ export interface BotTurnResult {
 
 export function buildBotSystemPrompt(
   summary: string,
-  options: { now?: number; hasCodingBridge?: boolean; isCronRun?: boolean; cronName?: string } = {},
+  options: {
+    now?: number;
+    hasCodingBridge?: boolean;
+    isCronRun?: boolean;
+    cronName?: string;
+    mem0Active?: boolean;
+    mem0Memories?: readonly Mem0Record[];
+  } = {},
 ): string {
   const now = options.now ?? Date.now();
   const nowText = new Intl.DateTimeFormat("zh-CN", {
@@ -90,8 +104,20 @@ export function buildBotSystemPrompt(
         : [
             `当前是一次由定时任务「${options.cronName ?? "定时推送"}」触发的后台主动推送。请直接完成任务指令并输出适合推送阅读的精炼内容（不要寒暄，不要反问）。`,
           ]),
+      ...(options.mem0Active && !options.isCronRun
+        ? [
+            "5. **长期语义记忆（Mem0）**：当用户明确要求「记住…」「以后都…」或交代偏好/背景/事项时调用 `memory_save`；纠正或遗忘已有记忆时引用下方 `[mem0:...]` ID 调用 `memory_update` / `memory_forget`；需要查找更早记忆时调用 `memory_search`。",
+          ]
+        : []),
     ].join("\n"),
   ];
+
+  if (options.mem0Memories && options.mem0Memories.length > 0) {
+    const lines = options.mem0Memories.map(
+      (item) => `- [${toMem0PrefixedId(item.id)}] ${item.memory}`,
+    );
+    sections.push(`【Mem0 语义记忆召回】\n${lines.join("\n")}`);
+  }
 
   if (summary.trim()) {
     sections.push(`【长期记忆摘要（48 小时前历史对话自动压缩）】\n${summary.trim()}`);
@@ -103,7 +129,12 @@ export function buildBotSystemPrompt(
 export function buildLlmMessages(
   summary: string,
   activeMessages: readonly BotMessage[],
-  options: { now?: number; hasCodingBridge?: boolean } = {},
+  options: {
+    now?: number;
+    hasCodingBridge?: boolean;
+    mem0Active?: boolean;
+    mem0Memories?: readonly Mem0Record[];
+  } = {},
 ): BotLlmMessage[] {
   const selected: BotLlmMessage[] = [];
   let charBudget = MAX_CONTEXT_CHARS;
@@ -233,6 +264,7 @@ export interface BotCronRunDependencies {
   threadSearchDeps?: ThreadSearchDependencies;
   webFetchImpl?: typeof fetch;
   webEnv?: NodeJS.ProcessEnv;
+  mem0Deps?: BotMem0Dependencies;
 }
 
 export async function executeBotCronJob(
@@ -252,6 +284,11 @@ export async function executeBotCronJob(
     throw new Error("未配置可用的模型服务，无法执行定时任务");
   }
 
+  const mem0Cfg = resolveMem0Config(deps.mem0Deps);
+  const mem0Memories = mem0Cfg.active
+    ? await searchMem0Memories(job.userId, job.prompt, { deps: deps.mem0Deps })
+    : [];
+
   const now = Date.now();
   const messages: BotLlmMessage[] = [
     {
@@ -261,6 +298,8 @@ export async function executeBotCronJob(
         hasCodingBridge: false,
         isCronRun: true,
         cronName: job.name,
+        mem0Active: mem0Cfg.active,
+        mem0Memories,
       }),
     },
     {

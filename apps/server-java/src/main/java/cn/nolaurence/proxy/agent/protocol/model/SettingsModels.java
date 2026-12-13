@@ -126,10 +126,27 @@ public final class SettingsModels {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record Mem0Config(
+            boolean enabled,
+            String mode,
+            String baseUrl,
+            String apiKey,
+            String orgId,
+            String projectId,
+            String agentId,
+            Integer topK
+    ) {
+        public Mem0Config withoutApiKey() {
+            return new Mem0Config(enabled, mode, baseUrl, null, orgId, projectId, agentId, topK);
+        }
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public static class AppSettings {
         private List<ModelProviderConfig> providers = new ArrayList<>();
         private ModelRef defaultModel;
         private Boolean imageGenerationEnabled = Boolean.TRUE;
+        private Mem0Config mem0;
         private List<ConnectorConfig> connectors = new ArrayList<>();
         private List<McpServerConfig> mcpServers = new ArrayList<>();
         private List<String> skillDirectories = new ArrayList<>();
@@ -144,6 +161,7 @@ public final class SettingsModels {
             copy.setProviders(providers != null ? new ArrayList<>(providers) : new ArrayList<>());
             copy.setDefaultModel(defaultModel);
             copy.setImageGenerationEnabled(imageGenerationEnabled != null ? imageGenerationEnabled : Boolean.TRUE);
+            copy.setMem0(mem0);
             copy.setConnectors(connectors != null ? new ArrayList<>(connectors) : new ArrayList<>());
             copy.setMcpServers(mcpServers != null ? new ArrayList<>(mcpServers) : new ArrayList<>());
             copy.setSkillDirectories(skillDirectories != null ? new ArrayList<>(skillDirectories) : new ArrayList<>());
@@ -173,6 +191,14 @@ public final class SettingsModels {
 
         public void setImageGenerationEnabled(Boolean imageGenerationEnabled) {
             this.imageGenerationEnabled = imageGenerationEnabled;
+        }
+
+        public Mem0Config getMem0() {
+            return mem0;
+        }
+
+        public void setMem0(Mem0Config mem0) {
+            this.mem0 = mem0;
         }
 
         public List<ConnectorConfig> getConnectors() {

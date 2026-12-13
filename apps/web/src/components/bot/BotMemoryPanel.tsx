@@ -46,6 +46,7 @@ const SOURCE_LABELS: Record<BotMemorySource, string> = {
   extracted: "自动提炼",
   compaction: "48h 归档",
   manual: "手动添加",
+  mem0: "Mem0",
 };
 
 const dateFmt = new Intl.DateTimeFormat("zh-CN", {
@@ -339,6 +340,33 @@ export function BotMemoryPanel({
           </button>
         </div>
 
+        {/* Mem0 语义记忆引擎状态 */}
+        {stats.mem0?.enabled && (
+          <div
+            className={cn(
+              "mb-3 rounded-[10px] border px-3 py-2 text-[11.5px]",
+              stats.mem0.error
+                ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
+                : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
+            )}
+          >
+            <div className="flex items-center justify-between gap-2 font-medium">
+              <span>
+                Mem0 语义记忆已启用（{stats.mem0.mode === "self_hosted" ? "自托管" : "Cloud"}
+                {stats.mem0.fromEnv ? " · 环境变量" : ""}）
+              </span>
+              {typeof stats.mem0.memoryCount === "number" && (
+                <span className="tabular-nums">{stats.mem0.memoryCount} 条远端</span>
+              )}
+            </div>
+            {stats.mem0.error && (
+              <div className="mt-1 text-[11px] opacity-90">
+                远端暂不可达，已自动降级为本地记忆：{stats.mem0.error}
+              </div>
+            )}
+          </div>
+        )}
+
         {consolidateNotice && (
           <div className="mb-3 rounded-[10px] border border-[var(--bt-accent)]/25 bg-[var(--bt-accent-soft)] px-3 py-2 text-[12px] text-[var(--bt-accent)]">
             {consolidateNotice}
@@ -574,24 +602,32 @@ export function BotMemoryPanel({
                             <span className="truncate">{item.scopeProjectName}</span>
                           </span>
                         )}
-                        <span className="text-[10.5px] text-[var(--bt-ink-3)]">
-                          {SOURCE_LABELS[item.source] ?? item.source}
-                        </span>
+                        {item.source === "mem0" ? (
+                          <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-emerald-700 dark:text-emerald-300">
+                            Mem0
+                          </span>
+                        ) : (
+                          <span className="text-[10.5px] text-[var(--bt-ink-3)]">
+                            {SOURCE_LABELS[item.source] ?? item.source}
+                          </span>
+                        )}
                       </div>
 
                       <div className="flex shrink-0 items-center gap-0.5">
-                        <button
-                          type="button"
-                          title={item.pinned ? "取消置顶" : "置顶常驻 L1"}
-                          disabled={busyId === item.id}
-                          onClick={() => void handleTogglePin(item)}
-                          className={cn(
-                            "flex size-6 items-center justify-center rounded-md hover:bg-[var(--bt-hover)]",
-                            item.pinned ? "text-amber-600 dark:text-amber-400" : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
-                          )}
-                        >
-                          {item.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
-                        </button>
+                        {item.source !== "mem0" && (
+                          <button
+                            type="button"
+                            title={item.pinned ? "取消置顶" : "置顶常驻 L1"}
+                            disabled={busyId === item.id}
+                            onClick={() => void handleTogglePin(item)}
+                            className={cn(
+                              "flex size-6 items-center justify-center rounded-md hover:bg-[var(--bt-hover)]",
+                              item.pinned ? "text-amber-600 dark:text-amber-400" : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+                            )}
+                          >
+                            {item.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+                          </button>
+                        )}
                         <button
                           type="button"
                           title="编辑"
@@ -656,7 +692,11 @@ export function BotMemoryPanel({
         {hasAnyMemory && (
           <div className="mt-4 flex items-center justify-between border-t border-[var(--bt-line)] pt-3 text-[11.5px] text-[var(--bt-ink-3)]">
             <span>
-              {stats.activeCount} 条记忆 · {stats.pinnedCount} 条置顶 · {stats.episodeCount} 段归档
+              {stats.activeCount} 条本地记忆
+              {stats.mem0?.enabled && typeof stats.mem0.memoryCount === "number"
+                ? ` · ${stats.mem0.memoryCount} 条 Mem0`
+                : ""}
+              {" "}· {stats.pinnedCount} 条置顶 · {stats.episodeCount} 段归档
             </span>
             <button
               type="button"

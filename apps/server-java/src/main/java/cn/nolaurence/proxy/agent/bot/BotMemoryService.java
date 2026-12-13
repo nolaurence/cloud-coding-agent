@@ -9,6 +9,8 @@ import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.time.Instant;
@@ -25,6 +27,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -42,8 +46,10 @@ import java.util.regex.Pattern;
 @Service
 public class BotMemoryService {
 
+    private static final Logger log = LoggerFactory.getLogger(BotMemoryService.class);
+
     public static final Set<String> VALID_CATEGORIES = Set.of("profile", "preference", "project", "fact", "task");
-    public static final Set<String> VALID_SOURCES = Set.of("explicit", "extracted", "compaction", "manual");
+    public static final Set<String> VALID_SOURCES = Set.of("explicit", "extracted", "compaction", "manual", "mem0");
     public static final Set<String> VALID_STATUSES = Set.of("active", "superseded", "archived");
 
     private static final int MAX_MEMORY_CONTENT_CHARS = 800;
@@ -60,7 +66,13 @@ public class BotMemoryService {
     private final BotMemoryEpisodeMapper episodeMapper;
     private final BotStoreService botStore;
     private final AppStoreService appStore;
+    private final BotMem0Service mem0Service;
     private final ObjectMapper objectMapper;
+    private final ExecutorService mem0MirrorExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "bot-mem0-mirror");
+        t.setDaemon(true);
+        return t;
+    });
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record BotMemoryDto(
@@ -104,7 +116,14 @@ public class BotMemoryService {
             int activeCount,
             int pinnedCount,
             int episodeCount,
-            boolean autoExtract
+            boolean autoExtract,
+            BotMem0Service.Mem0StatusDto mem0
+    ) {
+    }
+
+    public record MemoriesWithMem0(
+            List<BotMemoryDto> memories,
+            BotMem0Service.Mem0StatusDto mem0Status
     ) {
     }
 
@@ -153,12 +172,14 @@ public class BotMemoryService {
             BotMemoryEpisodeMapper episodeMapper,
             BotStoreService botStore,
             AppStoreService appStore,
+            BotMem0Service mem0Service,
             ObjectMapper objectMapper
     ) {
         this.memoryMapper = memoryMapper;
         this.episodeMapper = episodeMapper;
         this.botStore = botStore;
         this.appStore = appStore;
+        this.mem0Service = mem0Service;
         this.objectMapper = objectMapper;
     }
 
@@ -200,6 +221,68 @@ public class BotMemoryService {
                     .toList();
         }
         return filtered;
+    }
+
+    /**
+     * 列出用户记忆并合并 Mem0 语义记忆库中的远端条目（自动去重已镜像的本地条目）。
+     */
+    public MemoriesWithMem0 listMemoriesWithMem0(
+            String userId,
+            String category,
+            String status,
+            String projectId,
+            String query,
+            boolean includeExpired
+    ) {
+        List<BotMemoryDto> local = listMemories(userId, category, status, projectId, query, includeExpired);
+        if (!mem0Service.isActive()) {
+            return new MemoriesWithMem0(local, mem0Service.getStatus(null, null));
+        }
+
+        String normStatus = normalizeOptionalStatus(status);
+        if (normStatus != null && !"active".equals(normStatus)) {
+            return new MemoriesWithMem0(local, mem0Service.getStatus(null, null));
+        }
+
+        String normCat = normalizeOptionalCategory(category);
+        String normProject = projectId != null && !projectId.isBlank() ? projectId.trim() : null;
+        Map<String, String> projectNames = loadProjectNames();
+
+        Set<String> localIds = new HashSet<>();
+        Set<String> localDedup = new HashSet<>();
+        for (BotMemoryDto m : listMemories(userId, null, "active", null, null, false)) {
+            localIds.add(m.id());
+            localDedup.add(normalizeForDedup(m.content()));
+        }
+
+        try {
+            List<BotMem0Service.Mem0Record> remote = (query != null && !query.isBlank())
+                    ? mem0Service.searchMemories(userId, query, 20)
+                    : mem0Service.listMemories(userId);
+            List<BotMemoryDto> merged = new ArrayList<>(local);
+            int remoteVisibleCount = 0;
+            for (BotMem0Service.Mem0Record rec : remote) {
+                if (rec.localId() != null && localIds.contains(rec.localId())) {
+                    continue;
+                }
+                if (localDedup.contains(normalizeForDedup(rec.memory()))) {
+                    continue;
+                }
+                remoteVisibleCount++;
+                if (normCat != null && !normCat.equals(rec.category())) {
+                    continue;
+                }
+                if (normProject != null && !normProject.equals(rec.scopeProjectId())) {
+                    continue;
+                }
+                merged.add(toMem0MemoryDto(userId, rec, projectNames));
+            }
+            return new MemoriesWithMem0(merged, mem0Service.getStatus(remoteVisibleCount, null));
+        } catch (Exception ex) {
+            log.warn("[cca-mem0] listMemoriesWithMem0 degraded to local for {}: {}", userId, ex.getMessage());
+            String err = ex.getMessage() != null ? ex.getMessage() : "无法连接 Mem0 服务";
+            return new MemoriesWithMem0(local, mem0Service.getStatus(null, err));
+        }
     }
 
     public BotMemoryDto getMemory(String userId, String memoryId) {
@@ -245,11 +328,58 @@ public class BotMemoryService {
         entity.setUpdatedAt(now);
 
         memoryMapper.upsert(entity);
+        if (mem0Service.isActive() && ("explicit".equals(source) || "manual".equals(source))) {
+            Map<String, Object> meta = buildMem0Metadata(entity.getId(), category, scopeProjectId, tags);
+            mem0MirrorExecutor.submit(() -> {
+                try {
+                    mem0Service.addDirectMemory(userId, content, meta);
+                } catch (Exception ex) {
+                    log.debug("[cca-mem0] async mirror skipped for {}: {}", entity.getId(), ex.getMessage());
+                }
+            });
+        }
         publishMemoryUpdated(userId);
         return toMemoryDto(entity, loadProjectNames());
     }
 
     public BotMemoryDto updateMemory(String userId, String memoryId, UpdateMemoryInput input) {
+        if (BotMem0Service.isMem0Id(memoryId)) {
+            if (input == null || input.content() == null || input.content().isBlank()) {
+                throw new IllegalArgumentException("Mem0 记忆仅支持修改内容，且内容不能为空");
+            }
+            String content = sanitizeContent(input.content());
+            String category = normalizeCategory(input.category());
+            String scopeProjectId = input.clearScopeProject()
+                    ? null
+                    : normalizeProjectScope(userId, input.scopeProjectId());
+            List<String> tags = normalizeTags(input.tags());
+            Map<String, Object> meta = buildMem0Metadata(null, category, scopeProjectId, tags);
+            if (!mem0Service.updateMemory(memoryId, content, meta)) {
+                throw new IllegalArgumentException("Mem0 记忆条目更新失败或不存在");
+            }
+            publishMemoryUpdated(userId);
+            long now = System.currentTimeMillis();
+            Map<String, String> projectNames = loadProjectNames();
+            return new BotMemoryDto(
+                    memoryId.trim(),
+                    userId,
+                    category,
+                    scopeProjectId,
+                    scopeProjectId != null ? projectNames.get(scopeProjectId) : null,
+                    content,
+                    tags,
+                    "mem0",
+                    3,
+                    false,
+                    "active",
+                    null,
+                    null,
+                    0,
+                    null,
+                    now,
+                    now
+            );
+        }
         BotMemoryEntity existing = requireOwnedMemory(userId, memoryId);
         if (input == null) {
             return toMemoryDto(existing, loadProjectNames());
@@ -299,6 +429,20 @@ public class BotMemoryService {
      * 版本覆盖式更新（Mem0 风格冲突消解）：创建新版本 active 记忆，同时将旧记忆标记为 superseded。
      */
     public BotMemoryDto supersedeMemory(String userId, String oldMemoryId, CreateMemoryInput nextInput) {
+        if (BotMem0Service.isMem0Id(oldMemoryId)) {
+            return updateMemory(userId, oldMemoryId, new UpdateMemoryInput(
+                    nextInput.content(),
+                    nextInput.category(),
+                    nextInput.scopeProjectId(),
+                    false,
+                    nextInput.tags(),
+                    nextInput.importance(),
+                    nextInput.pinned(),
+                    null,
+                    nextInput.expiresAt(),
+                    false
+            ));
+        }
         BotMemoryEntity existing = requireOwnedMemory(userId, oldMemoryId);
         String nextCategory = (nextInput.category() != null && !nextInput.category().isBlank())
                 ? normalizeCategory(nextInput.category())
@@ -346,6 +490,13 @@ public class BotMemoryService {
     }
 
     public boolean archiveMemory(String userId, String memoryId) {
+        if (BotMem0Service.isMem0Id(memoryId)) {
+            boolean ok = mem0Service.deleteMemory(memoryId);
+            if (ok) {
+                publishMemoryUpdated(userId);
+            }
+            return ok;
+        }
         BotMemoryEntity existing = memoryMapper.selectById(memoryId);
         if (existing == null || !userId.equals(existing.getUserId())) {
             return false;
@@ -359,6 +510,13 @@ public class BotMemoryService {
     }
 
     public boolean deleteMemory(String userId, String memoryId, boolean hardDelete) {
+        if (BotMem0Service.isMem0Id(memoryId)) {
+            boolean ok = mem0Service.deleteMemory(memoryId);
+            if (ok) {
+                publishMemoryUpdated(userId);
+            }
+            return ok;
+        }
         BotMemoryEntity existing = memoryMapper.selectById(memoryId);
         if (existing == null || !userId.equals(existing.getUserId())) {
             return false;
@@ -418,10 +576,21 @@ public class BotMemoryService {
     public void clearAllMemory(String userId) {
         memoryMapper.deleteByUserId(userId);
         episodeMapper.deleteByUserId(userId);
+        if (mem0Service.isActive()) {
+            mem0Service.deleteAllUserMemories(userId);
+        }
         publishMemoryUpdated(userId);
     }
 
     public BotMemoryStatsDto getMemoryStats(String userId, boolean autoExtract) {
+        return getMemoryStats(userId, autoExtract, mem0Service.getStatus(null, null));
+    }
+
+    public BotMemoryStatsDto getMemoryStats(
+            String userId,
+            boolean autoExtract,
+            BotMem0Service.Mem0StatusDto mem0Status
+    ) {
         long now = System.currentTimeMillis();
         List<BotMemoryEntity> active = memoryMapper.selectByUserIdAndStatus(userId, "active");
         int activeCount = 0;
@@ -436,7 +605,7 @@ public class BotMemoryService {
             }
         }
         int episodeCount = episodeMapper.selectByUserId(userId).size();
-        return new BotMemoryStatsDto(activeCount, pinnedCount, episodeCount, autoExtract);
+        return new BotMemoryStatsDto(activeCount, pinnedCount, episodeCount, autoExtract, mem0Status);
     }
 
     /**
@@ -453,16 +622,50 @@ public class BotMemoryService {
         long now = System.currentTimeMillis();
         int maxResults = Math.max(1, Math.min(limit <= 0 ? 8 : limit, 30));
         List<BotMemoryDto> candidates = listMemories(userId, category, "active", projectId, null, false);
-        if (candidates.isEmpty()) {
-            return List.of();
-        }
-        List<ScoredMemory> ranked = rankMemories(candidates, query, projectId, now, maxResults);
+        List<ScoredMemory> ranked = candidates.isEmpty()
+                ? new ArrayList<>()
+                : new ArrayList<>(rankMemories(candidates, query, projectId, now, maxResults));
         if (recordAccess && !ranked.isEmpty()) {
             List<String> hitIds = ranked.stream().map(s -> s.memory().id()).toList();
             try {
                 memoryMapper.incrementAccessCount(userId, hitIds, now);
             } catch (Exception ignored) {
                 // non-critical telemetry
+            }
+        }
+
+        // 合并 Mem0 语义向量召回结果（按本地 ID 与内容去重）
+        if (mem0Service.isActive() && query != null && !query.isBlank()) {
+            String normCat = normalizeOptionalCategory(category);
+            String normProject = projectId != null && !projectId.isBlank() ? projectId.trim() : null;
+            Set<String> seenIds = new HashSet<>();
+            Set<String> seenDedup = new HashSet<>();
+            for (ScoredMemory s : ranked) {
+                seenIds.add(s.memory().id());
+                seenDedup.add(normalizeForDedup(s.memory().content()));
+            }
+            Map<String, String> projectNames = loadProjectNames();
+            List<BotMem0Service.Mem0Record> remote = mem0Service.searchMemories(userId, query, maxResults);
+            for (BotMem0Service.Mem0Record rec : remote) {
+                if (rec.localId() != null && seenIds.contains(rec.localId())) {
+                    continue;
+                }
+                if (seenDedup.contains(normalizeForDedup(rec.memory()))) {
+                    continue;
+                }
+                if (normCat != null && !normCat.equals(rec.category())) {
+                    continue;
+                }
+                if (normProject != null && !normProject.equals(rec.scopeProjectId())) {
+                    continue;
+                }
+                BotMemoryDto dto = toMem0MemoryDto(userId, rec, projectNames);
+                double score = rec.score() != null ? rec.score() : 0.8;
+                ranked.add(new ScoredMemory(dto, score));
+                seenDedup.add(normalizeForDedup(rec.memory()));
+                if (ranked.size() >= maxResults) {
+                    break;
+                }
             }
         }
         return ranked;
@@ -566,6 +769,17 @@ public class BotMemoryService {
             }
         }
 
+        Set<String> includedDedup = new HashSet<>();
+        for (BotMemoryDto m : profileAndPref) {
+            includedDedup.add(normalizeForDedup(m.content()));
+        }
+        for (BotMemoryDto m : activeTasks) {
+            includedDedup.add(normalizeForDedup(m.content()));
+        }
+        for (BotMemoryDto m : pinnedProjectsAndFacts) {
+            includedDedup.add(normalizeForDedup(m.content()));
+        }
+
         // 2. L2 本轮自动召回（按当前用户输入匹配非 L1 条目）
         if (currentUserQuery != null && !currentUserQuery.isBlank() && !active.isEmpty()) {
             List<BotMemoryDto> nonCore = active.stream()
@@ -582,11 +796,42 @@ public class BotMemoryService {
                     for (ScoredMemory s : recalled) {
                         out.append(formatMemoryLine(s.memory())).append("\n");
                         accessedIds.add(s.memory().id());
+                        includedIds.add(s.memory().id());
+                        includedDedup.add(normalizeForDedup(s.memory().content()));
                     }
                     try {
                         memoryMapper.incrementAccessCount(userId, accessedIds, now);
                     } catch (Exception ignored) {
                         // ignore
+                    }
+                }
+            }
+        }
+
+        // 2.5 Mem0 语义记忆召回（与本地 L1/L2 自动去重）
+        if (mem0Service.isActive() && currentUserQuery != null && !currentUserQuery.isBlank()) {
+            List<BotMem0Service.Mem0Record> mem0Hits = mem0Service.searchMemories(userId, currentUserQuery, 0);
+            if (!mem0Hits.isEmpty()) {
+                Map<String, String> projectNames = loadProjectNames();
+                List<BotMemoryDto> uniqueMem0 = new ArrayList<>();
+                for (BotMem0Service.Mem0Record rec : mem0Hits) {
+                    if (rec.localId() != null && includedIds.contains(rec.localId())) {
+                        continue;
+                    }
+                    String dedupKey = normalizeForDedup(rec.memory());
+                    if (includedDedup.contains(dedupKey)) {
+                        continue;
+                    }
+                    includedDedup.add(dedupKey);
+                    uniqueMem0.add(toMem0MemoryDto(userId, rec, projectNames));
+                }
+                if (!uniqueMem0.isEmpty()) {
+                    if (!out.isEmpty()) {
+                        out.append("\n");
+                    }
+                    out.append("【Mem0 语义记忆召回】\n");
+                    for (BotMemoryDto dto : uniqueMem0) {
+                        out.append(formatMemoryLine(dto)).append("\n");
                     }
                 }
             }
@@ -987,5 +1232,61 @@ public class BotMemoryService {
                 parseJsonList(e.getRelatedThreadIds()),
                 e.getCreatedAt()
         );
+    }
+
+    private BotMemoryDto toMem0MemoryDto(
+            String userId,
+            BotMem0Service.Mem0Record rec,
+            Map<String, String> projectNames
+    ) {
+        String projectName = rec.scopeProjectId() != null ? projectNames.get(rec.scopeProjectId()) : null;
+        return new BotMemoryDto(
+                BotMem0Service.toPrefixedId(rec.id()),
+                userId,
+                normalizeCategory(rec.category()),
+                rec.scopeProjectId(),
+                projectName,
+                rec.memory(),
+                rec.tags() != null ? rec.tags() : List.of(),
+                "mem0",
+                3,
+                false,
+                "active",
+                null,
+                null,
+                0,
+                null,
+                rec.createdAt(),
+                rec.updatedAt()
+        );
+    }
+
+    private static Map<String, Object> buildMem0Metadata(
+            String localId,
+            String category,
+            String scopeProjectId,
+            List<String> tags
+    ) {
+        Map<String, Object> meta = new LinkedHashMap<>();
+        if (localId != null && !localId.isBlank()) {
+            meta.put("local_id", localId);
+        }
+        if (category != null && !category.isBlank()) {
+            meta.put("category", category);
+        }
+        if (scopeProjectId != null && !scopeProjectId.isBlank()) {
+            meta.put("scope_project_id", scopeProjectId);
+        }
+        if (tags != null && !tags.isEmpty()) {
+            meta.put("tags", tags);
+        }
+        return meta;
+    }
+
+    private static String normalizeForDedup(String text) {
+        if (text == null) {
+            return "";
+        }
+        return text.trim().toLowerCase(Locale.ROOT).replaceAll("[\\s\\p{Punct}，。！？、；：（）【】《》\"'“”‘’]+", "");
     }
 }

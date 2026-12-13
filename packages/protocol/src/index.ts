@@ -123,11 +123,26 @@ export interface ConnectorStatus {
   updatedAt: number;
 }
 
+export type Mem0Mode = "cloud" | "self_hosted";
+
+export interface Mem0Config {
+  enabled: boolean;
+  mode: Mem0Mode;
+  baseUrl?: string;
+  apiKey?: string;
+  orgId?: string;
+  projectId?: string;
+  agentId?: string;
+  topK?: number;
+}
+
 export interface AppSettings {
   providers: ModelProviderConfig[];
   defaultModel?: ModelRef;
   /** Defaults to true for existing configurations. */
   imageGenerationEnabled?: boolean;
+  /** Optional Mem0 integration config for Personal Agent semantic long-term memory. */
+  mem0?: Mem0Config;
   connectors: ConnectorConfig[];
   mcpServers: McpServerConfig[];
   skillDirectories: string[];

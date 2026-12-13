@@ -6,6 +6,14 @@ import {
   searchAccessibleThreads,
   type ThreadSearchDependencies,
 } from "../threadSearch.js";
+import {
+  addMem0Messages,
+  deleteMem0Memory,
+  searchMem0Memories,
+  toMem0PrefixedId,
+  updateMem0Memory,
+  type BotMem0Dependencies,
+} from "./botMem0.js";
 import type { BotCodingBridge } from "./botCodingBridge.js";
 import { botCronStore, type BotCronStore } from "./botCron.js";
 import type { BotToolDefinition } from "./botLlm.js";
@@ -19,6 +27,8 @@ export interface BotToolContext {
   threadSearchDeps?: ThreadSearchDependencies;
   webFetchImpl?: typeof fetch;
   webEnv?: NodeJS.ProcessEnv;
+  mem0Deps?: BotMem0Dependencies;
+  mem0Active?: boolean;
   allowCronMutation?: boolean;
   allowCodingDispatch?: boolean;
 }
@@ -30,6 +40,10 @@ export interface ExecutedBotTool {
 }
 
 const TOOL_LABELS: Record<string, string> = {
+  memory_search: "检索记忆",
+  memory_save: "记住信息",
+  memory_update: "更新记忆",
+  memory_forget: "遗忘记忆",
   web_search: "联网搜索",
   web_fetch: "读取网页",
   search_threads: "搜索历史会话",
@@ -131,6 +145,67 @@ export function getBotToolDefinitions(ctx: BotToolContext): BotToolDefinition[] 
       },
     },
   ];
+
+  if (ctx.mem0Active) {
+    defs.push(
+      {
+        name: "memory_search",
+        description: "在 Mem0 语义记忆库中检索用户的长期记忆、偏好、身份背景或历史事项。",
+        parameters: {
+          type: "object",
+          properties: {
+            query: { type: "string", description: "检索问题或关键词" },
+            limit: { type: "integer", minimum: 1, maximum: 20, description: "返回条数（默认 8）" },
+          },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "memory_save",
+        description: "立即将有长期价值的用户信息保存到 Mem0 记忆库。当用户明确说「记住…」「我偏好…」或交代长期事项时调用。",
+        parameters: {
+          type: "object",
+          properties: {
+            content: { type: "string", description: "独立完整的记忆陈述" },
+            category: {
+              type: "string",
+              enum: ["profile", "preference", "project", "fact", "task"],
+              description: "记忆分类",
+            },
+            tags: { type: "array", items: { type: "string" }, description: "可选检索标签" },
+          },
+          required: ["content"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "memory_update",
+        description: "更新一条已有的 Mem0 记忆（传入 [mem0:...] ID 与新内容）。",
+        parameters: {
+          type: "object",
+          properties: {
+            memoryId: { type: "string", description: "要更新的记忆 ID（如 mem0:...）" },
+            content: { type: "string", description: "更新后的记忆陈述" },
+          },
+          required: ["memoryId", "content"],
+          additionalProperties: false,
+        },
+      },
+      {
+        name: "memory_forget",
+        description: "删除一条不再适用或用户要求遗忘的 Mem0 记忆。",
+        parameters: {
+          type: "object",
+          properties: {
+            memoryId: { type: "string", description: "要删除的记忆 ID（如 mem0:...）" },
+          },
+          required: ["memoryId"],
+          additionalProperties: false,
+        },
+      },
+    );
+  }
 
   if (ctx.codingBridge && ctx.allowCodingDispatch !== false) {
     defs.push({
@@ -448,6 +523,74 @@ export async function executeBotTool(
           summary: `${enabled ? "已启用" : "已暂停"}「${job.name}」`,
           ok: true,
         },
+      };
+    }
+
+    if (name === "memory_search") {
+      const query = typeof args.query === "string" ? args.query.trim() : "";
+      const limit = typeof args.limit === "number" ? args.limit : 8;
+      if (!query) throw new Error("检索关键词不能为空");
+      const items = await searchMem0Memories(ctx.userId, query, { limit, deps: ctx.mem0Deps });
+      return {
+        output: JSON.stringify(
+          {
+            query,
+            memories: items.map((item) => ({
+              id: toMem0PrefixedId(item.id),
+              category: item.category,
+              content: item.memory,
+              tags: item.tags,
+              score: item.score,
+            })),
+          },
+          null,
+          2,
+        ),
+        trace: { name, label, summary: `命中 ${items.length} 条 Mem0 记忆`, ok: true },
+      };
+    }
+
+    if (name === "memory_save") {
+      const content = typeof args.content === "string" ? args.content.trim() : "";
+      if (!content) throw new Error("记忆内容不能为空");
+      const category = typeof args.category === "string" ? args.category.trim() : "fact";
+      const tags = Array.isArray(args.tags)
+        ? args.tags.filter((t): t is string => typeof t === "string" && t.trim().length > 0)
+        : [];
+      const res = await addMem0Messages(ctx.userId, [{ role: "user", content }], {
+        infer: false,
+        metadata: { category, ...(tags.length > 0 ? { tags } : {}), source: "explicit" },
+        deps: ctx.mem0Deps,
+      });
+      if (!res.ok) throw new Error(res.error ?? "写入 Mem0 失败");
+      const snippet = content.length > 36 ? `${content.slice(0, 36)}…` : content;
+      return {
+        output: JSON.stringify({ saved: true, ids: res.ids.map(toMem0PrefixedId), content }, null, 2),
+        trace: { name, label, summary: snippet, ok: true },
+      };
+    }
+
+    if (name === "memory_update") {
+      const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+      const content = typeof args.content === "string" ? args.content.trim() : "";
+      if (!memoryId || !content) throw new Error("记忆 ID 和内容不能为空");
+      const ok = await updateMem0Memory(memoryId, content, { deps: ctx.mem0Deps });
+      if (!ok) throw new Error("更新 Mem0 记忆失败");
+      const snippet = content.length > 36 ? `${content.slice(0, 36)}…` : content;
+      return {
+        output: JSON.stringify({ updated: true, memoryId, content }, null, 2),
+        trace: { name, label, summary: snippet, ok: true },
+      };
+    }
+
+    if (name === "memory_forget") {
+      const memoryId = typeof args.memoryId === "string" ? args.memoryId.trim() : "";
+      if (!memoryId) throw new Error("记忆 ID 不能为空");
+      const ok = await deleteMem0Memory(memoryId, ctx.mem0Deps);
+      if (!ok) throw new Error("删除 Mem0 记忆失败");
+      return {
+        output: JSON.stringify({ forgotten: true, memoryId }, null, 2),
+        trace: { name, label, summary: `已删除记忆 ${memoryId}`, ok: true },
       };
     }
 

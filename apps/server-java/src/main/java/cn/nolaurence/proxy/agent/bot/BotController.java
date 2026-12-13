@@ -4,6 +4,7 @@ import cn.nolaurence.proxy.agent.auth.AuthService;
 import cn.nolaurence.proxy.agent.config.ApiException;
 import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
 import cn.nolaurence.proxy.agent.protocol.model.AuthModels;
+import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -32,6 +33,7 @@ public class BotController {
     private final BotLlmService botLlm;
     private final BotCronSchedulerService cronScheduler;
     private final BotMemoryService memoryService;
+    private final BotMem0Service mem0Service;
     private final BotMemoryConsolidationService consolidationService;
     private final BotToolService toolService;
 
@@ -45,6 +47,7 @@ public class BotController {
             BotLlmService botLlm,
             BotCronSchedulerService cronScheduler,
             BotMemoryService memoryService,
+            BotMem0Service mem0Service,
             BotMemoryConsolidationService consolidationService,
             BotToolService toolService
     ) {
@@ -53,6 +56,7 @@ public class BotController {
         this.botLlm = botLlm;
         this.cronScheduler = cronScheduler;
         this.memoryService = memoryService;
+        this.mem0Service = mem0Service;
         this.consolidationService = consolidationService;
         this.toolService = toolService;
     }
@@ -192,20 +196,34 @@ public class BotController {
         AuthModels.AuthUser user = authService.requireAuth(auth);
         BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
         String effectiveStatus = "all".equalsIgnoreCase(status) ? null : status;
-        List<BotMemoryService.BotMemoryDto> memories = memoryService.listMemories(
+        BotMemoryService.MemoriesWithMem0 view = memoryService.listMemoriesWithMem0(
                 user.username(), category, effectiveStatus, projectId, query, includeExpired
         );
         List<BotMemoryService.BotMemoryEpisodeDto> episodes = (query != null && !query.isBlank())
                 ? memoryService.searchEpisodes(user.username(), query, 20)
                 : memoryService.listEpisodes(user.username());
-        BotMemoryService.BotMemoryStatsDto stats = memoryService.getMemoryStats(user.username(), conv.isAutoExtract());
+        BotMemoryService.BotMemoryStatsDto stats = memoryService.getMemoryStats(
+                user.username(), conv.isAutoExtract(), view.mem0Status()
+        );
 
         Map<String, Object> res = new LinkedHashMap<>();
-        res.put("memories", memories);
+        res.put("memories", view.memories());
         res.put("episodes", episodes);
         res.put("stats", stats);
         res.put("legacySummary", conv.getSummary());
         return res;
+    }
+
+    @PostMapping("/api/bot/memory/mem0/test")
+    public BotMem0Service.Mem0TestResult testMem0Connection(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) SettingsModels.Mem0Config body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body != null && !"admin".equalsIgnoreCase(user.role())) {
+            throw ApiException.forbidden("仅管理员可测试自定义 Mem0 配置");
+        }
+        return mem0Service.testConnection(user.username(), body);
     }
 
     @PostMapping("/api/bot/memories")

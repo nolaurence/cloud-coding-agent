@@ -86,6 +86,20 @@ export interface BotStreamSnapshot {
   models: BotModelOption[];
   messages: BotMessage[];
   crons: BotCronJob[];
+  memoryStats?: {
+    activeCount: number;
+    pinnedCount: number;
+    episodeCount: number;
+    autoExtract: boolean;
+    mem0?: {
+      enabled: boolean;
+      mode: "cloud" | "self_hosted";
+      configured: boolean;
+      fromEnv: boolean;
+      memoryCount?: number;
+      error?: string;
+    };
+  };
 }
 
 export interface BotCompactionResult {

@@ -264,6 +264,33 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
             incoming.setImageGenerationEnabled(prev.getImageGenerationEnabled() != null ? prev.getImageGenerationEnabled() : Boolean.TRUE);
         }
 
+        // 规范化并保留 Mem0 配置（apiKey 留空时沿用已保存密钥）
+        if (incoming.getMem0() == null) {
+            incoming.setMem0(prev.getMem0());
+        } else {
+            SettingsModels.Mem0Config rawMem0 = incoming.getMem0();
+            String mode = "self_hosted".equalsIgnoreCase(rawMem0.mode()) ? "self_hosted" : "cloud";
+            String baseUrl = rawMem0.baseUrl() != null ? rawMem0.baseUrl().trim() : "";
+            String apiKey = rawMem0.apiKey() != null ? rawMem0.apiKey().trim() : "";
+            if (apiKey.isEmpty() && prev.getMem0() != null && prev.getMem0().apiKey() != null) {
+                apiKey = prev.getMem0().apiKey();
+            }
+            Integer topK = rawMem0.topK();
+            if (topK != null && (topK < 1 || topK > 20)) {
+                throw new IllegalArgumentException("Mem0 召回条数 topK 必须在 1~20 之间");
+            }
+            incoming.setMem0(new SettingsModels.Mem0Config(
+                    rawMem0.enabled(),
+                    mode,
+                    baseUrl.isEmpty() ? null : baseUrl,
+                    apiKey.isEmpty() ? null : apiKey,
+                    rawMem0.orgId() != null && !rawMem0.orgId().isBlank() ? rawMem0.orgId().trim() : null,
+                    rawMem0.projectId() != null && !rawMem0.projectId().isBlank() ? rawMem0.projectId().trim() : null,
+                    rawMem0.agentId() != null && !rawMem0.agentId().isBlank() ? rawMem0.agentId().trim() : null,
+                    topK
+            ));
+        }
+
         // 校验 MCP 服务器 ID 唯一性
         Set<String> mcpIds = new HashSet<>();
         for (SettingsModels.McpServerConfig server : incoming.getMcpServers()) {
@@ -387,6 +414,9 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
         sanitized.setProviders(current.getProviders().stream()
                 .map(SettingsModels.ModelProviderConfig::withoutApiKey)
                 .toList());
+        if (current.getMem0() != null) {
+            sanitized.setMem0(current.getMem0().withoutApiKey());
+        }
         sanitized.setConnectors(List.of());
         sanitized.setMcpServers(List.of());
         sanitized.setSkillDirectories(List.of());

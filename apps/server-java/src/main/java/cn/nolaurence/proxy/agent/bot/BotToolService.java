@@ -95,7 +95,7 @@ public class BotToolService {
             ));
 
             Map<String, Object> updateProps = new LinkedHashMap<>();
-            updateProps.put("memoryId", Map.of("type", "string", "description", "要更新的已有记忆 ID（如 bot_mem_...）"));
+            updateProps.put("memoryId", Map.of("type", "string", "description", "要更新的已有记忆 ID（如 bot_mem_... 或 mem0:...）"));
             updateProps.put("content", Map.of("type", "string", "description", "更新后的完整记忆陈述"));
             updateProps.put("category", Map.of(
                     "type", "string",
@@ -127,7 +127,7 @@ public class BotToolService {
                     Map.of(
                             "type", "object",
                             "properties", Map.of(
-                                    "memoryId", Map.of("type", "string", "description", "要遗忘的记忆 ID（如 bot_mem_...）"),
+                                    "memoryId", Map.of("type", "string", "description", "要遗忘的记忆 ID（如 bot_mem_... 或 mem0:...）"),
                                     "reason", Map.of("type", "string", "description", "可选，遗忘原因")
                             ),
                             "required", List.of("memoryId"),
