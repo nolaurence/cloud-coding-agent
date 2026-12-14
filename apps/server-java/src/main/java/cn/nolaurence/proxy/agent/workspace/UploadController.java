@@ -206,7 +206,7 @@ public class UploadController {
             return noun;
         }
         try {
-            return URLDecoder.decode(raw, StandardCharsets.UTF_8);
+            return URLDecoder.decode(raw.replace("+", "%2B"), StandardCharsets.UTF_8);
         } catch (IllegalArgumentException ex) {
             throw ApiException.badRequest(noun + "文件名无效");
         }

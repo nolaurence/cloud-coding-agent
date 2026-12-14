@@ -15,6 +15,8 @@ RUN npm run build -w @cca/web \
 
 FROM node:22-slim
 WORKDIR /app
+ENV LANG=C.UTF-8
+ENV LC_ALL=C.UTF-8
 ENV NODE_ENV=production
 ENV PORT=8787
 ENV CCA_DATA_DIR=/data

@@ -177,7 +177,7 @@ public class UploadService {
             }
 
             String safeName = workspaceUploadName(displayName, fallbackExt);
-            Path target = realTargetDir.resolve(safeName);
+            Path target = resolveWorkspaceTarget(realTargetDir, safeName, fileId);
             if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 if (!Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                     throw new IllegalArgumentException("工作区附件路径无效");
@@ -194,6 +194,16 @@ public class UploadService {
         }
     }
 
+    static Path resolveWorkspaceTarget(Path realTargetDir, String safeName, String asciiFallbackName) {
+        try {
+            return realTargetDir.resolve(safeName);
+        } catch (java.nio.file.InvalidPathException ex) {
+            // 当宿主环境未配置 UTF-8 locale（sun.jnu.encoding=ANSI_X3.4-1968）时，非 ASCII 文件名会触发 InvalidPathException；
+            // 降级为纯 ASCII 的 fileId（<uuid>.<ext>）确保附件可正常落盘，同时在展示与引用中保留原始 displayName。
+            return realTargetDir.resolve(asciiFallbackName);
+        }
+    }
+
     public Path resolveWorkspaceAttachmentPath(String projectPath, String attachmentPath) {
         if (attachmentPath == null || attachmentPath.isBlank()) {
             throw new IllegalArgumentException("附件格式无效");
@@ -205,7 +215,7 @@ public class UploadService {
                 throw new IllegalArgumentException("附件不存在或不属于当前工作区");
             }
             return resolved;
-        } catch (IOException ex) {
+        } catch (IOException | java.nio.file.InvalidPathException ex) {
             throw new IllegalArgumentException("附件不存在或不属于当前工作区");
         }
     }

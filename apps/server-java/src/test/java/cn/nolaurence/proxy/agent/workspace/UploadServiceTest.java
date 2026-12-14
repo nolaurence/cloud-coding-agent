@@ -57,4 +57,10 @@ class UploadServiceTest {
                 .isInstanceOf(ApiException.class)
                 .hasMessageContaining("图片上传接口");
     }
+
+    @Test
+    void fallsBackToAsciiFileIdWhenPathResolveThrowsInvalidPathException(@TempDir Path tempDir) {
+        Path fallback = UploadService.resolveWorkspaceTarget(tempDir, "bad\u0000name.xlsx", "123e4567-e89b-12d3-a456-426614174000.xlsx");
+        assertThat(fallback.getFileName().toString()).isEqualTo("123e4567-e89b-12d3-a456-426614174000.xlsx");
+    }
 }
