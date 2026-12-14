@@ -9,6 +9,7 @@ import cn.nolaurence.proxy.agent.runtime.RuntimeStateSnapshotService;
 import cn.nolaurence.proxy.agent.runtime.SessionEventProjector;
 import cn.nolaurence.proxy.agent.runtime.gateway.LlmGatewayService;
 import cn.nolaurence.proxy.agent.runtime.render.HtmlRenderService;
+import cn.nolaurence.proxy.agent.workspace.UploadService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -30,6 +31,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.regex.Pattern;
 
 /**
  * 对应 apps/server/src/codex.ts，实现基于 Codex app-server 的 AgentSession 生命周期与事件投影。
@@ -39,6 +41,7 @@ public class CodexEngineService {
 
     private static final Logger log = LoggerFactory.getLogger(CodexEngineService.class);
     private static final int MAX_CONTEXT_OUTPUT_RESERVE_TOKENS = 16_000;
+    private static final Pattern LOCAL_IMAGE_PATH_PATTERN = Pattern.compile("\\.(?:png|jpe?g|gif|webp)$", Pattern.CASE_INSENSITIVE);
 
     private final ObjectMapper objectMapper;
     private final LlmGatewayService gatewayService;
@@ -615,6 +618,33 @@ public class CodexEngineService {
             ObjectNode textItem = items.addObject();
             textItem.put("type", "text");
             textItem.put("text", input.text() != null ? input.text() : "");
+            textItem.putArray("text_elements");
+            if (input.attachments() != null) {
+                for (RuntimeModels.TurnAttachment attachment : input.attachments()) {
+                    if (attachment == null || attachment.path() == null || attachment.path().isBlank()) {
+                        continue;
+                    }
+                    if (LOCAL_IMAGE_PATH_PATTERN.matcher(attachment.path()).find()) {
+                        ObjectNode imgItem = items.addObject();
+                        imgItem.put("type", "localImage");
+                        imgItem.put("path", attachment.path());
+                    } else {
+                        Path fileName = Path.of(attachment.path()).getFileName();
+                        String mentionName = attachment.displayName() != null && !attachment.displayName().isBlank()
+                                ? attachment.displayName()
+                                : (fileName != null ? fileName.toString() : "附件");
+                        ObjectNode mentionItem = items.addObject();
+                        mentionItem.put("type", "mention");
+                        mentionItem.put("name", mentionName);
+                        mentionItem.put("path", attachment.path());
+
+                        ObjectNode refItem = items.addObject();
+                        refItem.put("type", "text");
+                        refItem.put("text", UploadService.attachmentReferenceText(attachment.displayName(), attachment.path()));
+                        refItem.putArray("text_elements");
+                    }
+                }
+            }
             return rpc.request("turn/start", params)
                     .handle((res, err) -> {
                         if (err != null) {

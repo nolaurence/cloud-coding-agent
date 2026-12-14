@@ -82,6 +82,10 @@ test("stores regular uploads under their owner with UUIDs and safe extensions", 
   const unsafe = storeUploadedFile("file-owner", Buffer.from("hello"), "../../report.bad-ext");
   assert.match(unsafe.fileId, /\.bin$/);
   assert.equal(unsafe.displayName, "report.bad-ext");
+  const longChinese = storeUploadedFile("file-owner", Buffer.from("hello"), `${"资产经营部工作人员信息化岗位".repeat(20)}.docx`);
+  assert.match(longChinese.fileId, /^[a-f0-9-]{36}\.docx$/);
+  assert.ok(longChinese.displayName?.endsWith(".docx"));
+  assert.equal(Array.from(longChinese.displayName ?? "").length, 200);
 });
 
 test("enforces the 20 MB file boundary and shared image/file quota", () => {

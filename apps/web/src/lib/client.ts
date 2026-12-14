@@ -20,23 +20,66 @@ const reconnectListeners = new Set<() => void>();
 const authFailListeners = new Set<() => void>();
 const connectionListeners = new Set<(connected: boolean) => void>();
 let reconnectDelay = 500;
+let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let lifecycleBound = false;
 let closed = false;
 
+function clearReconnectTimer() {
+  if (reconnectTimer !== null) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+}
+
+function bindLifecycleReconnect() {
+  if (lifecycleBound) return;
+  if (
+    typeof window === "undefined" ||
+    typeof document === "undefined" ||
+    typeof window.addEventListener !== "function" ||
+    typeof document.addEventListener !== "function"
+  ) {
+    return;
+  }
+  lifecycleBound = true;
+  const resumeIfDisconnected = () => {
+    if (closed || !currentToken) return;
+    if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+    if (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING) {
+      clearReconnectTimer();
+      reconnectDelay = 500;
+      connect(currentToken);
+    }
+  };
+  document.addEventListener("visibilitychange", resumeIfDisconnected);
+  window.addEventListener("online", resumeIfDisconnected);
+}
+
 export function connect(token: string) {
-  if (socket && currentToken === token) return;
-  disconnect();
+  if (socket && (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) && currentToken === token) {
+    return;
+  }
+  clearReconnectTimer();
+  if (socket) {
+    try { socket.close(); } catch { /* ignore */ }
+    socket = null;
+  }
   closed = false;
   currentToken = token;
+  bindLifecycleReconnect();
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const url = `${proto}://${location.host}/ws?token=${encodeURIComponent(token)}`;
-  socket = new WebSocket(url);
+  const ws = new WebSocket(url);
+  socket = ws;
 
-  socket.onopen = () => {
+  ws.onopen = () => {
+    if (socket !== ws) return;
     reconnectDelay = 500;
     connectionListeners.forEach((fn) => fn(true));
     reconnectListeners.forEach((fn) => fn());
   };
-  socket.onmessage = (ev) => {
+  ws.onmessage = (ev) => {
+    if (socket !== ws) return;
     let msg: ServerMessage;
     try {
       msg = JSON.parse(ev.data as string) as ServerMessage;
@@ -59,7 +102,8 @@ export function connect(token: string) {
     }
     handlers.forEach((h) => h(msg));
   };
-  socket.onclose = (ev) => {
+  ws.onclose = (ev) => {
+    if (socket !== ws) return;
     socket = null;
     connectionListeners.forEach((fn) => fn(false));
     for (const [, entry] of pending) {
@@ -72,22 +116,26 @@ export function connect(token: string) {
       return;
     }
     if (!closed && currentToken) {
-      setTimeout(() => {
-        if (currentToken) connect(currentToken);
+      clearReconnectTimer();
+      reconnectTimer = setTimeout(() => {
+        reconnectTimer = null;
+        if (!closed && currentToken) connect(currentToken);
       }, reconnectDelay);
       reconnectDelay = Math.min(reconnectDelay * 2, 8000);
     }
   };
-  socket.onerror = () => {
-    socket?.close();
+  ws.onerror = () => {
+    ws.close();
   };
 }
 
 export function disconnect() {
   closed = true;
   currentToken = null;
-  socket?.close();
+  clearReconnectTimer();
+  const active = socket;
   socket = null;
+  active?.close();
   connectionListeners.forEach((fn) => fn(false));
 }
 
@@ -122,6 +170,11 @@ const CONNECT_TIMEOUT_MS = 15_000;
 
 function waitForConnection(timeoutMs: number): Promise<void> {
   if (socket && socket.readyState === WebSocket.OPEN) return Promise.resolve();
+  if (!closed && currentToken && (!socket || socket.readyState === WebSocket.CLOSED || socket.readyState === WebSocket.CLOSING)) {
+    clearReconnectTimer();
+    reconnectDelay = 500;
+    connect(currentToken);
+  }
   return new Promise<void>((resolve, reject) => {
     const finish = (error?: Error) => {
       clearTimeout(timer);
@@ -159,14 +212,52 @@ export async function request<T = unknown>(msg: ClientMessageNoId, timeoutMs?: n
   });
 }
 
+const MAX_UPLOAD_NAME_CHARS = 200;
+const UPLOAD_NETWORK_RETRY_DELAY_MS = 350;
+
+export function safeUploadFileName(rawName: string, fallback = "附件"): string {
+  const base = rawName.replaceAll("\\", "/").split("/").pop()?.replace(/[\x00-\x1f\x7f]/g, "").trim() ?? "";
+  if (!base) return fallback;
+  const chars = Array.from(base);
+  if (chars.length <= MAX_UPLOAD_NAME_CHARS) return base;
+  const dotIndex = base.lastIndexOf(".");
+  const ext = dotIndex > 0 ? base.slice(dotIndex) : "";
+  const extChars = Array.from(ext);
+  if (extChars.length > 0 && extChars.length <= 17) {
+    const stemChars = Array.from(base.slice(0, dotIndex));
+    return stemChars.slice(0, MAX_UPLOAD_NAME_CHARS - extChars.length).join("") + ext;
+  }
+  return chars.slice(0, MAX_UPLOAD_NAME_CHARS).join("");
+}
+
+async function postUploadWithRetry(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await fetch(url, init);
+  } catch (error) {
+    // 安卓系统文件选择器返回浏览器第一帧时网络栈可能仍在从后台挂起中恢复，对瞬时网络异常自动重试一次。
+    if (!(error instanceof TypeError) || !currentToken) throw error;
+    await new Promise((resolve) => setTimeout(resolve, UPLOAD_NETWORK_RETRY_DELAY_MS));
+    if (!currentToken) throw new Error("未登录");
+    try {
+      return await fetch(url, init);
+    } catch (retryError) {
+      if (retryError instanceof TypeError) {
+        throw new Error("网络连接异常，附件上传失败", { cause: retryError });
+      }
+      throw retryError;
+    }
+  }
+}
+
 async function uploadAttachment(file: File, kind: "images" | "files") {
   if (!currentToken) throw new Error("未登录");
-  const response = await fetch(`/api/uploads/${kind}`, {
+  const normalizedName = safeUploadFileName(file.name, kind === "images" ? "图片" : "附件");
+  const response = await postUploadWithRetry(`/api/uploads/${kind}`, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${currentToken}`,
       "Content-Type": kind === "images" ? file.type : "application/octet-stream",
-      "X-File-Name": encodeURIComponent(file.name),
+      "X-File-Name": encodeURIComponent(normalizedName),
     },
     body: file,
   });
@@ -179,7 +270,7 @@ async function uploadAttachment(file: File, kind: "images" | "files") {
   if (!response.ok || !data.path || !data.id) {
     throw new Error(data.error ?? `附件上传失败 (${response.status})`);
   }
-  return { path: data.path, displayName: data.displayName ?? file.name, id: data.id };
+  return { path: data.path, displayName: data.displayName ?? normalizedName, id: data.id };
 }
 
 export async function uploadImage(file: File): Promise<{ path: string; displayName: string; imageId: string }> {

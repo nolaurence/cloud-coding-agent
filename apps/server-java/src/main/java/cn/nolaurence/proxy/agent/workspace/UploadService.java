@@ -40,6 +40,7 @@ public class UploadService {
     private static final Pattern IMAGE_ID_PATTERN = Pattern.compile("^[0-9a-f-]+\\.(?:jpg|png|gif|webp)$");
     private static final Pattern FILE_ID_PATTERN = Pattern.compile("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\\.[a-z0-9]{1,16}$");
     private static final Pattern EXT_PATTERN = Pattern.compile("^[a-z0-9]{1,16}$");
+    private static final Pattern WINDOWS_RESERVED_NAME = Pattern.compile("^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\\.|$)", Pattern.CASE_INSENSITIVE);
 
     private final CcaProperties properties;
 
@@ -95,6 +96,10 @@ public class UploadService {
         }
         String displayName = sanitizeDisplayName(rawName, "附件.bin");
         String ext = extractSafeFileExtension(displayName);
+        if (ext.matches("^(?:jpe?g|png|gif|webp)$")
+                || IMAGE_EXTENSIONS.keySet().stream().anyMatch(mime -> matchesImageSignature(data, mime))) {
+            throw new ApiException(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "图片请使用图片上传接口");
+        }
         Path userDir = prepareUserDirectory(username, data.length);
         String id = UUID.randomUUID() + "." + ext;
         Path dest = userDir.resolve(id);
@@ -147,24 +152,133 @@ public class UploadService {
     public Path materializeFileIntoWorkspace(String username, String projectPath, String fileId, String displayName) {
         Path source = resolveStoredPath(username, fileId, "file");
         try {
-            Path workspaceRoot = Path.of(projectPath).toRealPath();
-            String stemId = fileId.contains(".") ? fileId.substring(0, fileId.lastIndexOf('.')) : fileId;
-            Path targetDir = workspaceRoot.resolve(WORKSPACE_UPLOADS_DIR).resolve(stemId);
+            Path workspaceDir = Path.of(projectPath);
+            Files.createDirectories(workspaceDir);
+            Path workspaceRoot = workspaceDir.toRealPath();
+
+            Path uploadsRoot = workspaceRoot.resolve(WORKSPACE_UPLOADS_DIR);
+            if (Files.exists(uploadsRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                Path realUploadsRoot = uploadsRoot.toRealPath();
+                if (!realUploadsRoot.startsWith(workspaceRoot) || !Files.isDirectory(realUploadsRoot, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalArgumentException("工作区附件目录无效");
+                }
+            } else {
+                Files.createDirectories(uploadsRoot);
+            }
+
+            int dot = fileId.lastIndexOf('.');
+            String stemId = dot > 0 ? fileId.substring(0, dot) : fileId;
+            String fallbackExt = dot > 0 ? fileId.substring(dot) : "";
+            Path targetDir = uploadsRoot.resolve(stemId);
             Files.createDirectories(targetDir);
             Path realTargetDir = targetDir.toRealPath();
-            if (!realTargetDir.startsWith(workspaceRoot)) {
+            if (!realTargetDir.startsWith(workspaceRoot) || !Files.isDirectory(realTargetDir, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
                 throw new IllegalArgumentException("工作区附件目录无效");
             }
-            String safeName = sanitizeDisplayName(displayName, fileId)
-                    .replaceAll("[<>:\"|?*]", "_");
+
+            String safeName = workspaceUploadName(displayName, fallbackExt);
             Path target = realTargetDir.resolve(safeName);
-            if (!Files.exists(target)) {
-                Files.copy(source, target, StandardCopyOption.REPLACE_EXISTING);
+            if (Files.exists(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                if (!Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalArgumentException("工作区附件路径无效");
+                }
+            } else {
+                Files.copy(source, target);
+                if (!Files.isRegularFile(target, java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+                    throw new IllegalArgumentException("工作区附件路径无效");
+                }
             }
             return target;
         } catch (IOException ex) {
             throw new IllegalStateException("上传文件写入工作区失败: " + ex.getMessage(), ex);
         }
+    }
+
+    public Path resolveWorkspaceAttachmentPath(String projectPath, String attachmentPath) {
+        if (attachmentPath == null || attachmentPath.isBlank()) {
+            throw new IllegalArgumentException("附件格式无效");
+        }
+        try {
+            Path workspaceRoot = Path.of(projectPath).toRealPath();
+            Path resolved = workspaceRoot.resolve(attachmentPath).toRealPath();
+            if (!resolved.startsWith(workspaceRoot) || !Files.isRegularFile(resolved)) {
+                throw new IllegalArgumentException("附件不存在或不属于当前工作区");
+            }
+            return resolved;
+        } catch (IOException ex) {
+            throw new IllegalArgumentException("附件不存在或不属于当前工作区");
+        }
+    }
+
+    /**
+     * 对齐 apps/server/src/uploads.ts#workspaceUploadName：去掉非法字符，限制 UTF-8 字节长度 <= 120，
+     * 防止长中文文件名在 Linux ext4 / Docker overlay2 上触发 File name too long (> 255 bytes)。
+     */
+    static String workspaceUploadName(String displayName, String fallbackExtension) {
+        String raw = displayName == null ? "" : displayName.replace('\\', '/');
+        int slash = raw.lastIndexOf('/');
+        String base = slash >= 0 ? raw.substring(slash + 1) : raw;
+        String cleaned = base
+                .replaceAll("[\\x00-\\x1F\\x7F<>:\"|?*]", "_")
+                .replaceAll("[. ]+$", "")
+                .trim();
+        String fallbackExt = fallbackExtension == null || fallbackExtension.isEmpty()
+                ? ""
+                : (fallbackExtension.startsWith(".") ? fallbackExtension : "." + fallbackExtension);
+        if (cleaned.isEmpty() || ".".equals(cleaned) || "..".equals(cleaned)) {
+            return "附件" + fallbackExt;
+        }
+        String name = WINDOWS_RESERVED_NAME.matcher(cleaned).find() ? "_" + cleaned : cleaned;
+        int extensionIndex = name.lastIndexOf('.');
+        String candidateExtension = extensionIndex > 0 ? name.substring(extensionIndex) : "";
+        String extension = candidateExtension.getBytes(StandardCharsets.UTF_8).length <= 24 ? candidateExtension : "";
+        String stem = !extension.isEmpty() ? name.substring(0, extensionIndex) : name;
+        while (!stem.isEmpty() && (stem + extension).getBytes(StandardCharsets.UTF_8).length > 120) {
+            int cut = stem.offsetByCodePoints(stem.length(), -1);
+            stem = stem.substring(0, cut);
+        }
+        return (stem.isEmpty() ? "附件" : stem) + extension;
+    }
+
+    /**
+     * 对齐 apps/server/src/attachmentPrompt.ts#attachmentReferenceText，供 Codex 与 DSH 引擎引用上传文件路径。
+     */
+    public static String attachmentReferenceText(String displayName, String filePath) {
+        String safeDisplay = (displayName != null && !displayName.isBlank()) ? displayName : "附件";
+        StringBuilder json = new StringBuilder();
+        json.append("{\"displayName\":");
+        appendJsonEscaped(json, safeDisplay);
+        if (filePath != null) {
+            json.append(",\"path\":");
+            appendJsonEscaped(json, filePath);
+        }
+        json.append('}');
+        return "\n<attachment>" + json + "</attachment>";
+    }
+
+    private static void appendJsonEscaped(StringBuilder sb, String value) {
+        sb.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char c = value.charAt(i);
+            switch (c) {
+                case '"' -> sb.append("\\\"");
+                case '\\' -> sb.append("\\\\");
+                case '\b' -> sb.append("\\b");
+                case '\f' -> sb.append("\\f");
+                case '\n' -> sb.append("\\n");
+                case '\r' -> sb.append("\\r");
+                case '\t' -> sb.append("\\t");
+                case '<', '>', '&' -> sb.append(String.format("\\u%04x", (int) c));
+                default -> {
+                    if (c < 0x20) {
+                        sb.append(String.format("\\u%04x", (int) c));
+                    } else {
+                        sb.append(c);
+                    }
+                }
+            }
+        }
+        sb.append('"');
     }
 
     public static String contentDispositionHeader(String fileName) {
@@ -221,7 +335,7 @@ public class UploadService {
         };
     }
 
-    private static String sanitizeDisplayName(String raw, String fallback) {
+    static String sanitizeDisplayName(String raw, String fallback) {
         if (raw == null || raw.isBlank()) {
             return fallback;
         }
@@ -229,8 +343,22 @@ public class UploadService {
         int slash = normalized.lastIndexOf('/');
         String base = slash >= 0 ? normalized.substring(slash + 1) : normalized;
         String cleaned = base.replaceAll("[\\x00-\\x1F\\x7F]", "").trim();
-        if (cleaned.length() > 200) {
-            cleaned = cleaned.substring(0, 200);
+        if (cleaned.isEmpty()) {
+            return fallback;
+        }
+        int codePoints = cleaned.codePointCount(0, cleaned.length());
+        if (codePoints > 200) {
+            int dot = cleaned.lastIndexOf('.');
+            String ext = dot > 0 ? cleaned.substring(dot) : "";
+            int extCodePoints = ext.codePointCount(0, ext.length());
+            if (extCodePoints > 0 && extCodePoints <= 17) {
+                String stem = cleaned.substring(0, dot);
+                int stemEnd = stem.offsetByCodePoints(0, Math.min(stem.codePointCount(0, stem.length()), 200 - extCodePoints));
+                cleaned = (stem.substring(0, stemEnd) + ext).trim();
+            } else {
+                int end = cleaned.offsetByCodePoints(0, 200);
+                cleaned = cleaned.substring(0, end).trim();
+            }
         }
         return cleaned.isEmpty() ? fallback : cleaned;
     }

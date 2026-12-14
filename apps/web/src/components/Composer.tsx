@@ -550,7 +550,8 @@ export function Composer({
               className="hidden"
               disabled={submitting || compacting}
               onChange={(event) => {
-                if (event.target.files) intakeFiles(event.target.files);
+                const selected = event.target.files ? Array.from(event.target.files) : [];
+                if (selected.length > 0) intakeFiles(selected);
                 event.target.value = "";
               }}
             />
@@ -563,7 +564,8 @@ export function Composer({
               className="hidden"
               disabled={submitting || compacting}
               onChange={(event) => {
-                if (event.target.files) intakeFiles(event.target.files);
+                const selected = event.target.files ? Array.from(event.target.files) : [];
+                if (selected.length > 0) intakeFiles(selected);
                 event.target.value = "";
               }}
             />
@@ -599,7 +601,6 @@ export function Composer({
                   <DropdownMenu.Item
                     className="composer-action-item"
                     onSelect={() => {
-                      focusAfterMenuRef.current = true;
                       fileInputRef.current?.click();
                     }}
                   >
@@ -613,7 +614,6 @@ export function Composer({
                     className="composer-action-item"
                     disabled={draftAttachments.filter((item) => item.kind === "image").length >= 4}
                     onSelect={() => {
-                      focusAfterMenuRef.current = true;
                       imageInputRef.current?.click();
                     }}
                   >

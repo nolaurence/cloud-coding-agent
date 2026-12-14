@@ -226,22 +226,46 @@ public class ThreadCoordinatorService {
         WorkspaceModels.Project project = store.findProject(thread.getProjectId())
                 .orElseThrow(() -> new IllegalArgumentException("工作区不存在"));
 
-        // 附件落盘进工作区 .uploads/
+        // 附件校验与落盘进工作区 .uploads/，并构造传给引擎的工作区内路径输入
         List<WorkspaceModels.MessageAttachment> msgAttachments = new ArrayList<>();
+        List<RuntimeModels.TurnAttachment> resolvedAttachments = new ArrayList<>();
         if (input.attachments() != null) {
             for (RuntimeModels.TurnAttachment att : input.attachments()) {
+                if (att == null) {
+                    continue;
+                }
                 if (att.fileId() != null && !att.fileId().isBlank()) {
-                    uploadService.materializeFileIntoWorkspace(actorUsername, project.path(), att.fileId(), att.displayName());
+                    java.nio.file.Path target = uploadService.materializeFileIntoWorkspace(
+                            actorUsername, project.path(), att.fileId(), att.displayName()
+                    );
+                    String display = att.displayName() != null && !att.displayName().isBlank() ? att.displayName() : att.fileId();
                     msgAttachments.add(new WorkspaceModels.MessageAttachment(
-                            att.fileId(), att.displayName() != null ? att.displayName() : att.fileId(), "file", actorUsername
+                            att.fileId(), display, "file", actorUsername
+                    ));
+                    resolvedAttachments.add(new RuntimeModels.TurnAttachment(
+                            target.toAbsolutePath().toString(), display, null, att.fileId()
                     ));
                 } else if (att.imageId() != null && !att.imageId().isBlank()) {
+                    java.nio.file.Path imagePath = uploadService.resolveStoredPath(actorUsername, att.imageId(), "image");
+                    String display = att.displayName() != null && !att.displayName().isBlank() ? att.displayName() : att.imageId();
                     msgAttachments.add(new WorkspaceModels.MessageAttachment(
-                            att.imageId(), att.displayName() != null ? att.displayName() : att.imageId(), "image", actorUsername
+                            att.imageId(), display, "image", actorUsername
+                    ));
+                    resolvedAttachments.add(new RuntimeModels.TurnAttachment(
+                            imagePath.toAbsolutePath().toString(), display, att.imageId(), null
+                    ));
+                } else if (att.path() != null && !att.path().isBlank()) {
+                    java.nio.file.Path workspaceFile = uploadService.resolveWorkspaceAttachmentPath(project.path(), att.path());
+                    resolvedAttachments.add(new RuntimeModels.TurnAttachment(
+                            workspaceFile.toAbsolutePath().toString(), att.displayName(), null, null
                     ));
                 }
             }
         }
+        RuntimeModels.TurnInput engineInput = new RuntimeModels.TurnInput(
+                input.text(),
+                resolvedAttachments.isEmpty() ? null : resolvedAttachments
+        );
 
         String turnId = UUID.randomUUID().toString();
         long now = System.currentTimeMillis();
@@ -310,7 +334,7 @@ public class ThreadCoordinatorService {
             notifyShellChanged();
             throw ex;
         }
-        session.sendTurn(turnId, input).whenComplete((res, err) -> {
+        session.sendTurn(turnId, engineInput).whenComplete((res, err) -> {
             if (err != null) {
                 liveTurns.remove(thread.getId());
                 Throwable cause = err;

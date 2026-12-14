@@ -172,14 +172,18 @@ export function NewChatPage() {
         () => {
           finalizeSentAttachments(sentDraftAttachments);
         },
-        () => {
+        (sendError) => {
           for (const imageId of registeredImageIds) {
             revokeOptimisticImagePreview(imageId);
           }
           if (!useApp.getState().composerDrafts[targetDraftKey]) {
             setComposerDraft(targetDraftKey, rawDraftText);
           }
-          restoreFailedAttachments(targetDraftKey, sentDraftAttachments);
+          restoreFailedAttachments(
+            targetDraftKey,
+            sentDraftAttachments,
+            sendError instanceof Error ? sendError.message : undefined,
+          );
         },
       );
       navigate(`/thread/${thread.id}`);

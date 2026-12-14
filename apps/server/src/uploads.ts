@@ -66,7 +66,18 @@ export function uploadUsage(directory: string): number {
 }
 
 export function uploadDisplayName(name: string, fallback = "附件"): string {
-  return name.replaceAll("\\", "/").split("/").pop()?.replace(/[\x00-\x1f\x7f]/g, "").slice(0, 200).trim() || fallback;
+  const base = name.replaceAll("\\", "/").split("/").pop()?.replace(/[\x00-\x1f\x7f]/g, "").trim() ?? "";
+  if (!base) return fallback;
+  const chars = Array.from(base);
+  if (chars.length <= 200) return base;
+  const dotIndex = base.lastIndexOf(".");
+  const ext = dotIndex > 0 ? base.slice(dotIndex) : "";
+  const extChars = Array.from(ext);
+  if (extChars.length > 0 && extChars.length <= 17) {
+    const stemChars = Array.from(base.slice(0, dotIndex));
+    return (stemChars.slice(0, 200 - extChars.length).join("") + ext).trim() || fallback;
+  }
+  return chars.slice(0, 200).join("").trim() || fallback;
 }
 
 /** 上传文件在会话工作区内的落地目录；模型与远端沙箱都只能读取工作区。 */

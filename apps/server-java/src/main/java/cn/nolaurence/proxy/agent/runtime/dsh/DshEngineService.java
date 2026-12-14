@@ -8,6 +8,7 @@ import cn.nolaurence.proxy.agent.runtime.RuntimeStateSnapshotService;
 import cn.nolaurence.proxy.agent.runtime.SessionEventProjector;
 import cn.nolaurence.proxy.agent.runtime.ThreadEventStoreService;
 import cn.nolaurence.proxy.agent.runtime.render.HtmlRenderService;
+import cn.nolaurence.proxy.agent.workspace.UploadService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -664,6 +665,16 @@ public class DshEngineService {
             ObjectNode textBlock = blocks.addObject();
             textBlock.put("type", "text");
             textBlock.put("text", input.text() != null ? input.text() : "");
+            if (input.attachments() != null) {
+                for (RuntimeModels.TurnAttachment attachment : input.attachments()) {
+                    if (attachment == null || attachment.path() == null || attachment.path().isBlank()) {
+                        continue;
+                    }
+                    ObjectNode refBlock = blocks.addObject();
+                    refBlock.put("type", "text");
+                    refBlock.put("text", UploadService.attachmentReferenceText(attachment.displayName(), attachment.path()));
+                }
+            }
 
             return rpcRequest("session/prompt", params)
                     .handle((res, err) -> {
