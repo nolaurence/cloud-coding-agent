@@ -37,6 +37,10 @@ export function GeneralSettings() {
   const [mem0ProjectId, setMem0ProjectId] = useState("");
   const [mem0AgentId, setMem0AgentId] = useState("cca-personal-bot");
   const [mem0TopK, setMem0TopK] = useState("6");
+  const [mem0Rerank, setMem0Rerank] = useState(false);
+  const [mem0KeywordSearch, setMem0KeywordSearch] = useState(false);
+  const [mem0Threshold, setMem0Threshold] = useState("");
+  const [mem0ProfileEnabled, setMem0ProfileEnabled] = useState(true);
   const [mem0Saving, setMem0Saving] = useState(false);
   const [mem0Testing, setMem0Testing] = useState(false);
   const [mem0Notice, setMem0Notice] = useState<{ ok: boolean; text: string } | null>(null);
@@ -55,6 +59,10 @@ export function GeneralSettings() {
     setMem0ProjectId(cfg.projectId ?? "");
     setMem0AgentId(cfg.agentId ?? "cca-personal-bot");
     setMem0TopK(String(cfg.topK ?? 6));
+    setMem0Rerank(Boolean(cfg.rerank));
+    setMem0KeywordSearch(Boolean(cfg.keywordSearch));
+    setMem0Threshold(cfg.scoreThreshold !== undefined ? String(cfg.scoreThreshold) : "");
+    setMem0ProfileEnabled(cfg.profileEnabled !== false);
   }, [settings?.mem0]);
 
   if (!settings) return null;
@@ -64,6 +72,10 @@ export function GeneralSettings() {
   const buildMem0Payload = (): Mem0Config => {
     const parsedTopK = Number.parseInt(mem0TopK, 10);
     const topK = Number.isFinite(parsedTopK) ? Math.max(1, Math.min(20, parsedTopK)) : 6;
+    const parsedThreshold = Number.parseFloat(mem0Threshold);
+    const scoreThreshold = Number.isFinite(parsedThreshold)
+      ? Math.max(0, Math.min(1, parsedThreshold))
+      : undefined;
     return {
       enabled: mem0Enabled,
       mode: mem0Mode,
@@ -73,6 +85,9 @@ export function GeneralSettings() {
       ...(mem0Mode === "cloud" && mem0ProjectId.trim() ? { projectId: mem0ProjectId.trim() } : {}),
       agentId: mem0AgentId.trim(),
       topK,
+      profileEnabled: mem0ProfileEnabled,
+      ...(mem0Mode === "cloud" ? { rerank: mem0Rerank, keywordSearch: mem0KeywordSearch } : {}),
+      ...(scoreThreshold !== undefined ? { scoreThreshold } : {}),
     };
   };
 
@@ -325,7 +340,54 @@ export function GeneralSettings() {
                   onChange={(e) => setMem0TopK(e.target.value)}
                 />
               </div>
+
+              <div className="flex flex-col gap-1.5">
+                <Label htmlFor="mem0-threshold">相似度阈值（0~1，可选）</Label>
+                <Input
+                  id="mem0-threshold"
+                  type="number"
+                  min={0}
+                  max={1}
+                  step={0.05}
+                  value={mem0Threshold}
+                  onChange={(e) => setMem0Threshold(e.target.value)}
+                  placeholder="留空不过滤，如 0.3"
+                />
+              </div>
             </div>
+
+            <div className="flex items-center justify-between gap-3">
+              <div>
+                <label htmlFor="mem0-profile" className="text-sm">常驻用户画像</label>
+                <div className="text-xs text-muted-foreground">
+                  每轮对话自动注入 Mem0 中的静态画像（身份与偏好）与近期动态，不依赖本轮提问内容。
+                </div>
+              </div>
+              <Switch id="mem0-profile" checked={mem0ProfileEnabled} onCheckedChange={setMem0ProfileEnabled} />
+            </div>
+
+            {mem0Mode === "cloud" && (
+              <>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <label htmlFor="mem0-rerank" className="text-sm">召回重排序（Rerank）</label>
+                    <div className="text-xs text-muted-foreground">
+                      对召回结果二次重排以提升相关性，会略增加延迟。
+                    </div>
+                  </div>
+                  <Switch id="mem0-rerank" checked={mem0Rerank} onCheckedChange={setMem0Rerank} />
+                </div>
+                <div className="flex items-center justify-between gap-3">
+                  <div>
+                    <label htmlFor="mem0-keyword" className="text-sm">关键词混合检索</label>
+                    <div className="text-xs text-muted-foreground">
+                      在语义向量检索之外叠加关键词匹配，提高专有名词命中率。
+                    </div>
+                  </div>
+                  <Switch id="mem0-keyword" checked={mem0KeywordSearch} onCheckedChange={setMem0KeywordSearch} />
+                </div>
+              </>
+            )}
 
             {mem0Notice && (
               <p

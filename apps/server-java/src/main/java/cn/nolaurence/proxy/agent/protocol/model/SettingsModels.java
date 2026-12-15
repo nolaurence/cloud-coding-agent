@@ -134,10 +134,32 @@ public final class SettingsModels {
             String orgId,
             String projectId,
             String agentId,
-            Integer topK
+            Integer topK,
+            /** 召回阶段是否启用 Mem0 重排序（Cloud 专属，null 表示不指定）。 */
+            Boolean rerank,
+            /** 召回阶段是否叠加关键词检索形成混合检索（Cloud 专属，null 表示不指定）。 */
+            Boolean keywordSearch,
+            /** 召回相似度阈值（0~1），低于该分数的记忆将被过滤；null 表示不过滤。 */
+            Double scoreThreshold,
+            /** 是否每轮常驻注入 Mem0 用户画像（静态 + 动态），null 视为开启。 */
+            Boolean profileEnabled
     ) {
+        public Mem0Config(
+                boolean enabled,
+                String mode,
+                String baseUrl,
+                String apiKey,
+                String orgId,
+                String projectId,
+                String agentId,
+                Integer topK
+        ) {
+            this(enabled, mode, baseUrl, apiKey, orgId, projectId, agentId, topK, null, null, null, null);
+        }
+
         public Mem0Config withoutApiKey() {
-            return new Mem0Config(enabled, mode, baseUrl, null, orgId, projectId, agentId, topK);
+            return new Mem0Config(enabled, mode, baseUrl, null, orgId, projectId, agentId, topK,
+                    rerank, keywordSearch, scoreThreshold, profileEnabled);
         }
     }
 

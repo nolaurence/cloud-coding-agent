@@ -134,6 +134,14 @@ export interface Mem0Config {
   projectId?: string;
   agentId?: string;
   topK?: number;
+  /** 召回时启用 Mem0 重排序（仅 Cloud 生效）。 */
+  rerank?: boolean;
+  /** 召回时叠加关键词检索，形成混合检索（仅 Cloud 生效）。 */
+  keywordSearch?: boolean;
+  /** 召回相似度阈值（0~1），低于该分数的记忆被过滤；不设置表示不过滤。 */
+  scoreThreshold?: number;
+  /** 每轮常驻注入 Mem0 用户画像（静态 + 动态），不设置视为开启。 */
+  profileEnabled?: boolean;
 }
 
 export interface AppSettings {

@@ -20,12 +20,14 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * Mem0 长期记忆服务客户端（同时支持 Mem0 Cloud Platform 与自托管 Mem0 REST API）。
@@ -48,11 +50,26 @@ public class BotMem0Service {
     private static final Duration WRITE_TIMEOUT = Duration.ofSeconds(18);
     private static final Duration TEST_TIMEOUT = Duration.ofSeconds(8);
 
+    /** 用户画像缓存 TTL：画像每轮对话都会读取，需避免每轮都全量拉取 Mem0。 */
+    private static final long PROFILE_TTL_MS = 60_000L;
+    /** 画像拉取失败时的负缓存 TTL，避免 Mem0 暂不可达时每轮对话都重复超时。 */
+    private static final long PROFILE_FAILURE_TTL_MS = 15_000L;
+    private static final int PROFILE_MAX_STATIC = 8;
+    private static final int PROFILE_MAX_DYNAMIC = 6;
+    /** 「动态画像」的时间窗口：近 30 天内更新过的事项/项目/事实。 */
+    private static final long PROFILE_DYNAMIC_WINDOW_MS = 30L * 24 * 3600 * 1000;
+    /** 写入 Mem0 metadata 的过期时间戳键（毫秒），Cloud 与自托管统一以此做客户端过滤。 */
+    public static final String META_EXPIRES_AT = "expires_at";
+
     private final AppStoreService appStore;
     private final ObjectMapper objectMapper;
     private final HttpClient httpClient = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(5))
             .build();
+    private final Map<String, CachedProfile> profileCache = new ConcurrentHashMap<>();
+
+    private record CachedProfile(Mem0Profile profile, long expiresAtMs) {
+    }
 
     public record EffectiveConfig(
             boolean enabled,
@@ -63,7 +80,11 @@ public class BotMem0Service {
             String projectId,
             String agentId,
             int topK,
-            boolean fromEnv
+            boolean fromEnv,
+            Boolean rerank,
+            Boolean keywordSearch,
+            Double scoreThreshold,
+            boolean profileEnabled
     ) {
         public boolean isCloud() {
             return !"self_hosted".equalsIgnoreCase(mode);
@@ -105,6 +126,22 @@ public class BotMem0Service {
             long createdAt,
             long updatedAt
     ) {
+        /** 记忆的过期时间（毫秒），未设置过期则为 null。 */
+        public Long expiresAt() {
+            return expiresAtOf(metadata);
+        }
+    }
+
+    /**
+     * Mem0 用户画像（对标 Supermemory 的 static / dynamic profile）：
+     * 静态画像为长期稳定的身份与偏好，动态画像为近期的项目 / 事项 / 事实。
+     */
+    public record Mem0Profile(List<Mem0Record> staticFacts, List<Mem0Record> dynamicFacts) {
+        public static final Mem0Profile EMPTY = new Mem0Profile(List.of(), List.of());
+
+        public boolean isEmpty() {
+            return staticFacts.isEmpty() && dynamicFacts.isEmpty();
+        }
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
@@ -177,7 +214,13 @@ public class BotMem0Service {
             String projectId = trimToNull(source.projectId());
             String agentId = source.agentId() != null ? source.agentId().trim() : DEFAULT_AGENT_ID;
             int topK = clampTopK(source.topK());
-            return new EffectiveConfig(source.enabled(), mode, baseUrl, apiKey, orgId, projectId, agentId, topK, false);
+            return new EffectiveConfig(
+                    source.enabled(), mode, baseUrl, apiKey, orgId, projectId, agentId, topK, false,
+                    source.rerank(),
+                    source.keywordSearch(),
+                    clampThreshold(source.scoreThreshold()),
+                    source.profileEnabled() == null || source.profileEnabled()
+            );
         }
 
         // 环境变量回退（适合容器化无 UI 预配置）
@@ -198,7 +241,14 @@ public class BotMem0Service {
         String envAgent = System.getenv("MEM0_AGENT_ID");
         String agentId = envAgent != null ? envAgent.trim() : DEFAULT_AGENT_ID;
         int topK = clampTopK(parseIntOrNull(System.getenv("MEM0_TOP_K")));
-        return new EffectiveConfig(envEnabled, mode, baseUrl, envApiKey, orgId, projectId, agentId, topK, envEnabled);
+        Boolean envRerank = parseBooleanOrNull(System.getenv("MEM0_RERANK"));
+        Boolean envKeyword = parseBooleanOrNull(System.getenv("MEM0_KEYWORD_SEARCH"));
+        Double envThreshold = clampThreshold(parseDoubleOrNull(System.getenv("MEM0_SCORE_THRESHOLD")));
+        Boolean envProfile = parseBooleanOrNull(System.getenv("MEM0_PROFILE_ENABLED"));
+        return new EffectiveConfig(
+                envEnabled, mode, baseUrl, envApiKey, orgId, projectId, agentId, topK, envEnabled,
+                envRerank, envKeyword, envThreshold, envProfile == null || envProfile
+        );
     }
 
     public boolean isActive() {
@@ -252,10 +302,10 @@ public class BotMem0Service {
         }
         int effectiveLimit = limit > 0 ? Math.min(limit, 20) : cfg.topK();
         try {
-            if (cfg.isCloud()) {
-                return searchCloud(cfg, userId.trim(), query.trim(), effectiveLimit);
-            }
-            return searchSelfHosted(cfg, userId.trim(), query.trim(), effectiveLimit);
+            List<Mem0Record> hits = cfg.isCloud()
+                    ? searchCloud(cfg, userId.trim(), query.trim(), effectiveLimit)
+                    : searchSelfHosted(cfg, userId.trim(), query.trim(), effectiveLimit);
+            return applyScoreThreshold(hits, cfg.scoreThreshold());
         } catch (Exception ex) {
             log.warn("[cca-mem0] search failed for user {}: {}", userId, ex.getMessage());
             return List.of();
@@ -299,12 +349,84 @@ public class BotMem0Service {
             String content,
             Map<String, Object> metadata
     ) {
+        return addDirectMemory(userId, content, metadata, null);
+    }
+
+    /**
+     * 直接镜像一条明确记忆到 Mem0，并可附带过期时间（对标 Supermemory 的 forgetAfter）。
+     *
+     * <p>Cloud 模式同时下发原生 {@code expiration_date}；所有模式都会把 {@code expires_at}（毫秒）写入 metadata，
+     * 召回 / 列表阶段在客户端过滤已过期条目，因此自托管 Mem0 同样生效。
+     */
+    public Mem0AddResult addDirectMemory(
+            String userId,
+            String content,
+            Map<String, Object> metadata,
+            Long expiresAt
+    ) {
         EffectiveConfig cfg = resolveConfig();
         if (!cfg.isActive() || userId == null || userId.isBlank() || content == null || content.isBlank()) {
             return Mem0AddResult.failure("Mem0 未启用");
         }
         List<Map<String, String>> messages = List.of(Map.of("role", "user", "content", content.trim()));
-        return addInternal(cfg, userId.trim(), messages, metadata, false);
+        Map<String, Object> meta = metadata != null ? new LinkedHashMap<>(metadata) : new LinkedHashMap<>();
+        if (expiresAt != null) {
+            meta.put(META_EXPIRES_AT, expiresAt);
+        }
+        return addInternal(cfg, userId.trim(), messages, meta, false, expiresAt);
+    }
+
+    /**
+     * 获取用户画像（静态 + 动态），带短 TTL 缓存；未启用 / 画像开关关闭 / Mem0 不可达时返回空画像。
+     *
+     * <p>与按 query 召回不同，画像不依赖当前输入，每轮对话常驻注入，让助手"始终认识"用户。
+     */
+    public Mem0Profile getUserProfile(String userId) {
+        EffectiveConfig cfg = resolveConfig();
+        if (!cfg.isActive() || !cfg.profileEnabled() || userId == null || userId.isBlank()) {
+            return Mem0Profile.EMPTY;
+        }
+        String key = userId.trim();
+        long now = System.currentTimeMillis();
+        CachedProfile cached = profileCache.get(key);
+        if (cached != null && cached.expiresAtMs() > now) {
+            return cached.profile();
+        }
+        try {
+            Mem0Profile profile = buildProfile(listMemoriesWithConfig(cfg, key, SEARCH_TIMEOUT), now);
+            profileCache.put(key, new CachedProfile(profile, now + PROFILE_TTL_MS));
+            return profile;
+        } catch (Exception ex) {
+            log.warn("[cca-mem0] profile fetch failed for user {}: {}", userId, ex.getMessage());
+            profileCache.put(key, new CachedProfile(Mem0Profile.EMPTY, now + PROFILE_FAILURE_TTL_MS));
+            return Mem0Profile.EMPTY;
+        }
+    }
+
+    /**
+     * 将记忆列表归并为画像：profile / preference 归入静态画像；
+     * 其余记忆中 task / project 或近 30 天内更新过的归入动态画像。
+     */
+    static Mem0Profile buildProfile(List<Mem0Record> records, long now) {
+        List<Mem0Record> staticFacts = new ArrayList<>();
+        List<Mem0Record> dynamicFacts = new ArrayList<>();
+        List<Mem0Record> sorted = new ArrayList<>(records);
+        sorted.sort((a, b) -> Long.compare(b.updatedAt(), a.updatedAt()));
+        for (Mem0Record rec : sorted) {
+            String category = rec.category() != null ? rec.category() : "fact";
+            if ("profile".equals(category) || "preference".equals(category)) {
+                if (staticFacts.size() < PROFILE_MAX_STATIC) {
+                    staticFacts.add(rec);
+                }
+                continue;
+            }
+            boolean recent = now - rec.updatedAt() <= PROFILE_DYNAMIC_WINDOW_MS;
+            boolean activeKind = "task".equals(category) || "project".equals(category);
+            if ((activeKind || recent) && dynamicFacts.size() < PROFILE_MAX_DYNAMIC) {
+                dynamicFacts.add(rec);
+            }
+        }
+        return new Mem0Profile(List.copyOf(staticFacts), List.copyOf(dynamicFacts));
     }
 
     /**
@@ -334,6 +456,7 @@ public class BotMem0Service {
             }
             HttpResponse<String> resp = sendJson(cfg, "PUT", url, body, WRITE_TIMEOUT);
             if (resp.statusCode() >= 200 && resp.statusCode() < 300) {
+                profileCache.clear();
                 return true;
             }
             log.warn("[cca-mem0] update {} returned {}: {}", cleanId, resp.statusCode(), snippet(resp.body()));
@@ -348,6 +471,13 @@ public class BotMem0Service {
      * 删除单条 Mem0 记忆。
      */
     public boolean deleteMemory(String remoteId) {
+        return deleteMemory(remoteId, null);
+    }
+
+    /**
+     * 删除单条 Mem0 记忆，并把遗忘原因写入审计日志（Mem0 无原生软删除，原因仅用于追溯）。
+     */
+    public boolean deleteMemory(String remoteId, String reason) {
         EffectiveConfig cfg = resolveConfig();
         if (!cfg.isActive() || remoteId == null || remoteId.isBlank()) {
             return false;
@@ -359,6 +489,9 @@ public class BotMem0Service {
                     : cfg.baseUrl() + "/memories/" + encodePath(cleanId);
             HttpResponse<String> resp = sendNoBody(cfg, "DELETE", url, WRITE_TIMEOUT);
             if (resp.statusCode() >= 200 && resp.statusCode() < 300 || resp.statusCode() == 404) {
+                profileCache.clear();
+                log.info("[cca-mem0] forgot memory {} (reason: {})", cleanId,
+                        reason != null && !reason.isBlank() ? snippet(reason) : "未说明");
                 return true;
             }
             log.warn("[cca-mem0] delete {} returned {}: {}", cleanId, resp.statusCode(), snippet(resp.body()));
@@ -384,6 +517,7 @@ public class BotMem0Service {
                     : cfg.baseUrl() + "/memories?" + query;
             HttpResponse<String> resp = sendNoBody(cfg, "DELETE", url, WRITE_TIMEOUT);
             if (resp.statusCode() >= 200 && resp.statusCode() < 300 || resp.statusCode() == 404) {
+                profileCache.clear();
                 return true;
             }
             log.warn("[cca-mem0] deleteAll for {} returned {}: {}", userId, resp.statusCode(), snippet(resp.body()));
@@ -418,6 +552,7 @@ public class BotMem0Service {
             andFilters.add(Map.of("agent_id", cfg.agentId()));
         }
         v2Body.put("filters", Map.of("AND", andFilters));
+        putRetrievalTuning(v2Body, cfg);
         if (cfg.orgId() != null) {
             v2Body.put("org_id", cfg.orgId());
         }
@@ -431,6 +566,7 @@ public class BotMem0Service {
             v1Body.put("query", query);
             v1Body.put("user_id", userId);
             v1Body.put("top_k", topK);
+            putRetrievalTuning(v1Body, cfg);
             if (cfg.agentId() != null && !cfg.agentId().isBlank()) {
                 v1Body.put("agent_id", cfg.agentId());
             }
@@ -471,6 +607,17 @@ public class BotMem0Service {
             Map<String, Object> metadata,
             boolean infer
     ) {
+        return addInternal(cfg, userId, messages, metadata, infer, null);
+    }
+
+    private Mem0AddResult addInternal(
+            EffectiveConfig cfg,
+            String userId,
+            List<Map<String, String>> messages,
+            Map<String, Object> metadata,
+            boolean infer,
+            Long expiresAt
+    ) {
         try {
             Map<String, Object> body = new LinkedHashMap<>();
             body.put("messages", messages);
@@ -482,6 +629,10 @@ public class BotMem0Service {
                 body.put("metadata", metadata);
             }
             body.put("infer", infer);
+            if (cfg.isCloud() && expiresAt != null) {
+                body.put("expiration_date", DateTimeFormatter.ISO_LOCAL_DATE.format(
+                        Instant.ofEpochMilli(expiresAt).atOffset(ZoneOffset.UTC)));
+            }
             if (cfg.isCloud()) {
                 if (cfg.orgId() != null) {
                     body.put("org_id", cfg.orgId());
@@ -497,6 +648,7 @@ public class BotMem0Service {
             if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
                 return Mem0AddResult.failure("HTTP " + resp.statusCode() + ": " + snippet(resp.body()));
             }
+            profileCache.clear();
             return parseAddResult(resp.body());
         } catch (Exception ex) {
             log.warn("[cca-mem0] add failed for user {}: {}", userId, ex.getMessage());
@@ -560,6 +712,49 @@ public class BotMem0Service {
             }
         }
         return sb.toString();
+    }
+
+    /** 召回增强：把重排序 / 关键词混合检索 / 相似度阈值下发给 Mem0（Cloud v1、v2 搜索均支持）。 */
+    private static void putRetrievalTuning(Map<String, Object> body, EffectiveConfig cfg) {
+        if (cfg.rerank() != null) {
+            body.put("rerank", cfg.rerank());
+        }
+        if (cfg.keywordSearch() != null) {
+            body.put("keyword_search", cfg.keywordSearch());
+        }
+        if (cfg.scoreThreshold() != null) {
+            body.put("threshold", cfg.scoreThreshold());
+        }
+    }
+
+    /** 客户端侧相似度阈值过滤：自托管 Mem0 不支持服务端 threshold，Cloud 也再兜底一次。 */
+    private static List<Mem0Record> applyScoreThreshold(List<Mem0Record> records, Double threshold) {
+        if (threshold == null || threshold <= 0 || records.isEmpty()) {
+            return records;
+        }
+        List<Mem0Record> kept = new ArrayList<>(records.size());
+        for (Mem0Record rec : records) {
+            if (rec.score() == null || rec.score() >= threshold) {
+                kept.add(rec);
+            }
+        }
+        return kept;
+    }
+
+    /** 读取 metadata.expires_at（毫秒数或 ISO 时间串），无法解析则视为不过期。 */
+    static Long expiresAtOf(Map<String, Object> metadata) {
+        if (metadata == null) {
+            return null;
+        }
+        Object raw = metadata.get(META_EXPIRES_AT);
+        if (raw instanceof Number n) {
+            return n.longValue();
+        }
+        if (raw instanceof String str && !str.isBlank()) {
+            long parsed = parseTimestamp(str, Long.MIN_VALUE);
+            return parsed == Long.MIN_VALUE ? null : parsed;
+        }
+        return null;
     }
 
     // --- Response parsers ---
@@ -633,6 +828,11 @@ public class BotMem0Service {
 
                 long createdAt = parseTimestamp(firstText(item, "created_at", "createdAt"), now);
                 long updatedAt = parseTimestamp(firstText(item, "updated_at", "updatedAt"), createdAt);
+
+                Long expiresAt = expiresAtOf(metadata);
+                if (expiresAt != null && expiresAt <= now) {
+                    continue;
+                }
 
                 out.add(new Mem0Record(
                         id != null && !id.isBlank() ? id.trim() : "unknown",
@@ -819,6 +1019,38 @@ public class BotMem0Service {
         } catch (NumberFormatException ex) {
             return null;
         }
+    }
+
+    private static Boolean parseBooleanOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        String v = raw.trim();
+        if ("1".equals(v) || "true".equalsIgnoreCase(v)) {
+            return Boolean.TRUE;
+        }
+        if ("0".equals(v) || "false".equalsIgnoreCase(v)) {
+            return Boolean.FALSE;
+        }
+        return null;
+    }
+
+    private static Double parseDoubleOrNull(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return null;
+        }
+        try {
+            return Double.parseDouble(raw.trim());
+        } catch (NumberFormatException ex) {
+            return null;
+        }
+    }
+
+    private static Double clampThreshold(Double value) {
+        if (value == null || value.isNaN()) {
+            return null;
+        }
+        return Math.max(0.0, Math.min(1.0, value));
     }
 
     private static String firstText(JsonNode node, String... keys) {

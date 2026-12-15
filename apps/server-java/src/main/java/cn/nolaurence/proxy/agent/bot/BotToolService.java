@@ -236,7 +236,8 @@ public class BotToolService {
 
     private BotLlmService.ToolExecutionResult handleMemoryForget(String userId, JsonNode args, String label) throws Exception {
         String memoryId = textArg(args, "memoryId");
-        boolean ok = memoryService.archiveMemory(userId, memoryId);
+        String reason = textArg(args, "reason");
+        boolean ok = memoryService.archiveMemory(userId, memoryId, reason);
         if (!ok) {
             return errorResult("memory_forget", label, "记忆条目不存在或无权操作");
         }

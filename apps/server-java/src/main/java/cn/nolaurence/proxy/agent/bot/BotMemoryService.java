@@ -55,6 +55,7 @@ public class BotMemoryService {
     private static final int MAX_MEMORY_CONTENT_CHARS = 800;
     private static final int MAX_CORE_PROMPT_CHARS = 1800;
     private static final int MAX_RECALL_ITEMS = 6;
+    private static final int MAX_MEM0_PROFILE_CHARS = 1200;
     private static final int MAX_EPISODE_INDEX_ITEMS = 5;
     private static final Pattern LATIN_TOKEN_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_.-]{1,40}");
     private static final DateTimeFormatter SHORT_DATE_FMT =
@@ -332,7 +333,7 @@ public class BotMemoryService {
             Map<String, Object> meta = buildMem0Metadata(entity.getId(), category, scopeProjectId, tags);
             mem0MirrorExecutor.submit(() -> {
                 try {
-                    mem0Service.addDirectMemory(userId, content, meta);
+                    mem0Service.addDirectMemory(userId, content, meta, entity.getExpiresAt());
                 } catch (Exception ex) {
                     log.debug("[cca-mem0] async mirror skipped for {}: {}", entity.getId(), ex.getMessage());
                 }
@@ -490,8 +491,15 @@ public class BotMemoryService {
     }
 
     public boolean archiveMemory(String userId, String memoryId) {
+        return archiveMemory(userId, memoryId, null);
+    }
+
+    /**
+     * 归档 / 遗忘一条记忆，可附带遗忘原因（Mem0 记忆会把原因写入审计日志）。
+     */
+    public boolean archiveMemory(String userId, String memoryId, String reason) {
         if (BotMem0Service.isMem0Id(memoryId)) {
-            boolean ok = mem0Service.deleteMemory(memoryId);
+            boolean ok = mem0Service.deleteMemory(memoryId, reason);
             if (ok) {
                 publishMemoryUpdated(userId);
             }
@@ -808,6 +816,9 @@ public class BotMemoryService {
             }
         }
 
+        // 2.4 Mem0 用户画像（常驻，不依赖本轮输入；静态画像 + 动态画像，与本地 L1/L2 自动去重）
+        appendMem0Profile(out, userId, includedIds, includedDedup);
+
         // 2.5 Mem0 语义记忆召回（与本地 L1/L2 自动去重）
         if (mem0Service.isActive() && currentUserQuery != null && !currentUserQuery.isBlank()) {
             List<BotMem0Service.Mem0Record> mem0Hits = mem0Service.searchMemories(userId, currentUserQuery, 0);
@@ -895,6 +906,68 @@ public class BotMemoryService {
             count++;
         }
         return sb.toString().trim();
+    }
+
+    /**
+     * 追加 Mem0 用户画像段落。画像记忆每轮常驻注入，并登记进去重集合，避免后续 query 召回重复输出。
+     */
+    private void appendMem0Profile(
+            StringBuilder out,
+            String userId,
+            Set<String> includedIds,
+            Set<String> includedDedup
+    ) {
+        if (!mem0Service.isActive()) {
+            return;
+        }
+        BotMem0Service.Mem0Profile profile = mem0Service.getUserProfile(userId);
+        if (profile.isEmpty()) {
+            return;
+        }
+        Map<String, String> projectNames = loadProjectNames();
+        StringBuilder section = new StringBuilder();
+        int[] budget = {MAX_MEM0_PROFILE_CHARS};
+        appendProfileGroup(section, "长期画像与偏好：", profile.staticFacts(), userId, projectNames, includedIds, includedDedup, budget);
+        appendProfileGroup(section, "近期动态：", profile.dynamicFacts(), userId, projectNames, includedIds, includedDedup, budget);
+        if (section.isEmpty()) {
+            return;
+        }
+        if (!out.isEmpty()) {
+            out.append("\n");
+        }
+        out.append("【Mem0 用户画像（常驻）】\n").append(section);
+    }
+
+    private void appendProfileGroup(
+            StringBuilder section,
+            String title,
+            List<BotMem0Service.Mem0Record> records,
+            String userId,
+            Map<String, String> projectNames,
+            Set<String> includedIds,
+            Set<String> includedDedup,
+            int[] budget
+    ) {
+        StringBuilder group = new StringBuilder();
+        for (BotMem0Service.Mem0Record rec : records) {
+            if (rec.localId() != null && includedIds.contains(rec.localId())) {
+                continue;
+            }
+            String dedupKey = normalizeForDedup(rec.memory());
+            if (includedDedup.contains(dedupKey)) {
+                continue;
+            }
+            String line = formatMemoryLine(toMem0MemoryDto(userId, rec, projectNames));
+            if (budget[0] - line.length() - 1 < 0 && !group.isEmpty()) {
+                break;
+            }
+            budget[0] -= line.length() + 1;
+            includedDedup.add(dedupKey);
+            group.append(line).append("\n");
+        }
+        if (!group.isEmpty()) {
+            section.append(title).append("\n").append(group);
+        }
     }
 
     /**
@@ -1253,7 +1326,7 @@ public class BotMemoryService {
                 false,
                 "active",
                 null,
-                null,
+                rec.expiresAt(),
                 0,
                 null,
                 rec.createdAt(),

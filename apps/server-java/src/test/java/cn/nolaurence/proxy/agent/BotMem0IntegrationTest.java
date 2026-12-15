@@ -174,8 +174,10 @@ class BotMem0IntegrationTest {
             assertThat(promptCtx)
                     .contains("【L1 核心长期记忆（常驻）】")
                     .contains("回答优先给结论")
-                    .contains("【Mem0 语义记忆召回】")
+                    // 该条记忆属于静态画像，已在常驻画像中输出；召回段按内容去重不再重复
+                    .contains("【Mem0 用户画像（常驻）】")
                     .contains("[mem0:m0-remote-1 | 偏好] 用户偏好使用咖啡而不是茶");
+            assertThat(promptCtx.split("用户偏好使用咖啡而不是茶", -1)).hasSize(2);
             // 重复内容不应再次出现在 Mem0 块中
             assertThat(promptCtx).doesNotContain("mem0:m0-dup-local");
 
@@ -197,7 +199,7 @@ class BotMem0IntegrationTest {
 
             var forgetToolRes = toolService.executeTool(
                     userId,
-                    new BotLlmService.ToolCall("c3", "memory_forget", "{\"memoryId\":\"mem0:m0-remote-1\"}")
+                    new BotLlmService.ToolCall("c3", "memory_forget", "{\"memoryId\":\"mem0:m0-remote-1\",\"reason\":\"用户明确要求遗忘\"}")
             );
             assertThat(forgetToolRes.trace().ok()).isTrue();
             assertThat(deletedSingle.get()).isTrue();

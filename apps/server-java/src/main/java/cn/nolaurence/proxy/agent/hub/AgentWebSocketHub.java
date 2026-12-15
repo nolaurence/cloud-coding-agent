@@ -279,6 +279,10 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
             if (topK != null && (topK < 1 || topK > 20)) {
                 throw new IllegalArgumentException("Mem0 召回条数 topK 必须在 1~20 之间");
             }
+            Double scoreThreshold = rawMem0.scoreThreshold();
+            if (scoreThreshold != null && (scoreThreshold.isNaN() || scoreThreshold < 0 || scoreThreshold > 1)) {
+                throw new IllegalArgumentException("Mem0 相似度阈值必须在 0~1 之间");
+            }
             incoming.setMem0(new SettingsModels.Mem0Config(
                     rawMem0.enabled(),
                     mode,
@@ -287,7 +291,11 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                     rawMem0.orgId() != null && !rawMem0.orgId().isBlank() ? rawMem0.orgId().trim() : null,
                     rawMem0.projectId() != null && !rawMem0.projectId().isBlank() ? rawMem0.projectId().trim() : null,
                     rawMem0.agentId() != null && !rawMem0.agentId().isBlank() ? rawMem0.agentId().trim() : null,
-                    topK
+                    topK,
+                    rawMem0.rerank(),
+                    rawMem0.keywordSearch(),
+                    scoreThreshold,
+                    rawMem0.profileEnabled()
             ));
         }
 
