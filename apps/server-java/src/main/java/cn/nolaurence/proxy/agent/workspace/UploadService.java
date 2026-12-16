@@ -140,12 +140,48 @@ public class UploadService {
         return false;
     }
 
+    public byte[] readStoredImage(String username, String id) {
+        Path file = resolveStoredPath(username, id, "image");
+        try {
+            return Files.readAllBytes(file);
+        } catch (IOException ex) {
+            throw new IllegalStateException("读取图片失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    public static String detectImageMimeType(byte[] data) {
+        if (data == null || data.length == 0) {
+            return null;
+        }
+        for (String mime : IMAGE_EXTENSIONS.keySet()) {
+            if (matchesImageSignature(data, mime)) {
+                return mime;
+            }
+        }
+        return null;
+    }
+
     public void deleteUpload(String username, String id, String kind) {
         Path file = resolveStoredPath(username, id, kind);
         try {
             Files.deleteIfExists(file);
         } catch (IOException ex) {
             throw new IllegalStateException("删除附件失败: " + ex.getMessage(), ex);
+        }
+    }
+
+    public void deleteUploadQuietly(String username, String id, String kind) {
+        try {
+            if (username == null || username.isBlank() || !isValidUploadId(id, kind)) {
+                return;
+            }
+            Path dir = userUploadDirectory(username);
+            Path file = dir.resolve(id).normalize();
+            if (file.startsWith(dir)) {
+                Files.deleteIfExists(file);
+            }
+        } catch (Exception ignored) {
+            // best-effort cleanup
         }
     }
 

@@ -97,7 +97,57 @@ public class AppStoreService {
             saveSettings(updated);
         }
 
+        migrateLegacyConnectors(bootstrapAdmin);
         normalizeStoredReasoningEfforts(ProtocolUtils.flattenModels(settings, List.of()));
+    }
+
+    private void migrateLegacyConnectors(String bootstrapAdmin) {
+        List<SettingsModels.ConnectorConfig> current = settings.getConnectors();
+        if (current == null || current.isEmpty()) {
+            return;
+        }
+        boolean changed = false;
+        List<SettingsModels.ConnectorConfig> migrated = new ArrayList<>(current.size());
+        for (SettingsModels.ConnectorConfig c : current) {
+            String owner = c.ownerId();
+            if (owner == null || owner.isBlank()) {
+                owner = findProject(c.projectId())
+                        .map(WorkspaceModels.Project::ownerId)
+                        .filter(id -> id != null && !id.isBlank())
+                        .orElse(bootstrapAdmin);
+            }
+            List<String> cleanedAllowed = c.allowedUserIds() == null
+                    ? List.of()
+                    : c.allowedUserIds().stream()
+                            .filter(Objects::nonNull)
+                            .map(String::trim)
+                            .filter(s -> !s.isEmpty())
+                            .distinct()
+                            .toList();
+            if (!Objects.equals(owner, c.ownerId()) || !Objects.equals(cleanedAllowed, c.allowedUserIds())) {
+                changed = true;
+                migrated.add(new SettingsModels.ConnectorConfig(
+                        c.id(),
+                        c.name(),
+                        c.platform(),
+                        c.enabled(),
+                        Boolean.TRUE.equals(c.preRelease()),
+                        c.appId(),
+                        c.appSecret(),
+                        c.projectId(),
+                        c.model(),
+                        cleanedAllowed,
+                        owner
+                ));
+            } else {
+                migrated.add(c);
+            }
+        }
+        if (changed) {
+            SettingsModels.AppSettings updated = settings.copy();
+            updated.setConnectors(migrated);
+            saveSettings(updated);
+        }
     }
 
     public SettingsModels.AppSettings getSettings() {

@@ -100,6 +100,8 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
         });
         threadCoordinatorService.addThreadEventListener(this::broadcastThreadEvent);
         threadCoordinatorService.addShellChangeListener(this::broadcastShell);
+        connectorManagerService.addStatusChangeListener(this::broadcastAllConnectorStatuses);
+        connectorManagerService.addShellChangeListener(this::broadcastShell);
     }
 
     @Override
@@ -141,7 +143,10 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                 if (conn.isShellSubscribed()) {
                     sendJson(conn, Map.of("type", "settings", "data", settingsFor(conn)));
                     if ("admin".equals(event.role())) {
-                        sendJson(conn, Map.of("type", "connectors.status", "data", List.of()));
+                        sendJson(conn, Map.of(
+                                "type", "connectors.status",
+                                "data", connectorManagerService.getStatusesForOwner(event.username())
+                        ));
                     }
                 }
             }
@@ -323,7 +328,8 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
             }
         }
 
-        // 合并其他管理员的连接器，回填当前用户留空的 appSecret
+        // 合并其他管理员的连接器，校验并回填当前用户留空的 appSecret
+        List<SettingsModels.ModelOption> modelOptions = ProtocolUtils.flattenModels(incoming, List.of());
         String username = conn.getUser().username();
         List<SettingsModels.ConnectorConfig> otherConnectors = prev.getConnectors().stream()
                 .filter(c -> !username.equals(c.ownerId()))
@@ -332,31 +338,71 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                 .map(SettingsModels.ConnectorConfig::id)
                 .collect(Collectors.toSet());
 
+        Set<String> seenIds = new HashSet<>();
         List<SettingsModels.ConnectorConfig> myConnectors = new ArrayList<>();
         for (SettingsModels.ConnectorConfig c : incoming.getConnectors()) {
             String cid = c.id() == null ? "" : c.id().trim();
+            String name = c.name() == null ? "" : c.name().trim();
+            String platform = c.platform() == null ? "" : c.platform().trim();
+            String appId = c.appId() == null ? "" : c.appId().trim();
+            String projectId = c.projectId() == null ? "" : c.projectId().trim();
+            if (cid.isEmpty()) {
+                throw new IllegalArgumentException("连接器标识不能为空");
+            }
             if (reservedIds.contains(cid)) {
                 throw new IllegalArgumentException("连接器标识已被其他用户使用");
             }
-            String secret = c.appSecret();
-            if (secret == null || secret.isEmpty()) {
+            if (!seenIds.add(cid)) {
+                throw new IllegalArgumentException("连接器标识不能重复");
+            }
+            if (!"qq".equals(platform) && !"feishu".equals(platform)) {
+                throw new IllegalArgumentException("连接器平台无效");
+            }
+            String secret = c.appSecret() == null ? "" : c.appSecret().trim();
+            if (secret.isEmpty()) {
                 secret = prev.getConnectors().stream()
                         .filter(old -> cid.equals(old.id()) && username.equals(old.ownerId()))
                         .map(SettingsModels.ConnectorConfig::appSecret)
                         .findFirst()
                         .orElse("");
             }
+            if (name.isEmpty() || appId.isEmpty() || secret.isEmpty() || projectId.isEmpty()) {
+                throw new IllegalArgumentException("连接器名称、App ID（AK）、App Secret（AS）和工作区必填");
+            }
+            WorkspaceModels.Project project = store.findProject(projectId).orElse(null);
+            if (project == null || !username.equals(project.ownerId())) {
+                throw new IllegalArgumentException(name + " 关联的工作区与所有者不匹配");
+            }
+            if (c.model() == null) {
+                throw new IllegalArgumentException(name + " 选择的模型不存在");
+            }
+            SettingsModels.ModelRef normalizedModel = ProtocolUtils.normalizeModelRefReasoning(c.model(), modelOptions);
+            boolean modelExists = modelOptions.stream().anyMatch(opt ->
+                    Objects.equals(opt.ref().providerId(), normalizedModel.providerId())
+                            && Objects.equals(opt.ref().modelId(), normalizedModel.modelId())
+            );
+            if (!modelExists) {
+                throw new IllegalArgumentException(name + " 选择的模型不存在");
+            }
+            List<String> cleanedAllowed = c.allowedUserIds() == null
+                    ? List.of()
+                    : c.allowedUserIds().stream()
+                            .filter(Objects::nonNull)
+                            .map(String::trim)
+                            .filter(s -> !s.isEmpty())
+                            .distinct()
+                            .toList();
             myConnectors.add(new SettingsModels.ConnectorConfig(
                     cid,
-                    c.name(),
-                    c.platform(),
+                    name,
+                    platform,
                     c.enabled(),
-                    c.preRelease(),
-                    c.appId(),
+                    Boolean.TRUE.equals(c.preRelease()),
+                    appId,
                     secret,
-                    c.projectId(),
-                    c.model(),
-                    c.allowedUserIds(),
+                    projectId,
+                    normalizedModel,
+                    cleanedAllowed,
                     username
             ));
         }
@@ -365,7 +411,6 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
         mergedConnectors.addAll(myConnectors);
         incoming.setConnectors(mergedConnectors);
 
-        List<SettingsModels.ModelOption> modelOptions = ProtocolUtils.flattenModels(incoming, List.of());
         if (incoming.getDefaultModel() != null) {
             incoming.setDefaultModel(ProtocolUtils.normalizeModelRefReasoning(incoming.getDefaultModel(), modelOptions));
         }
@@ -378,7 +423,7 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
             broadcastShell();
         }
         broadcastSettings();
-        broadcastConnectorStatuses(connectorManagerService.getStatusesForOwner(username));
+        broadcastAllConnectorStatuses();
     }
 
     public WorkspaceModels.ShellState shellStateFor(WsClientSession conn) {
@@ -469,10 +514,12 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
         }
     }
 
-    public void broadcastConnectorStatuses(List<SettingsModels.ConnectorStatus> statuses) {
+    public void broadcastAllConnectorStatuses() {
         for (WsClientSession conn : clients.values()) {
             if (conn.isShellSubscribed() && isAdmin(conn)) {
-                sendJson(conn, Map.of("type", "connectors.status", "data", statuses));
+                List<SettingsModels.ConnectorStatus> owned =
+                        connectorManagerService.getStatusesForOwner(conn.getUser().username());
+                sendJson(conn, Map.of("type", "connectors.status", "data", owned));
             }
         }
     }

@@ -113,6 +113,20 @@ class M4M5EndToEndTest {
             }
         });
         mockLlm.start();
+        connectorManagerService.setClientFactoryOverride("feishu", (cfg, cb) -> new cn.nolaurence.proxy.agent.connector.ConnectorClient() {
+            @Override
+            public void start() {
+                cb.onStatus("connected", "飞书连接器已就绪");
+            }
+
+            @Override
+            public void stop() {
+            }
+
+            @Override
+            public void send(ConnectorTarget target, String text, String replyToMessageId, List<WorkspaceModels.MessageAttachment> attachments) {
+            }
+        });
         try {
             SettingsModels.AppSettings next = store.getSettings().copy();
             next.setProviders(List.of(new SettingsModels.ModelProviderConfig(
@@ -170,6 +184,11 @@ class M4M5EndToEndTest {
             assertThat(botSse.getBody()).contains("你好，这是Java Bot");
             assertThat(botSse.getBody()).contains("event:done");
         } finally {
+            connectorManagerService.applySettings(List.of());
+            connectorManagerService.setClientFactoryOverride("feishu", null);
+            SettingsModels.AppSettings reset = store.getSettings().copy();
+            reset.setConnectors(List.of());
+            store.saveSettings(reset);
             mockLlm.stop(0);
         }
 
