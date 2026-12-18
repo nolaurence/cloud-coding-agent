@@ -1,6 +1,5 @@
 package cn.nolaurence.proxy.agent.bot;
 
-import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -25,16 +24,21 @@ public class BotToolService {
             "memory_search", "检索记忆",
             "memory_update", "更新记忆",
             "memory_forget", "遗忘记忆",
-            "list_workspaces", "查看可用工作区"
+            "list_workspaces", "查看可用工作区",
+            "dispatch_coding_task", "指派 Coding Agent"
     );
 
     private final BotMemoryService memoryService;
-    private final AppStoreService appStore;
+    private final BotCodingBridgeService codingBridge;
     private final ObjectMapper objectMapper;
 
-    public BotToolService(BotMemoryService memoryService, AppStoreService appStore, ObjectMapper objectMapper) {
+    public BotToolService(
+            BotMemoryService memoryService,
+            BotCodingBridgeService codingBridge,
+            ObjectMapper objectMapper
+    ) {
         this.memoryService = memoryService;
-        this.appStore = appStore;
+        this.codingBridge = codingBridge;
         this.objectMapper = objectMapper;
     }
 
@@ -138,13 +142,45 @@ public class BotToolService {
 
         defs.add(new BotLlmService.ToolDefinition(
                 "list_workspaces",
-                "列出当前用户有权访问的工作区（ID 与名称），便于关联项目记忆。",
+                "列出当前用户有权访问的工作区（ID 与名称）。派发 Coding Agent 任务前若未确定工作区 ID，或需要关联项目记忆时调用。",
                 Map.of(
                         "type", "object",
                         "properties", Map.of(),
                         "additionalProperties", false
                 )
         ));
+
+        if (allowMutation) {
+            Map<String, Object> dispatchProps = new LinkedHashMap<>();
+            dispatchProps.put("projectId", Map.of(
+                    "type", "string",
+                    "description", "用户明确指定或选择的目标工作区 ID（来自 list_workspaces，也兼容工作区名称）"
+            ));
+            dispatchProps.put("prompt", Map.of(
+                    "type", "string",
+                    "description", "给 Coding Agent 的清晰完整任务描述"
+            ));
+            dispatchProps.put("title", Map.of(
+                    "type", "string",
+                    "description", "可选，简短任务标题"
+            ));
+            dispatchProps.put("runtime", Map.of(
+                    "type", "string",
+                    "enum", List.of("codex", "dsh"),
+                    "description", "可选，执行引擎（默认 codex）"
+            ));
+
+            defs.add(new BotLlmService.ToolDefinition(
+                    "dispatch_coding_task",
+                    "将需要修改代码、排查仓库、执行命令、操作文件/浏览器或长程执行的任务指派给后台 Coding Agent。重要：必须先确认目标工作区；如果用户未明确指定工作区，禁止猜测或默认挑选，必须先调用 list_workspaces 列出用户可访问的工作区并反问用户选择。",
+                    Map.of(
+                            "type", "object",
+                            "properties", dispatchProps,
+                            "required", List.of("projectId", "prompt"),
+                            "additionalProperties", false
+                    )
+            ));
+        }
 
         return defs;
     }
@@ -160,6 +196,7 @@ public class BotToolService {
                 case "memory_update" -> handleMemoryUpdate(userId, args, label);
                 case "memory_forget" -> handleMemoryForget(userId, args, label);
                 case "list_workspaces" -> handleListWorkspaces(userId, label);
+                case "dispatch_coding_task" -> handleDispatchCodingTask(userId, args, label);
                 default -> errorResult(name, label, "未知工具: " + name);
             };
         } catch (Exception ex) {
@@ -251,12 +288,10 @@ public class BotToolService {
     private BotLlmService.ToolExecutionResult handleListWorkspaces(String userId, String label) throws Exception {
         List<Map<String, Object>> list = new ArrayList<>();
         List<BotPersonaSupport.QuickReply> quickReplies = new ArrayList<>();
-        for (WorkspaceModels.Project p : appStore.listProjects()) {
-            if (p.ownerId() == null || p.ownerId().equals(userId)) {
-                list.add(Map.of("id", p.id(), "name", p.name()));
-                if (quickReplies.size() < 8) {
-                    quickReplies.add(new BotPersonaSupport.QuickReply(p.name(), "就在「" + p.name() + "」工作区执行吧"));
-                }
+        for (WorkspaceModels.Project p : codingBridge.listWorkspaces(userId)) {
+            list.add(Map.of("id", p.id(), "name", p.name()));
+            if (quickReplies.size() < 8) {
+                quickReplies.add(new BotPersonaSupport.QuickReply(p.name(), "就在「" + p.name() + "」工作区执行吧"));
             }
         }
         return new BotLlmService.ToolExecutionResult(
@@ -264,6 +299,35 @@ public class BotToolService {
                 new BotLlmService.ToolTrace("list_workspaces", label, "共 " + list.size() + " 个工作区", true),
                 false,
                 quickReplies
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleDispatchCodingTask(String userId, JsonNode args, String label) throws Exception {
+        String projectId = textArg(args, "projectId");
+        String prompt = textArg(args, "prompt");
+        String title = textArg(args, "title");
+        String runtime = textArg(args, "runtime");
+        if (projectId == null || prompt == null) {
+            return errorResult("dispatch_coding_task", label, "缺少工作区 ID 或任务说明；如未指定工作区，请先调用 list_workspaces 询问用户");
+        }
+
+        BotCodingBridgeService.DispatchedTaskRef task = codingBridge.dispatchTask(
+                userId,
+                projectId,
+                prompt,
+                title,
+                runtime
+        );
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("dispatched", true);
+        payload.put("task", task);
+        payload.put("note", "任务已在后台启动，执行完成后会自动推送结果到本对话流。");
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(payload),
+                new BotLlmService.ToolTrace("dispatch_coding_task", label, "已在「" + task.projectName() + "」启动：" + task.title(), true),
+                false,
+                List.of(),
+                task
         );
     }
 

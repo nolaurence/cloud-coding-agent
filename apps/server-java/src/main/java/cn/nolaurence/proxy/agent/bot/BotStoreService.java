@@ -121,19 +121,18 @@ public class BotStoreService {
         return conv;
     }
 
-    public BotConversationEntity commitCompaction(String userId, List<String> removedIds, long compactedAt) {
+    /**
+     * 非破坏性 48h 压缩提交：保留 bot_messages 原文供用户回看，仅推进 compactedUntilAt 水位线并记录归档统计。
+     */
+    public BotConversationEntity commitCompaction(String userId, int compactedCountDelta, long compactedUntilAt, long compactedAt) {
         BotConversationEntity conv = getOrCreateConversation(userId);
-        if (removedIds == null || removedIds.isEmpty()) {
+        if (compactedCountDelta <= 0) {
             return conv;
         }
-        int batchSize = 200;
-        int deleted = 0;
-        for (int i = 0; i < removedIds.size(); i += batchSize) {
-            List<String> batch = removedIds.subList(i, Math.min(removedIds.size(), i + batchSize));
-            deleted += messageMapper.deleteByIds(batch);
-        }
-        conv.setCompactedCount(conv.getCompactedCount() + deleted);
+        conv.setCompactedCount(conv.getCompactedCount() + compactedCountDelta);
         conv.setLastCompactedAt(compactedAt);
+        Long prevWatermark = conv.getCompactedUntilAt();
+        conv.setCompactedUntilAt(prevWatermark == null ? compactedUntilAt : Math.max(prevWatermark, compactedUntilAt));
         conv.setUpdatedAt(Math.max(conv.getUpdatedAt(), compactedAt));
         conversationMapper.upsert(conv);
         return conv;
@@ -179,6 +178,7 @@ public class BotStoreService {
         conv.setSummary("");
         conv.setCompactedCount(0);
         conv.setLastCompactedAt(null);
+        conv.setCompactedUntilAt(null);
         conv.setUpdatedAt(System.currentTimeMillis());
         conversationMapper.upsert(conv);
         return conv;
@@ -186,7 +186,16 @@ public class BotStoreService {
 
     public BotConversationEntity clearMessages(String userId, boolean includeMemory) {
         messageMapper.deleteByUserId(userId);
-        return includeMemory ? clearMemory(userId) : getOrCreateConversation(userId);
+        if (includeMemory) {
+            return clearMemory(userId);
+        }
+        BotConversationEntity conv = getOrCreateConversation(userId);
+        if (conv.getCompactedUntilAt() != null) {
+            conv.setCompactedUntilAt(null);
+            conv.setUpdatedAt(System.currentTimeMillis());
+            conversationMapper.upsert(conv);
+        }
+        return conv;
     }
 
     public List<BotMessageDto> listMessages(String userId) {
@@ -202,13 +211,25 @@ public class BotStoreService {
     }
 
     public List<BotMessageDto> listExpiredMessages(String userId, long cutoffMs) {
+        BotConversationEntity conv = conversationMapper.selectByUserId(userId);
+        Long watermark = conv != null ? conv.getCompactedUntilAt() : null;
+        if (watermark != null) {
+            if (watermark >= cutoffMs) {
+                return List.of();
+            }
+            return messageMapper.selectUncompactedExpiredByUserId(userId, watermark, cutoffMs).stream()
+                    .map(this::toMessageDto)
+                    .toList();
+        }
         return messageMapper.selectExpiredByUserId(userId, cutoffMs).stream()
                 .map(this::toMessageDto)
                 .toList();
     }
 
     public List<String> listUsersWithExpiredMessages(long cutoffMs) {
-        return messageMapper.selectUsersWithExpiredMessages(cutoffMs);
+        return messageMapper.selectUsersWithExpiredMessages(cutoffMs).stream()
+                .filter(uid -> !listExpiredMessages(uid, cutoffMs).isEmpty())
+                .toList();
     }
 
     public BotMessageDto appendMessage(String userId, String role, String content, String reasoning, String modelLabel, Object meta) {

@@ -133,6 +133,7 @@ export function registerBotRoutes(
       summary: conversation.summary,
       compactedCount: conversation.compactedCount,
       lastCompactedAt: conversation.lastCompactedAt,
+      compactedUntilAt: conversation.compactedUntilAt,
       retentionHours: BOT_MESSAGE_RETENTION_HOURS,
       model: resolved
         ? { providerId: resolved.provider.id, modelId: resolved.modelId }
@@ -381,6 +382,7 @@ export function registerBotRoutes(
       summary: updated.summary,
       compactedCount: updated.compactedCount,
       lastCompactedAt: updated.lastCompactedAt,
+      compactedUntilAt: updated.compactedUntilAt,
     };
   });
 
@@ -401,6 +403,7 @@ export function registerBotRoutes(
       summary: updated.summary,
       compactedCount: updated.compactedCount,
       lastCompactedAt: updated.lastCompactedAt,
+      compactedUntilAt: updated.compactedUntilAt,
     };
   });
 
@@ -582,6 +585,7 @@ export function registerBotRoutes(
         summary: conversation.summary,
         compactedCount: conversation.compactedCount,
         lastCompactedAt: conversation.lastCompactedAt,
+        compactedUntilAt: conversation.compactedUntilAt,
         compactedNow: compaction.compactedCount,
       });
 
@@ -611,6 +615,7 @@ export function registerBotRoutes(
           mem0Active: mem0Cfg.active,
           mem0Memories,
           persona: conversation.persona,
+          compactedUntilAt: conversation.compactedUntilAt,
         });
         const turn = await runBotToolLoop(
           target,

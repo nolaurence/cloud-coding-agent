@@ -13,6 +13,8 @@ public class BotConversationEntity {
     private long compactedCount;
     @Entity.Column("last_compacted_at")
     private Long lastCompactedAt;
+    @Entity.Column("compacted_until_at")
+    private Long compactedUntilAt;
     @Entity.Column("model_provider_id")
     private String modelProviderId;
     @Entity.Column("model_id")
@@ -37,6 +39,8 @@ public class BotConversationEntity {
     public void setCompactedCount(long compactedCount) { this.compactedCount = compactedCount; }
     public Long getLastCompactedAt() { return lastCompactedAt; }
     public void setLastCompactedAt(Long lastCompactedAt) { this.lastCompactedAt = lastCompactedAt; }
+    public Long getCompactedUntilAt() { return compactedUntilAt; }
+    public void setCompactedUntilAt(Long compactedUntilAt) { this.compactedUntilAt = compactedUntilAt; }
     public String getModelProviderId() { return modelProviderId; }
     public void setModelProviderId(String modelProviderId) { this.modelProviderId = modelProviderId; }
     public String getModelId() { return modelId; }

@@ -192,11 +192,14 @@ export function buildLlmMessages(
     mem0Active?: boolean;
     mem0Memories?: readonly Mem0Record[];
     persona?: BotPersonaConfig;
+    compactedUntilAt?: number | null;
   } = {},
 ): BotLlmMessage[] {
+  const watermark = options.compactedUntilAt ?? Number.NEGATIVE_INFINITY;
+  const uncompacted = activeMessages.filter((msg) => msg.createdAt > watermark);
   const selected: BotLlmMessage[] = [];
   let charBudget = MAX_CONTEXT_CHARS;
-  const recent = activeMessages.slice(-MAX_CONTEXT_MESSAGES);
+  const recent = uncompacted.slice(-MAX_CONTEXT_MESSAGES);
 
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const msg = recent[i]!;

@@ -246,23 +246,29 @@ function ToolTraceRow({ tools }: { tools: readonly BotToolTrace[] }) {
   );
 }
 
-function DispatchedTaskPills({ tasks }: { tasks: readonly BotDispatchedTaskRef[] }) {
+function resolveTaskStatusVisual(status: BotDispatchedTaskRef["status"]) {
+  if (status === "completed") {
+    return { dotClass: "bg-emerald-500", statusText: "已完成" };
+  }
+  if (status === "failed") {
+    return { dotClass: "bg-red-500", statusText: "失败" };
+  }
+  return { dotClass: "bg-[var(--bt-accent)] animate-pulse", statusText: "后台运行中" };
+}
+
+function DispatchedTaskPills({
+  tasks,
+  statusOverrides,
+}: {
+  tasks: readonly BotDispatchedTaskRef[];
+  statusOverrides?: ReadonlyMap<string, BotDispatchedTaskRef["status"]>;
+}) {
   if (tasks.length === 0) return null;
   return (
     <div className="mt-2 flex flex-wrap gap-1.5">
       {tasks.map((task) => {
-        const dotClass =
-          task.status === "completed"
-            ? "bg-emerald-500"
-            : task.status === "failed"
-              ? "bg-red-500"
-              : "bg-[var(--bt-accent)] animate-pulse";
-        const statusText =
-          task.status === "completed"
-            ? "已完成"
-            : task.status === "failed"
-              ? "失败"
-              : "后台运行中";
+        const effectiveStatus = statusOverrides?.get(task.threadId) ?? task.status;
+        const { dotClass, statusText } = resolveTaskStatusVisual(effectiveStatus);
         return (
           <Link
             key={task.threadId}
@@ -278,6 +284,57 @@ function DispatchedTaskPills({ tasks }: { tasks: readonly BotDispatchedTaskRef[]
         );
       })}
     </div>
+  );
+}
+
+function TaskDispatchedCard({
+  task,
+  content,
+  statusOverride,
+}: {
+  task: BotDispatchedTaskRef;
+  content: string;
+  statusOverride?: BotDispatchedTaskRef["status"];
+}) {
+  const effectiveStatus = statusOverride ?? task.status;
+  const { dotClass, statusText } = resolveTaskStatusVisual(effectiveStatus);
+  const paragraphs = content
+    .split(/\n{2,}/)
+    .map((p) => p.trim())
+    .filter(Boolean);
+  const detailText = paragraphs.length > 1 ? paragraphs.slice(1).join(" ") : "";
+
+  return (
+    <Link
+      to={task.link}
+      className="dsb-detail-card group/card block w-full max-w-[440px] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--bt-accent)]/40 hover:bg-[var(--bt-hover)]"
+    >
+      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+        <div className="flex min-w-0 items-center gap-1.5 text-[var(--bt-ink-3)]">
+          <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
+          <span className="shrink-0 font-medium text-[var(--bt-ink-2)]">{statusText}</span>
+          <span>·</span>
+          <span className="truncate">[{task.projectName}]</span>
+          {task.runtime && (
+            <span className="rounded bg-[var(--bt-hover)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--bt-ink-3)]">
+              {task.runtime}
+            </span>
+          )}
+        </div>
+        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--bt-accent)]">
+          <span>进入对话</span>
+          <ExternalLink className="size-3 transition-transform group-hover/card:translate-x-0.5" />
+        </span>
+      </div>
+      <div className="mt-1.5 text-[13.5px] leading-5 font-medium text-[var(--bt-ink)]">
+        {task.title}
+      </div>
+      {detailText && (
+        <div className="mt-1 line-clamp-2 text-[12.5px] leading-[18px] text-[var(--bt-ink-2)]">
+          {detailText}
+        </div>
+      )}
+    </Link>
   );
 }
 
@@ -327,6 +384,7 @@ export function BotPage() {
   const [summary, setSummary] = useState("");
   const [compactedCount, setCompactedCount] = useState(0);
   const [lastCompactedAt, setLastCompactedAt] = useState<number | null>(null);
+  const [compactedUntilAt, setCompactedUntilAt] = useState<number | null>(null);
   const [retentionHours, setRetentionHours] = useState(48);
   const [models, setModels] = useState<BotModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<BotModelSelection | null>(null);
@@ -419,6 +477,7 @@ export function BotPage() {
       setSummary(snapshot.summary);
       setCompactedCount(snapshot.compactedCount);
       setLastCompactedAt(snapshot.lastCompactedAt);
+      setCompactedUntilAt(snapshot.compactedUntilAt ?? null);
       setRetentionHours(snapshot.retentionHours);
       setModels(snapshot.models);
       setSelectedModel(snapshot.model);
@@ -588,16 +647,14 @@ export function BotPage() {
             setSummary(init.summary);
             setCompactedCount(init.compactedCount);
             setLastCompactedAt(init.lastCompactedAt);
+            if (init.compactedUntilAt !== undefined) {
+              setCompactedUntilAt(init.compactedUntilAt ?? null);
+            }
             if (init.memoryStats) setMemoryStats(init.memoryStats);
             if (init.compactedNow > 0) flashMemoryUpdated();
-            setMessages((prev) => {
-              const cutoff = Date.now() - retentionHours * 60 * 60 * 1000;
-              const pruned =
-                init.compactedNow > 0
-                  ? prev.filter((item) => item.id === optimisticId || item.createdAt > cutoff)
-                  : prev;
-              return pruned.map((item) => (item.id === optimisticId ? init.userMessage : item));
-            });
+            setMessages((prev) =>
+              prev.map((item) => (item.id === optimisticId ? init.userMessage : item)),
+            );
           },
           onReasoning: (delta) => {
             setStreamingReasoning((prev) => prev + delta);
@@ -700,6 +757,7 @@ export function BotPage() {
         setSummary(res.summary);
         setCompactedCount(res.compactedCount);
         setLastCompactedAt(res.lastCompactedAt);
+        setCompactedUntilAt(res.compactedUntilAt ?? null);
         setMemoryItems([]);
         setMemoryEpisodes([]);
         if (res.memoryStats) {
@@ -714,6 +772,7 @@ export function BotPage() {
         setSummary(res.summary);
         setCompactedCount(res.compactedCount);
         setLastCompactedAt(res.lastCompactedAt);
+        setCompactedUntilAt(res.compactedUntilAt ?? null);
       }
       setClearDialog(null);
     } catch (err) {
@@ -799,6 +858,9 @@ export function BotPage() {
     try {
       const res = await consolidateBotMemories();
       setMemoryStats(res.stats);
+      if (typeof res.compactedCount === "number") setCompactedCount(res.compactedCount);
+      if (res.lastCompactedAt !== undefined) setLastCompactedAt(res.lastCompactedAt ?? null);
+      if (res.compactedUntilAt !== undefined) setCompactedUntilAt(res.compactedUntilAt ?? null);
       const { added, updated, invalidated, processedMessages, error: cErr } = res.consolidation;
       if (cErr) {
         setMemoryError(`整理失败：${cErr}`);
@@ -923,12 +985,67 @@ export function BotPage() {
   const currentModelValue = modelKey(selectedModel);
   const hasMemory =
     memoryStats.activeCount > 0 || memoryStats.episodeCount > 0 || Boolean(summary.trim());
+  const hasStructuredMemory = memoryStats.activeCount > 0 || memoryStats.episodeCount > 0;
   const activeCronCount = crons.filter((c) => c.enabled).length;
+
+  const compactedBoundaryIndex = useMemo(() => {
+    if (compactedUntilAt == null || messages.length === 0) return -1;
+    let lastIdx = -1;
+    for (let i = 0; i < messages.length; i += 1) {
+      if (messages[i]!.createdAt <= compactedUntilAt) {
+        lastIdx = i;
+      } else {
+        break;
+      }
+    }
+    return lastIdx;
+  }, [messages, compactedUntilAt]);
+
+  const showTopCompactedDivider =
+    compactedBoundaryIndex === -1 && compactedCount > 0 && messages.length > 0;
+
+  const { dispatchedCardThreadIds, latestTaskStatusByThreadId } = useMemo(() => {
+    const dispatchedIds = new Set<string>();
+    const statusMap = new Map<string, BotDispatchedTaskRef["status"]>();
+    for (const msg of messages) {
+      const tasks = msg.meta?.tasks;
+      if (!tasks || tasks.length === 0) continue;
+      if (msg.meta?.kind === "task_dispatched") {
+        for (const t of tasks) {
+          dispatchedIds.add(t.threadId);
+          if (!statusMap.has(t.threadId)) statusMap.set(t.threadId, t.status);
+        }
+      } else if (msg.meta?.kind === "task_result") {
+        for (const t of tasks) {
+          statusMap.set(t.threadId, t.status);
+        }
+      }
+    }
+    return {
+      dispatchedCardThreadIds: dispatchedIds,
+      latestTaskStatusByThreadId: statusMap,
+    };
+  }, [messages]);
+
+  const pendingLiveTasks = useMemo(
+    () => liveTasks.filter((task) => !dispatchedCardThreadIds.has(task.threadId)),
+    [liveTasks, dispatchedCardThreadIds],
+  );
+
+  const lastMessageIsNormalAssistant = useMemo(() => {
+    const last = messages.at(-1);
+    if (!last || last.role !== "assistant") return false;
+    const kind = last.meta?.kind;
+    return kind !== "cron" && kind !== "task_dispatched" && kind !== "task_result";
+  }, [messages]);
 
   const messageRows = useMemo(() => {
     const isSpecialKind = (m: BotMessage) =>
-      m.meta?.kind === "cron" || m.meta?.kind === "task_result";
-    const sameAssistantBurst = (a: BotMessage, b: BotMessage, bShowTime: boolean) => {
+      m.meta?.kind === "cron" ||
+      m.meta?.kind === "task_dispatched" ||
+      m.meta?.kind === "task_result";
+    const sameAssistantBurst = (a: BotMessage, b: BotMessage, bShowTime: boolean, aIdx: number) => {
+      if (aIdx === compactedBoundaryIndex) return false;
       if (bShowTime || a.role !== "assistant" || b.role !== "assistant") return false;
       if (isSpecialKind(a) || isSpecialKind(b)) return false;
       if (a.meta?.turnId && b.meta?.turnId) {
@@ -950,12 +1067,34 @@ export function BotPage() {
       const prev = idx > 0 ? messages[idx - 1] : undefined;
       const next = idx + 1 < messages.length ? messages[idx + 1] : undefined;
       const showTime = showTimes[idx]!;
-      const groupedWithPrev = Boolean(prev && sameAssistantBurst(prev, msg, showTime));
-      const groupedWithNext = Boolean(next && sameAssistantBurst(msg, next, showTimes[idx + 1]!));
+      const groupedWithPrev = Boolean(prev && sameAssistantBurst(prev, msg, showTime, idx - 1));
+      const groupedWithNext = Boolean(next && sameAssistantBurst(msg, next, showTimes[idx + 1]!, idx));
       const isLastMessage = idx === messages.length - 1;
-      return { msg, showTime, groupedWithPrev, groupedWithNext, isLastMessage };
+      const showCompactedDividerAfter = idx === compactedBoundaryIndex;
+      return {
+        msg,
+        showTime,
+        groupedWithPrev,
+        groupedWithNext,
+        isLastMessage,
+        showCompactedDividerAfter,
+      };
     });
-  }, [messages]);
+  }, [messages, compactedBoundaryIndex]);
+
+  const renderCompactedDivider = () => (
+    <div className="my-4 flex items-center gap-3 select-none">
+      <div className="h-px flex-1 bg-[var(--bt-line)]" />
+      <button
+        type="button"
+        onClick={() => openDrawerSection("memory")}
+        className="inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11.5px] text-[var(--bt-ink-3)] transition-colors hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink-2)]"
+      >
+        <span>以上消息已压缩</span>
+      </button>
+      <div className="h-px flex-1 bg-[var(--bt-line)]" />
+    </div>
+  );
 
   return (
     <div className="dsb-root relative flex h-full min-h-0 w-full overflow-hidden">
@@ -1015,8 +1154,8 @@ export function BotPage() {
               </div>
             ) : (
               <>
-                {/* 48h 压缩事件居中提示 */}
-                {hasMemory && (
+                {/* 长期记忆快捷入口（仅在有结构化记忆/归档时展示） */}
+                {hasStructuredMemory && (
                   <div className="mb-2 flex justify-center py-1">
                     <button
                       type="button"
@@ -1027,12 +1166,14 @@ export function BotPage() {
                       <span>
                         {memoryStats.activeCount > 0
                           ? `已沉淀 ${memoryStats.activeCount} 条长期记忆${memoryStats.episodeCount > 0 ? ` · ${memoryStats.episodeCount} 段历史归档` : ""}`
-                          : `已自动压缩 ${compactedCount} 条 ${retentionHours} 小时前的对话`}
+                          : `已归档 ${memoryStats.episodeCount} 段历史对话`}
                       </span>
                       <ChevronRight className="size-3" />
                     </button>
                   </div>
                 )}
+
+                {showTopCompactedDivider && renderCompactedDivider()}
 
                 {/* 空流时展示简洁的 IM 双气泡开场 */}
                 {messages.length === 0 && !streaming && (
@@ -1087,7 +1228,17 @@ export function BotPage() {
 
                 {/* 历史消息流 */}
                 {messageRows.map(
-                  ({ msg, showTime, groupedWithPrev, groupedWithNext, isLastMessage }, idx) => {
+                  (
+                    {
+                      msg,
+                      showTime,
+                      groupedWithPrev,
+                      groupedWithNext,
+                      isLastMessage,
+                      showCompactedDividerAfter,
+                    },
+                    idx,
+                  ) => {
                     const bubbleRadiusClass =
                       groupedWithPrev && groupedWithNext
                         ? "dsb-bot-bubble-mid"
@@ -1119,11 +1270,17 @@ export function BotPage() {
                           </div>
                         ) : (
                           <div className="group flex flex-col items-start">
-                            {/* 定时任务 / 任务回调来源标签 */}
+                            {/* 定时任务 / 任务派发 / 任务回调来源标签 */}
                             {msg.meta?.kind === "cron" && msg.meta.cron && (
                               <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
                                 <Clock className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
                                 <span>定时推送 · {msg.meta.cron.jobName}</span>
+                              </div>
+                            )}
+                            {msg.meta?.kind === "task_dispatched" && (
+                              <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                                <Terminal className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
+                                <span>已提交 Coding Agent 任务</span>
                               </div>
                             )}
                             {msg.meta?.kind === "task_result" && (
@@ -1133,32 +1290,61 @@ export function BotPage() {
                               </div>
                             )}
 
-                            {msg.meta?.tools && msg.meta.tools.length > 0 && (
-                              <ToolTraceRow tools={msg.meta.tools} />
-                            )}
-                            {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
-
-                            <div className="flex max-w-[84%] items-end gap-1.5">
-                              <div className={cn("dsb-bot-bubble min-w-0", bubbleRadiusClass)}>
-                                <Markdown>{msg.content}</Markdown>
+                            {msg.meta?.kind === "task_dispatched" &&
+                            msg.meta.tasks &&
+                            msg.meta.tasks.length > 0 ? (
+                              <div className="flex w-full flex-col gap-1.5">
+                                {msg.meta.tasks.map((task) => (
+                                  <TaskDispatchedCard
+                                    key={task.threadId}
+                                    task={task}
+                                    content={msg.content}
+                                    statusOverride={latestTaskStatusByThreadId.get(task.threadId)}
+                                  />
+                                ))}
                               </div>
-                              <button
-                                type="button"
-                                aria-label="复制回复"
-                                title="复制回复"
-                                onClick={() => void handleCopy(msg.id, msg.content)}
-                                className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
-                              >
-                                {copiedId === msg.id ? (
-                                  <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
-                                ) : (
-                                  <Copy className="size-3.5" strokeWidth={1.8} />
+                            ) : (
+                              <>
+                                {msg.meta?.tools && msg.meta.tools.length > 0 && (
+                                  <ToolTraceRow tools={msg.meta.tools} />
                                 )}
-                              </button>
-                            </div>
+                                {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
 
-                            {msg.meta?.tasks && msg.meta.tasks.length > 0 && (
-                              <DispatchedTaskPills tasks={msg.meta.tasks} />
+                                <div className="flex max-w-[84%] items-end gap-1.5">
+                                  <div className={cn("dsb-bot-bubble min-w-0", bubbleRadiusClass)}>
+                                    <Markdown>{msg.content}</Markdown>
+                                  </div>
+                                  <button
+                                    type="button"
+                                    aria-label="复制回复"
+                                    title="复制回复"
+                                    onClick={() => void handleCopy(msg.id, msg.content)}
+                                    className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
+                                  >
+                                    {copiedId === msg.id ? (
+                                      <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
+                                    ) : (
+                                      <Copy className="size-3.5" strokeWidth={1.8} />
+                                    )}
+                                  </button>
+                                </div>
+
+                                {(() => {
+                                  const rawTasks = msg.meta?.tasks ?? [];
+                                  const visibleTasks =
+                                    msg.meta?.kind === "task_result"
+                                      ? rawTasks
+                                      : rawTasks.filter(
+                                          (t) => !dispatchedCardThreadIds.has(t.threadId),
+                                        );
+                                  return visibleTasks.length > 0 ? (
+                                    <DispatchedTaskPills
+                                      tasks={visibleTasks}
+                                      statusOverrides={latestTaskStatusByThreadId}
+                                    />
+                                  ) : null;
+                                })()}
+                              </>
                             )}
 
                             {isLastMessage &&
@@ -1173,6 +1359,8 @@ export function BotPage() {
                               )}
                           </div>
                         )}
+
+                        {showCompactedDividerAfter && renderCompactedDivider()}
                       </div>
                     );
                   },
@@ -1183,7 +1371,7 @@ export function BotPage() {
                   <div
                     className={cn(
                       "flex flex-col items-start",
-                      messages.at(-1)?.role === "assistant" ? "mt-1" : "mt-3",
+                      lastMessageIsNormalAssistant ? "mt-1" : "mt-3",
                     )}
                   >
                     {liveTools.length > 0 && (
@@ -1214,7 +1402,7 @@ export function BotPage() {
                       <div
                         className={cn(
                           "dsb-bot-bubble max-w-[84%]",
-                          messages.at(-1)?.role === "assistant" ? "dsb-bot-bubble-bot" : "",
+                          lastMessageIsNormalAssistant ? "dsb-bot-bubble-bot" : "",
                         )}
                       >
                         <Markdown>{streamingContent}</Markdown>
@@ -1229,7 +1417,12 @@ export function BotPage() {
                         <span className="dsb-typing-dot size-1.5 rounded-full bg-[var(--bt-ink-2)]" />
                       </div>
                     ) : null}
-                    {liveTasks.length > 0 && <DispatchedTaskPills tasks={liveTasks} />}
+                    {pendingLiveTasks.length > 0 && (
+                      <DispatchedTaskPills
+                        tasks={pendingLiveTasks}
+                        statusOverrides={latestTaskStatusByThreadId}
+                      />
+                    )}
                   </div>
                 )}
               </>
@@ -1583,11 +1776,11 @@ export function BotPage() {
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">状态</div>
                   <div className="space-y-2.5 text-[13px]">
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--bt-ink-2)]">活跃消息</span>
+                      <span className="text-[var(--bt-ink-2)]">对话消息</span>
                       <span className="tabular-nums text-[var(--bt-ink)]">{messages.length} 条</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
-                      <span className="text-[var(--bt-ink-2)]">保留窗口</span>
+                      <span className="text-[var(--bt-ink-2)]">上下文窗口</span>
                       <span className="text-[var(--bt-ink)]">{retentionHours} 小时</span>
                     </div>
                     <div className="flex items-center justify-between gap-2">
@@ -1609,7 +1802,7 @@ export function BotPage() {
                     onClick={() => setClearDialog("messages")}
                     className="flex w-full items-center justify-between rounded-[10px] px-2.5 py-2 text-[13px] text-[var(--bt-danger)] transition-colors hover:bg-[var(--bt-hover)] disabled:opacity-40"
                   >
-                    <span>清空当前活跃消息</span>
+                    <span>清空对话消息</span>
                     <Trash2 className="size-3.5" strokeWidth={1.8} />
                   </button>
                 </section>
@@ -1835,9 +2028,9 @@ export function BotPage() {
         title={clearDialog === "memory" ? "清除长期记忆？" : "清空当前对话消息？"}
         description={
           clearDialog === "memory"
-            ? "将清空所有结构化长期记忆、历史情节归档及早期摘要，当前 48 小时内的活跃消息会保留。"
+            ? "将清空所有结构化长期记忆、历史情节归档及早期摘要，对话流中的历史消息会保留。"
             : hasMemory
-              ? "将清空当前活跃消息，已沉淀的长期记忆与历史归档会保留。"
+              ? "将清空当前个人对话流中的所有消息，已沉淀的长期记忆与历史归档会保留。"
               : "将清空当前个人对话流中的所有消息，此操作不可恢复。"
         }
         confirmLabel={clearing ? "处理中…" : "确认清空"}

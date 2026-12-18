@@ -148,6 +148,7 @@ async function runUserCompaction(
       compactedCount: 0,
       summary: current.summary,
       lastCompactedAt: current.lastCompactedAt,
+      compactedUntilAt: current.compactedUntilAt,
       totalCompactedCount: current.compactedCount,
       usedFallback: false,
     };
@@ -179,9 +180,11 @@ async function runUserCompaction(
     nextSummary = buildFallbackSummary(current.summary, expired);
   }
 
+  const lastExpiredTs = expired[expired.length - 1]!.createdAt;
   const updated = await storeInstance.commitCompaction(userId, {
     summary: nextSummary,
-    removedMessageIds: expired.map((msg) => msg.id),
+    compactedCount: expired.length,
+    compactedUntilAt: lastExpiredTs,
     compactedAt: now,
   });
 
@@ -189,6 +192,7 @@ async function runUserCompaction(
     compactedCount: expired.length,
     summary: updated.summary,
     lastCompactedAt: updated.lastCompactedAt,
+    compactedUntilAt: updated.compactedUntilAt,
     totalCompactedCount: updated.compactedCount,
     usedFallback,
   };

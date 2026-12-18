@@ -32,6 +32,15 @@ public interface BotMessageMapper extends AppBaseMapper<BotMessageEntity, String
                 .list();
     }
 
+    default List<BotMessageEntity> selectUncompactedExpiredByUserId(String userId, long afterMs, long cutoffMs) {
+        return wrapper()
+                .eq(BotMessageEntity::getUserId, userId)
+                .gt(BotMessageEntity::getCreatedAt, afterMs)
+                .le(BotMessageEntity::getCreatedAt, cutoffMs)
+                .orderByAsc(BotMessageEntity::getCreatedAt, BotMessageEntity::getId)
+                .list();
+    }
+
     default List<String> selectUsersWithExpiredMessages(long cutoffMs) {
         return wrapper()
                 .distinct()

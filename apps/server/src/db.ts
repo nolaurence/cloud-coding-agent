@@ -95,6 +95,7 @@ const MYSQL_CREATE_TABLES = [
     summary MEDIUMTEXT NOT NULL,
     compacted_count BIGINT NOT NULL DEFAULT 0,
     last_compacted_at BIGINT NULL,
+    compacted_until_at BIGINT NULL,
     model_provider_id VARCHAR(191) NULL,
     model_id VARCHAR(191) NULL,
     persona MEDIUMTEXT NULL,
@@ -189,6 +190,7 @@ const SQLITE_CREATE_TABLES = `
     summary TEXT NOT NULL DEFAULT '',
     compacted_count INTEGER NOT NULL DEFAULT 0,
     last_compacted_at INTEGER NULL,
+    compacted_until_at INTEGER NULL,
     model_provider_id TEXT NULL,
     model_id TEXT NULL,
     persona TEXT NULL,
@@ -326,6 +328,12 @@ async function initMysql(connectionString: string): Promise<void> {
     if (botConvPersonaColumns.length === 0) {
       await candidate.query("ALTER TABLE bot_conversations ADD COLUMN persona MEDIUMTEXT NULL");
     }
+    const [botConvWatermarkColumns] = await candidate.query<RowDataPacket[]>(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bot_conversations' AND COLUMN_NAME = 'compacted_until_at'",
+    );
+    if (botConvWatermarkColumns.length === 0) {
+      await candidate.query("ALTER TABLE bot_conversations ADD COLUMN compacted_until_at BIGINT NULL");
+    }
   } catch (err) {
     await candidate.end();
     throw err;
@@ -364,6 +372,9 @@ function initSqlite(filename: string): void {
     }>;
     if (!botConvColumns.some((column) => column.name === "persona")) {
       candidate.exec("ALTER TABLE bot_conversations ADD COLUMN persona TEXT NULL");
+    }
+    if (!botConvColumns.some((column) => column.name === "compacted_until_at")) {
+      candidate.exec("ALTER TABLE bot_conversations ADD COLUMN compacted_until_at INTEGER NULL");
     }
   } catch (err) {
     candidate.close();

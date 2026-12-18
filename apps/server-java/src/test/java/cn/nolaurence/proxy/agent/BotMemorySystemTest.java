@@ -197,7 +197,7 @@ class BotMemorySystemTest {
     }
 
     @Test
-    void fortyEightHourCompactionCreatesEpisodeAndDeletesExpiredMessages() {
+    void fortyEightHourCompactionPreservesMessagesAndAdvancesWatermark() {
         String userId = "comp-u-" + UUID.randomUUID();
         long now = System.currentTimeMillis();
         long oldTs = now - (BotStoreService.BOT_MESSAGE_RETENTION_MS + 3600_000L);
@@ -228,16 +228,28 @@ class BotMemorySystemTest {
         assertThat(compaction.episode().messageCount()).isEqualTo(2);
         assertThat(compaction.episode().summary()).contains("周五发布 2.0 版本");
 
-        // 过期消息已清理，活跃消息保留
-        var remaining = botStore.listMessages(userId);
-        assertThat(remaining).extracting(BotStoreService.BotMessageDto::id).containsExactly(recent.id());
+        // 48h 压缩不删除对话流原文，用户仍可向上翻看完整历史消息
+        var allMessages = botStore.listMessages(userId);
+        assertThat(allMessages).extracting(BotStoreService.BotMessageDto::id)
+                .containsExactly(old1.getId(), old2.getId(), recent.id());
+
+        // 水位线已推进到最后一条被压缩消息的时间戳，重复执行不会重复压缩
+        BotConversationEntity conv = botStore.getOrCreateConversation(userId);
+        assertThat(conv.getCompactedCount()).isEqualTo(2L);
+        assertThat(conv.getCompactedUntilAt()).isEqualTo(old2.getCreatedAt());
+
+        var secondRun = consolidationService.compactExpiredMessages(userId, now, BotStoreService.BOT_MESSAGE_RETENTION_MS);
+        assertThat(secondRun.compactedCount()).isEqualTo(0);
+        assertThat(botStore.listUsersWithExpiredMessages(now - BotStoreService.BOT_MESSAGE_RETENTION_MS))
+                .doesNotContain(userId);
+
+        // 模型工作上下文仅保留水位线之后的未压缩消息
+        var workingContext = BotLlmService.selectWorkingContextMessages(allMessages, conv.getCompactedUntilAt());
+        assertThat(workingContext).extracting(BotStoreService.BotMessageDto::id).containsExactly(recent.id());
 
         // L3 情节归档可检索
         var episodes = memoryService.searchEpisodes(userId, "Flyway 发版", 5);
         assertThat(episodes).hasSize(1);
-
-        BotConversationEntity conv = botStore.getOrCreateConversation(userId);
-        assertThat(conv.getCompactedCount()).isEqualTo(2L);
     }
 
     @Test

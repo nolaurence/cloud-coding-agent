@@ -213,13 +213,12 @@ public class BotMemoryConsolidationService {
                 );
             }
 
-            List<String> expiredIds = expired.stream().map(BotStoreService.BotMessageDto::id).toList();
-            botStore.commitCompaction(userId, expiredIds, nowMs);
             long lastExpiredTs = expired.get(expired.size() - 1).createdAt();
+            botStore.commitCompaction(userId, expired.size(), lastExpiredTs, nowMs);
             botStore.updateLastExtractedMsgAt(userId, lastExpiredTs);
             memoryService.publishMemoryUpdated(userId);
 
-            return new CompactionResult(expiredIds.size(), episode, consolidation, usedFallback);
+            return new CompactionResult(expired.size(), episode, consolidation, usedFallback);
         }
     }
 

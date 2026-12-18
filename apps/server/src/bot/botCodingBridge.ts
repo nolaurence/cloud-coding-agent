@@ -136,9 +136,13 @@ export function createBotCodingBridge(options: {
     },
 
     async dispatchTask(input: DispatchCodingTaskInput): Promise<BotDispatchedTaskRef> {
-      const project = store.projects.find(
-        (candidate) => candidate.id === input.projectId && candidate.ownerId === input.userId,
+      const ref = input.projectId.trim();
+      const accessible = store.projects.filter(
+        (candidate) => candidate.ownerId === input.userId || !candidate.ownerId,
       );
+      const project =
+        accessible.find((candidate) => candidate.id === ref) ??
+        accessible.find((candidate) => candidate.name.toLowerCase() === ref.toLowerCase());
       if (!project) {
         throw new Error("目标工作区不存在或无权访问，请先向用户确认可用的工作区");
       }
@@ -207,6 +211,29 @@ export function createBotCodingBridge(options: {
         store.deleteThread(thread.id);
         onThreadsChanged();
         throw error;
+      }
+
+      const headline = `已向工作区「${taskRef.projectName}」提交新任务：**${taskRef.title}**`;
+      const normalizedPrompt = prompt.replace(/\s+/g, " ").trim();
+      const clippedPrompt =
+        normalizedPrompt.length > 160 ? `${normalizedPrompt.slice(0, 160)}…` : normalizedPrompt;
+      const content =
+        clippedPrompt && clippedPrompt !== taskRef.title ? `${headline}\n\n${clippedPrompt}` : headline;
+      const dispatchedMsg: BotMessage = {
+        id: `bot_msg_${crypto.randomUUID()}`,
+        userId: input.userId,
+        role: "assistant",
+        content,
+        meta: {
+          kind: "task_dispatched",
+          tasks: [taskRef],
+        },
+        createdAt: Date.now(),
+      };
+      try {
+        await targetBotStore.appendMessage(dispatchedMsg, { notifyLive: true });
+      } catch (error) {
+        console.error(`[cca-bot] 写入 Coding Agent 派发消息失败 (${thread.id})`, error);
       }
 
       return taskRef;

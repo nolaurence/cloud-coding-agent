@@ -46,7 +46,7 @@ export interface BotQuickReply {
 }
 
 export interface BotMessageMeta {
-  kind?: "chat" | "cron" | "task_result";
+  kind?: "chat" | "cron" | "task_dispatched" | "task_result";
   turnId?: string;
   bubbleIndex?: number;
   cron?: {
@@ -168,6 +168,9 @@ export interface BotConsolidateResponse {
     noop: number;
     error?: string | null;
   };
+  compactedCount?: number;
+  lastCompactedAt?: number | null;
+  compactedUntilAt?: number | null;
   stats: BotMemoryStats;
 }
 
@@ -175,6 +178,7 @@ export interface BotStreamSnapshot {
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt?: number | null;
   retentionHours: number;
   model: BotModelSelection | null;
   persona?: BotPersonaConfig;
@@ -191,6 +195,7 @@ export interface BotStreamInitEvent {
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt?: number | null;
   compactedNow: number;
   memoryStats?: BotMemoryStats;
 }
@@ -291,6 +296,7 @@ export function clearBotMemory(): Promise<{
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt?: number | null;
   memoryStats?: BotMemoryStats;
 }> {
   return botJsonFetch("/api/bot/memory", { method: "DELETE" });
@@ -389,6 +395,7 @@ export function clearBotMessages(includeMemory = false): Promise<{
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt?: number | null;
 }> {
   const suffix = includeMemory ? "?includeMemory=1" : "";
   return botJsonFetch(`/api/bot/messages${suffix}`, { method: "DELETE" });

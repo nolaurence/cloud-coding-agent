@@ -71,10 +71,20 @@ public class BotLlmService {
             String output,
             ToolTrace trace,
             boolean memoryMutated,
-            List<BotPersonaSupport.QuickReply> quickReplies
+            List<BotPersonaSupport.QuickReply> quickReplies,
+            BotCodingBridgeService.DispatchedTaskRef dispatchedTask
     ) {
         public ToolExecutionResult(String output, ToolTrace trace, boolean memoryMutated) {
-            this(output, trace, memoryMutated, List.of());
+            this(output, trace, memoryMutated, List.of(), null);
+        }
+
+        public ToolExecutionResult(
+                String output,
+                ToolTrace trace,
+                boolean memoryMutated,
+                List<BotPersonaSupport.QuickReply> quickReplies
+        ) {
+            this(output, trace, memoryMutated, quickReplies, null);
         }
     }
 
@@ -89,6 +99,16 @@ public class BotLlmService {
         default void onBubbleComplete(String bubbleText, int bubbleIndex) {}
         default void onToolStart(String callId, String name, String label) {}
         default void onToolEnd(String callId, String name, String label, boolean ok, String summary) {}
+        default void onToolEnd(
+                String callId,
+                String name,
+                String label,
+                boolean ok,
+                String summary,
+                BotCodingBridgeService.DispatchedTaskRef dispatchedTask
+        ) {
+            onToolEnd(callId, name, label, ok, summary);
+        }
     }
 
     public record ToolTurnResult(
@@ -97,8 +117,19 @@ public class BotLlmService {
             String reasoning,
             List<ToolTrace> tools,
             boolean memoryMutated,
-            List<BotPersonaSupport.QuickReply> choices
+            List<BotPersonaSupport.QuickReply> choices,
+            List<BotCodingBridgeService.DispatchedTaskRef> tasks
     ) {
+        public ToolTurnResult(
+                String content,
+                List<String> bubbles,
+                String reasoning,
+                List<ToolTrace> tools,
+                boolean memoryMutated,
+                List<BotPersonaSupport.QuickReply> choices
+        ) {
+            this(content, bubbles, reasoning, tools, memoryMutated, choices, List.of());
+        }
     }
 
     private record RoundStreamResult(String content, String reasoning, List<ToolCall> toolCalls) {
@@ -246,9 +277,9 @@ public class BotLlmService {
 
         if (!isCronRun) {
             String sampleReply = useMultiBubble
-                    ? "帮你理思路、写东西、看报错、排优先级都行。" + BotPersonaSupport.BUBBLE_DELIMITER
+                    ? "帮你理思路、写东西、看报错，或者直接派后台 Coding Agent 在工作区里干活都行。" + BotPersonaSupport.BUBBLE_DELIMITER
                             + "平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。"
-                    : "帮你理思路、写东西、看报错、排优先级都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
+                    : "帮你理思路、写东西、看报错，或者直接派后台 Coding Agent 在工作区里干活都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
             sections.add(String.join("\n",
                     "对话质感参考（只学节奏与口吻，不要生搬硬套内容）：",
                     "- 用户：「你能干些啥」",
@@ -263,11 +294,14 @@ public class BotLlmService {
                     + "」触发的后台主动推送。请结合用户长期记忆中的偏好，直接完成任务指令并输出高信息密度、适合手机快速扫读的内容（不要寒暄，不要反问）。");
         } else if (hasMemoryTools) {
             sections.add(String.join("\n",
-                    "工具使用规范：",
-                    "1. 当用户明确说「记住…」「以后都…」「我偏好…」「帮我记下…」或交代了重要的身份/习惯/项目约定/待办事项时，立即调用 `memory_save` 持久化。",
-                    "2. 当用户纠正之前的认知、修改偏好或说明某件事已变更时，调用 `memory_update`（引用记忆条目的 `[bot_mem_...]` 或 `[mem0:...]` ID）覆盖旧记忆；若用户要求忘掉某事，调用 `memory_forget`。",
-                    "3. 当用户追问更早之前的讨论、历史归档或未在当前上下文出现的项目背景时，调用 `memory_search` 检索。",
-                    "4. 需要关联工作区或用户询问可用项目时调用 `list_workspaces`；仅保存具有跨对话持久价值的信息，不要把一次性闲聊或临时报错栈写入记忆。"
+                    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「做不到」或「不能直接在工作区指派任务」）：",
+                    "1. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当用户要求给某个工作区派任务、改代码、排查仓库、跑命令、操作文件或浏览器时：",
+                    "   - 如果用户已经指定了工作区（例如提到某个工作区名称），先调用 `list_workspaces` 核对工作区 ID；若用户已明确具体要做的任务，立刻调用 `dispatch_coding_task` 启动后台任务，并简短告知已开始、完成后会自动推送回来；若用户只说「给某工作区派个任务」还没说具体内容，先顺手核对工作区存在，再直接问一句具体要干啥即可，千万不要说自己不能指派。",
+                    "   - 如果用户想派发任务但未指定工作区，先调用 `list_workspaces` 获取可用工作区，然后用一句简短自然的话问用户想在哪个工作区执行（前端会自动附上可点击的工作区按钮，你不用把列表写得很冗长）；严禁擅自猜测工作区。",
+                    "   - 如果用户没有可用工作区，简短提醒对方先在左侧边栏创建一个工作区。",
+                    "2. 当用户明确说「记住…」「以后都…」「我偏好…」「帮我记下…」或交代了重要的身份/习惯/项目约定/待办事项时，立即调用 `memory_save` 持久化。",
+                    "3. 当用户纠正之前的认知、修改偏好或说明某件事已变更时，调用 `memory_update`（引用记忆条目的 `[bot_mem_...]` 或 `[mem0:...]` ID）覆盖旧记忆；若用户要求忘掉某事，调用 `memory_forget`。",
+                    "4. 当用户追问更早之前的讨论、历史归档或未在当前上下文出现的项目背景时，调用 `memory_search` 检索；不要把一次性闲聊或临时报错栈写入记忆。"
             ));
         }
 
@@ -289,12 +323,27 @@ public class BotLlmService {
      * L0 工作记忆裁剪：保留最近 MAX_CONTEXT_MESSAGES 条且不超过 MAX_CONTEXT_CHARS 字符，过滤 Cron 推送噪音。
      */
     public static List<BotStoreService.BotMessageDto> selectWorkingContextMessages(List<BotStoreService.BotMessageDto> history) {
+        return selectWorkingContextMessages(history, null);
+    }
+
+    /**
+     * L0 工作记忆裁剪：仅取未压缩（createdAt > compactedUntilAt）的近期消息作为模型上下文，
+     * 已压缩的旧消息保留在对话流供用户回看、但不再重复塞入模型窗口（由 L1/L2/L3 长期记忆承载）。
+     */
+    public static List<BotStoreService.BotMessageDto> selectWorkingContextMessages(
+            List<BotStoreService.BotMessageDto> history,
+            Long compactedUntilAt
+    ) {
         if (history == null || history.isEmpty()) {
             return List.of();
         }
+        long watermark = compactedUntilAt != null ? compactedUntilAt : Long.MIN_VALUE;
         List<BotStoreService.BotMessageDto> filtered = new ArrayList<>();
         for (BotStoreService.BotMessageDto m : history) {
             if (isCronMessage(m)) {
+                continue;
+            }
+            if (m.createdAt() <= watermark) {
                 continue;
             }
             filtered.add(m);
@@ -402,6 +451,7 @@ public class BotLlmService {
 
         List<Map<String, Object>> wireMessages = buildInitialWireMessages(systemText, history, isAnthropic, isResponses);
         List<ToolTrace> traces = new ArrayList<>();
+        List<BotCodingBridgeService.DispatchedTaskRef> dispatchedTasks = new ArrayList<>();
         List<BotPersonaSupport.QuickReply> pendingChoices = List.of();
         StringBuilder fullReasoning = new StringBuilder();
         boolean memoryMutated = false;
@@ -461,10 +511,20 @@ public class BotLlmService {
                 if (exec.memoryMutated()) {
                     memoryMutated = true;
                 }
-                if (exec.quickReplies() != null && !exec.quickReplies().isEmpty()) {
+                if (exec.dispatchedTask() != null) {
+                    dispatchedTasks.add(exec.dispatchedTask());
+                    pendingChoices = List.of();
+                } else if (exec.quickReplies() != null && !exec.quickReplies().isEmpty()) {
                     pendingChoices = exec.quickReplies();
                 }
-                callbacks.onToolEnd(call.id(), call.name(), label, exec.trace().ok(), exec.trace().summary());
+                callbacks.onToolEnd(
+                        call.id(),
+                        call.name(),
+                        label,
+                        exec.trace().ok(),
+                        exec.trace().summary(),
+                        exec.dispatchedTask()
+                );
                 execResults.add(exec);
             }
 
@@ -485,7 +545,15 @@ public class BotLlmService {
 
         List<String> bubbles = splitter.finish(false);
         String combined = String.join("\n\n", bubbles).trim();
-        return new ToolTurnResult(combined, bubbles, fullReasoning.toString().trim(), traces, memoryMutated, pendingChoices);
+        return new ToolTurnResult(
+                combined,
+                bubbles,
+                fullReasoning.toString().trim(),
+                traces,
+                memoryMutated,
+                pendingChoices,
+                dispatchedTasks
+        );
     }
 
     /**

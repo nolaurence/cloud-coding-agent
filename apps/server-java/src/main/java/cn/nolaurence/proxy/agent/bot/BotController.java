@@ -116,9 +116,8 @@ public class BotController {
         Map<String, Object> snapshot = new LinkedHashMap<>();
         snapshot.put("summary", conv.getSummary());
         snapshot.put("compactedCount", conv.getCompactedCount());
-        if (conv.getLastCompactedAt() != null) {
-            snapshot.put("lastCompactedAt", conv.getLastCompactedAt());
-        }
+        snapshot.put("lastCompactedAt", conv.getLastCompactedAt());
+        snapshot.put("compactedUntilAt", conv.getCompactedUntilAt());
         snapshot.put("retentionHours", BotStoreService.BOT_MESSAGE_RETENTION_HOURS);
         if (resolved != null) {
             snapshot.put("model", new BotStoreService.BotModelSelection(resolved.provider().id(), resolved.modelId()));
@@ -368,6 +367,9 @@ public class BotController {
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("compaction", compaction);
         res.put("consolidation", consolidation);
+        res.put("compactedCount", conv.getCompactedCount());
+        res.put("lastCompactedAt", conv.getLastCompactedAt());
+        res.put("compactedUntilAt", conv.getCompactedUntilAt());
         res.put("stats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
         return res;
     }
@@ -519,7 +521,8 @@ public class BotController {
 
         BotStoreService.BotMessageDto userMsg = botStore.appendMessage(user.username(), "user", content, null, null, null);
         List<BotStoreService.BotMessageDto> activeMessages = botStore.listMessages(user.username());
-        List<BotStoreService.BotMessageDto> workingContext = BotLlmService.selectWorkingContextMessages(activeMessages);
+        List<BotStoreService.BotMessageDto> workingContext =
+                BotLlmService.selectWorkingContextMessages(activeMessages, conv.getCompactedUntilAt());
 
         SseEmitter emitter = new SseEmitter(0L);
         AtomicBoolean cancelled = new AtomicBoolean(false);
@@ -535,9 +538,8 @@ public class BotController {
                 initPayload.put("modelLabel", target.label());
                 initPayload.put("summary", conv.getSummary());
                 initPayload.put("compactedCount", conv.getCompactedCount());
-                if (conv.getLastCompactedAt() != null) {
-                    initPayload.put("lastCompactedAt", conv.getLastCompactedAt());
-                }
+                initPayload.put("lastCompactedAt", conv.getLastCompactedAt());
+                initPayload.put("compactedUntilAt", conv.getCompactedUntilAt());
                 initPayload.put("compactedNow", compaction.compactedCount());
                 initPayload.put("memoryStats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
                 sendSse(emitter, "init", initPayload);
@@ -605,14 +607,24 @@ public class BotController {
                             }
 
                             @Override
-                            public void onToolEnd(String callId, String name, String label, boolean ok, String summary) {
-                                sendSse(emitter, "tool_end", Map.of(
-                                        "callId", callId,
-                                        "name", name,
-                                        "label", label,
-                                        "ok", ok,
-                                        "summary", summary
-                                ));
+                            public void onToolEnd(
+                                    String callId,
+                                    String name,
+                                    String label,
+                                    boolean ok,
+                                    String summary,
+                                    BotCodingBridgeService.DispatchedTaskRef dispatchedTask
+                            ) {
+                                Map<String, Object> payload = new LinkedHashMap<>();
+                                payload.put("callId", callId);
+                                payload.put("name", name);
+                                payload.put("label", label);
+                                payload.put("ok", ok);
+                                payload.put("summary", summary);
+                                if (dispatchedTask != null) {
+                                    payload.put("dispatchedTask", dispatchedTask);
+                                }
+                                sendSse(emitter, "tool_end", payload);
                             }
                         },
                         cancelled,
@@ -624,6 +636,7 @@ public class BotController {
                         ? allBubbles.subList(committedMessages.size(), allBubbles.size())
                         : List.of();
                 boolean hasExtraMeta = !result.tools().isEmpty()
+                        || (result.tasks() != null && !result.tasks().isEmpty())
                         || (result.choices() != null && !result.choices().isEmpty());
 
                 BotStoreService.BotMessageDto assistantMsg;
@@ -704,8 +717,9 @@ public class BotController {
             BotLlmService.ToolTurnResult result
     ) {
         boolean hasTools = result.tools() != null && !result.tools().isEmpty();
+        boolean hasTasks = result.tasks() != null && !result.tasks().isEmpty();
         boolean hasChoices = result.choices() != null && !result.choices().isEmpty();
-        if (!hasTools && !hasChoices && !includeTurnGroup) {
+        if (!hasTools && !hasTasks && !hasChoices && !includeTurnGroup) {
             return null;
         }
         Map<String, Object> meta = new LinkedHashMap<>();
@@ -716,6 +730,9 @@ public class BotController {
         }
         if (hasTools) {
             meta.put("tools", result.tools());
+        }
+        if (hasTasks) {
+            meta.put("tasks", result.tasks());
         }
         if (hasChoices) {
             meta.put("choices", result.choices());
@@ -744,9 +761,8 @@ public class BotController {
         Map<String, Object> map = new LinkedHashMap<>();
         map.put("summary", entity.getSummary());
         map.put("compactedCount", entity.getCompactedCount());
-        if (entity.getLastCompactedAt() != null) {
-            map.put("lastCompactedAt", entity.getLastCompactedAt());
-        }
+        map.put("lastCompactedAt", entity.getLastCompactedAt());
+        map.put("compactedUntilAt", entity.getCompactedUntilAt());
         return map;
     }
 }

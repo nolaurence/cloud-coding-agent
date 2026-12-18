@@ -27,7 +27,7 @@ import {
   parseCronExpression,
 } from "./botCron.js";
 import { BOT_BUBBLE_DELIMITER, BubbleStreamSplitter } from "./botBubbles.js";
-import { buildBotSystemPrompt, executeBotCronJob } from "./botEngine.js";
+import { buildBotSystemPrompt, buildLlmMessages, executeBotCronJob } from "./botEngine.js";
 import {
   parseBingRssXml,
   parseDuckDuckGoHtml,
@@ -104,7 +104,7 @@ test("BotStore isolates one single stream per user and persists in SQLite tables
   assert.deepEqual(msgRows.rows.map((r) => r.id), ["m1", "m2", "m3"]);
 });
 
-test("compactExpiredBotMessages compacts messages older than 48h into summary and cleans them up", async (t) => {
+test("compactExpiredBotMessages compacts messages older than 48h into summary while preserving chat stream", async (t) => {
   const dir = makeTempDir("cca-bot-compact-");
   t.after(() => {
     fs.rmSync(dir, { recursive: true, force: true });
@@ -135,12 +135,21 @@ test("compactExpiredBotMessages compacts messages older than 48h into summary an
 
   assert.equal(first.compactedCount, 2);
   assert.equal(first.totalCompactedCount, 2);
+  assert.equal(first.compactedUntilAt, oldTs2);
   assert.equal(first.usedFallback, false);
   assert.equal(first.summary, "- 用户偏好：喜欢喝美式咖啡");
   assert.deepEqual(capturedExpiredIds, ["old-1", "old-2"]);
 
-  const remaining = await store.listMessages("alice");
-  assert.deepEqual(remaining.map((m) => m.id), ["fresh-1"]);
+  // Messages stay intact in the visible chat stream
+  const allAfterFirst = await store.listMessages("alice");
+  assert.deepEqual(allAfterFirst.map((m) => m.id), ["old-1", "old-2", "fresh-1"]);
+
+  // LLM working context excludes compacted messages at or before compactedUntilAt
+  const llmMsgs = buildLlmMessages(first.summary, allAfterFirst, {
+    compactedUntilAt: first.compactedUntilAt,
+  });
+  assert.equal(llmMsgs.length, 2); // system + fresh-1
+  assert.equal(llmMsgs[1]?.content, "今天天气怎么样？");
 
   // Second run at same timestamp should be a no-op
   const noop = await compactExpiredBotMessages("alice", {
@@ -166,10 +175,11 @@ test("compactExpiredBotMessages compacts messages older than 48h into summary an
   assert.equal(sweep.messagesCompacted, 1);
 
   const afterSweepMessages = await store.listMessages("alice");
-  assert.equal(afterSweepMessages.length, 0);
+  assert.equal(afterSweepMessages.length, 3);
 
   const conv = await store.getConversation("alice");
   assert.equal(conv.compactedCount, 3);
+  assert.equal(conv.compactedUntilAt, freshTs);
   assert.ok(conv.summary.includes("喜欢喝美式咖啡"));
   assert.ok(conv.summary.includes("今天天气怎么样"));
 });

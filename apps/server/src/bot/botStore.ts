@@ -23,6 +23,7 @@ interface ConversationRow {
   summary: string;
   compacted_count: number | string;
   last_compacted_at: number | string | null;
+  compacted_until_at: number | string | null;
   model_provider_id: string | null;
   model_id: string | null;
   persona: string | null;
@@ -95,6 +96,7 @@ function rowToConversation(row: ConversationRow): BotConversation {
     summary: typeof row.summary === "string" ? row.summary : "",
     compactedCount: toNumber(row.compacted_count, 0),
     lastCompactedAt: toNullableNumber(row.last_compacted_at),
+    compactedUntilAt: toNullableNumber(row.compacted_until_at),
     model,
     persona: parsePersona(row.persona),
     updatedAt: toNumber(row.updated_at, Date.now()),
@@ -122,6 +124,7 @@ function defaultConversation(userId: string, now = Date.now()): BotConversation 
     summary: "",
     compactedCount: 0,
     lastCompactedAt: null,
+    compactedUntilAt: null,
     model: null,
     persona: { ...DEFAULT_BOT_PERSONA },
     updatedAt: now,
@@ -178,6 +181,10 @@ function normalizeConversation(userId: string, raw: unknown): BotConversation {
     lastCompactedAt:
       typeof obj.lastCompactedAt === "number" && Number.isFinite(obj.lastCompactedAt)
         ? obj.lastCompactedAt
+        : null,
+    compactedUntilAt:
+      typeof obj.compactedUntilAt === "number" && Number.isFinite(obj.compactedUntilAt)
+        ? obj.compactedUntilAt
         : null,
     model,
     persona: parsePersona(obj.persona),
@@ -294,6 +301,7 @@ export class BotStore {
                     summary: conv.summary,
                     compacted_count: conv.compactedCount,
                     last_compacted_at: conv.lastCompactedAt,
+                    compacted_until_at: conv.compactedUntilAt,
                     model_provider_id: conv.model?.providerId ?? null,
                     model_id: conv.model?.modelId ?? null,
                     persona: JSON.stringify(conv.persona),
@@ -304,6 +312,7 @@ export class BotStore {
                     "summary",
                     "compacted_count",
                     "last_compacted_at",
+                    "compacted_until_at",
                     "model_provider_id",
                     "model_id",
                     "persona",
@@ -351,7 +360,7 @@ export class BotStore {
     await this.ensureInitialized();
     if (usingDatabase()) {
       const { rows } = await query<ConversationRow>(
-        "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
+        "SELECT user_id, summary, compacted_count, last_compacted_at, compacted_until_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
         [userId],
       );
       if (rows[0]) return rowToConversation(rows[0]);
@@ -363,6 +372,7 @@ export class BotStore {
           summary: created.summary,
           compacted_count: created.compactedCount,
           last_compacted_at: created.lastCompactedAt,
+          compacted_until_at: created.compactedUntilAt,
           model_provider_id: null,
           model_id: null,
           persona: JSON.stringify(created.persona),
@@ -407,6 +417,19 @@ export class BotStore {
   async listExpiredMessages(userId: string, cutoffMs: number): Promise<BotMessage[]> {
     await this.ensureInitialized();
     if (usingDatabase()) {
+      const { rows: convRows } = await query<{ compacted_until_at: number | string | null }>(
+        "SELECT compacted_until_at FROM bot_conversations WHERE user_id = ?",
+        [userId],
+      );
+      const watermark = convRows[0] ? toNullableNumber(convRows[0].compacted_until_at) : null;
+      if (watermark !== null) {
+        if (watermark >= cutoffMs) return [];
+        const { rows } = await query<MessageRow>(
+          "SELECT id, user_id, role, content, reasoning, model_label, meta, created_at FROM bot_messages WHERE user_id = ? AND created_at > ? AND created_at <= ? ORDER BY created_at ASC, id ASC",
+          [userId, watermark, cutoffMs],
+        );
+        return rows.map(rowToMessage);
+      }
       const { rows } = await query<MessageRow>(
         "SELECT id, user_id, role, content, reasoning, model_label, meta, created_at FROM bot_messages WHERE user_id = ? AND created_at <= ? ORDER BY created_at ASC, id ASC",
         [userId, cutoffMs],
@@ -414,18 +437,20 @@ export class BotStore {
       return rows.map(rowToMessage);
     }
 
-    return this.enqueueFileTask(() =>
-      sortMessages(this.fileState.messages[userId] ?? [])
-        .filter((msg) => msg.createdAt <= cutoffMs)
-        .map((msg) => ({ ...msg })),
-    );
+    return this.enqueueFileTask(() => {
+      const watermark = this.fileState.conversations[userId]?.compactedUntilAt ?? null;
+      if (watermark !== null && watermark >= cutoffMs) return [];
+      return sortMessages(this.fileState.messages[userId] ?? [])
+        .filter((msg) => msg.createdAt <= cutoffMs && (watermark === null || msg.createdAt > watermark))
+        .map((msg) => ({ ...msg }));
+    });
   }
 
   async listUsersWithExpiredMessages(cutoffMs: number): Promise<string[]> {
     await this.ensureInitialized();
     if (usingDatabase()) {
       const { rows } = await query<{ user_id: string }>(
-        "SELECT DISTINCT user_id FROM bot_messages WHERE created_at <= ?",
+        "SELECT DISTINCT m.user_id FROM bot_messages m LEFT JOIN bot_conversations c ON c.user_id = m.user_id WHERE m.created_at <= ? AND (c.compacted_until_at IS NULL OR m.created_at > c.compacted_until_at)",
         [cutoffMs],
       );
       return rows.map((row) => row.user_id);
@@ -434,7 +459,14 @@ export class BotStore {
     return this.enqueueFileTask(() => {
       const userIds: string[] = [];
       for (const [userId, list] of Object.entries(this.fileState.messages)) {
-        if (list.some((msg) => msg.createdAt <= cutoffMs)) userIds.push(userId);
+        const watermark = this.fileState.conversations[userId]?.compactedUntilAt ?? null;
+        if (
+          list.some(
+            (msg) => msg.createdAt <= cutoffMs && (watermark === null || msg.createdAt > watermark),
+          )
+        ) {
+          userIds.push(userId);
+        }
       }
       return userIds;
     });
@@ -456,6 +488,7 @@ export class BotStore {
                   summary: "",
                   compacted_count: 0,
                   last_compacted_at: null,
+                  compacted_until_at: null,
                   model_provider_id: null,
                   model_id: null,
                   persona: null,
@@ -508,44 +541,36 @@ export class BotStore {
 
   async commitCompaction(
     userId: string,
-    input: { summary: string; removedMessageIds: readonly string[]; compactedAt: number },
+    input: {
+      summary: string;
+      compactedCount: number;
+      compactedUntilAt: number;
+      compactedAt: number;
+    },
   ): Promise<BotConversation> {
     await this.ensureInitialized();
-    const uniqueIds = [...new Set(input.removedMessageIds.filter(Boolean))];
-    if (uniqueIds.length === 0) return this.getConversation(userId);
+    const delta = Math.max(0, Math.floor(input.compactedCount));
+    if (delta === 0) return this.getConversation(userId);
 
     if (usingDatabase()) {
       return transaction(async (txQuery) => {
         const { rows } = await txQuery<ConversationRow>(
-          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
+          "SELECT user_id, summary, compacted_count, last_compacted_at, compacted_until_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
           [userId],
         );
         const current = rows[0] ? rowToConversation(rows[0]) : defaultConversation(userId, input.compactedAt);
 
-        // Delete in batches to avoid SQL parameter limits on large histories
-        const batchSize = 200;
-        let deletedCount = 0;
-        for (let i = 0; i < uniqueIds.length; i += batchSize) {
-          const batch = uniqueIds.slice(i, i + batchSize);
-          const placeholders = batch.map(() => "?").join(", ");
-          const existingRows = await txQuery<{ id: string }>(
-            `SELECT id FROM bot_messages WHERE user_id = ? AND id IN (${placeholders})`,
-            [userId, ...batch],
-          );
-          deletedCount += existingRows.rows.length;
-          if (existingRows.rows.length > 0) {
-            await txQuery(
-              `DELETE FROM bot_messages WHERE user_id = ? AND id IN (${placeholders})`,
-              [userId, ...batch],
-            );
-          }
-        }
+        const nextWatermark =
+          current.compactedUntilAt === null
+            ? input.compactedUntilAt
+            : Math.max(current.compactedUntilAt, input.compactedUntilAt);
 
         const next: BotConversation = {
           ...current,
           summary: input.summary,
-          compactedCount: current.compactedCount + deletedCount,
+          compactedCount: current.compactedCount + delta,
           lastCompactedAt: input.compactedAt,
+          compactedUntilAt: nextWatermark,
           updatedAt: Math.max(current.updatedAt, input.compactedAt),
         };
 
@@ -557,13 +582,20 @@ export class BotStore {
               summary: next.summary,
               compacted_count: next.compactedCount,
               last_compacted_at: next.lastCompactedAt,
+              compacted_until_at: next.compactedUntilAt,
               model_provider_id: next.model?.providerId ?? null,
               model_id: next.model?.modelId ?? null,
               persona: JSON.stringify(next.persona),
               updated_at: next.updatedAt,
             },
             conflictColumns: ["user_id"],
-            updateColumns: ["summary", "compacted_count", "last_compacted_at", "updated_at"],
+            updateColumns: [
+              "summary",
+              "compacted_count",
+              "last_compacted_at",
+              "compacted_until_at",
+              "updated_at",
+            ],
           },
           txQuery,
         );
@@ -573,19 +605,19 @@ export class BotStore {
 
     return this.enqueueFileTask(() => {
       const current = this.fileState.conversations[userId] ?? defaultConversation(userId, input.compactedAt);
-      const removeSet = new Set(uniqueIds);
-      const existing = this.fileState.messages[userId] ?? [];
-      const kept = existing.filter((msg) => !removeSet.has(msg.id));
-      const deletedCount = existing.length - kept.length;
+      const nextWatermark =
+        current.compactedUntilAt === null
+          ? input.compactedUntilAt
+          : Math.max(current.compactedUntilAt, input.compactedUntilAt);
       const next: BotConversation = {
         ...current,
         summary: input.summary,
-        compactedCount: current.compactedCount + deletedCount,
+        compactedCount: current.compactedCount + delta,
         lastCompactedAt: input.compactedAt,
+        compactedUntilAt: nextWatermark,
         updatedAt: Math.max(current.updatedAt, input.compactedAt),
       };
       this.fileState.conversations[userId] = next;
-      this.fileState.messages[userId] = kept;
       this.writeJsonFile();
       return {
         ...next,
@@ -612,6 +644,7 @@ export class BotStore {
           summary: next.summary,
           compacted_count: next.compactedCount,
           last_compacted_at: next.lastCompactedAt,
+          compacted_until_at: next.compactedUntilAt,
           model_provider_id: next.model?.providerId ?? null,
           model_id: next.model?.modelId ?? null,
           persona: JSON.stringify(next.persona),
@@ -658,6 +691,7 @@ export class BotStore {
           summary: next.summary,
           compacted_count: next.compactedCount,
           last_compacted_at: next.lastCompactedAt,
+          compacted_until_at: next.compactedUntilAt,
           model_provider_id: next.model?.providerId ?? null,
           model_id: next.model?.modelId ?? null,
           persona: JSON.stringify(next.persona),
@@ -696,6 +730,7 @@ export class BotStore {
         summary: "",
         compactedCount: 0,
         lastCompactedAt: null,
+        compactedUntilAt: null,
         updatedAt: now,
       };
       await upsert({
@@ -705,13 +740,20 @@ export class BotStore {
           summary: "",
           compacted_count: 0,
           last_compacted_at: null,
+          compacted_until_at: null,
           model_provider_id: next.model?.providerId ?? null,
           model_id: next.model?.modelId ?? null,
           persona: JSON.stringify(next.persona),
           updated_at: next.updatedAt,
         },
         conflictColumns: ["user_id"],
-        updateColumns: ["summary", "compacted_count", "last_compacted_at", "updated_at"],
+        updateColumns: [
+          "summary",
+          "compacted_count",
+          "last_compacted_at",
+          "compacted_until_at",
+          "updated_at",
+        ],
       });
       return next;
     }
@@ -723,6 +765,7 @@ export class BotStore {
         summary: "",
         compactedCount: 0,
         lastCompactedAt: null,
+        compactedUntilAt: null,
         updatedAt: now,
       };
       this.fileState.conversations[userId] = next;
@@ -742,12 +785,13 @@ export class BotStore {
       return transaction(async (txQuery) => {
         await txQuery("DELETE FROM bot_messages WHERE user_id = ?", [userId]);
         const { rows } = await txQuery<ConversationRow>(
-          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
+          "SELECT user_id, summary, compacted_count, last_compacted_at, compacted_until_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
           [userId],
         );
         const current = rows[0] ? rowToConversation(rows[0]) : defaultConversation(userId, now);
         const next: BotConversation = {
           ...current,
+          compactedUntilAt: null,
           ...(includeMemory ? { summary: "", compactedCount: 0, lastCompactedAt: null } : {}),
           updatedAt: now,
         };
@@ -759,6 +803,7 @@ export class BotStore {
               summary: next.summary,
               compacted_count: next.compactedCount,
               last_compacted_at: next.lastCompactedAt,
+              compacted_until_at: null,
               model_provider_id: next.model?.providerId ?? null,
               model_id: next.model?.modelId ?? null,
               persona: JSON.stringify(next.persona),
@@ -766,8 +811,8 @@ export class BotStore {
             },
             conflictColumns: ["user_id"],
             updateColumns: includeMemory
-              ? ["summary", "compacted_count", "last_compacted_at", "updated_at"]
-              : ["updated_at"],
+              ? ["summary", "compacted_count", "last_compacted_at", "compacted_until_at", "updated_at"]
+              : ["compacted_until_at", "updated_at"],
           },
           txQuery,
         );
@@ -779,6 +824,7 @@ export class BotStore {
       const current = this.fileState.conversations[userId] ?? defaultConversation(userId, now);
       const next: BotConversation = {
         ...current,
+        compactedUntilAt: null,
         ...(includeMemory ? { summary: "", compactedCount: 0, lastCompactedAt: null } : {}),
         updatedAt: now,
       };

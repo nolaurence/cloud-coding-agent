@@ -47,7 +47,7 @@ export interface BotQuickReply {
 }
 
 export interface BotMessageMeta {
-  kind?: "chat" | "cron" | "task_result";
+  kind?: "chat" | "cron" | "task_dispatched" | "task_result";
   turnId?: string;
   bubbleIndex?: number;
   cron?: {
@@ -75,6 +75,7 @@ export interface BotConversation {
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt: number | null;
   model: BotModelSelection | null;
   persona: BotPersonaConfig;
   updatedAt: number;
@@ -99,6 +100,7 @@ export interface BotStreamSnapshot {
   summary: string;
   compactedCount: number;
   lastCompactedAt: number | null;
+  compactedUntilAt: number | null;
   retentionHours: number;
   model: BotModelSelection | null;
   persona: BotPersonaConfig;
@@ -125,6 +127,7 @@ export interface BotCompactionResult {
   compactedCount: number;
   summary: string;
   lastCompactedAt: number | null;
+  compactedUntilAt: number | null;
   totalCompactedCount: number;
   usedFallback: boolean;
 }
