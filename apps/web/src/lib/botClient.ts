@@ -149,6 +149,7 @@ export interface BotMemoryStats {
 
 export interface BotMemoriesSnapshot {
   memories: BotMemoryItem[];
+  archivedMemories?: BotMemoryItem[];
   episodes: BotMemoryEpisode[];
   stats: BotMemoryStats;
   legacySummary: string;
@@ -363,6 +364,14 @@ export function deleteBotMemory(id: string, hard = false): Promise<void> {
   });
 }
 
+export function restoreBotMemory(
+  id: string,
+): Promise<{ memory: BotMemoryItem; stats: BotMemoryStats }> {
+  return botJsonFetch(`/api/bot/memories/${encodeURIComponent(id)}/restore`, {
+    method: "POST",
+  });
+}
+
 export function deleteBotMemoryEpisode(id: string): Promise<void> {
   return botJsonFetch<void>(`/api/bot/memories/episodes/${encodeURIComponent(id)}`, {
     method: "DELETE",
@@ -482,7 +491,7 @@ export function subscribeBotEvents(handlers: {
 }
 
 export async function sendBotMessage(
-  input: { content: string; model?: BotModelSelection | null },
+  input: { content: string; model?: BotModelSelection | null; steer?: boolean },
   callbacks: SendBotMessageCallbacks,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -496,6 +505,7 @@ export async function sendBotMessage(
     body: JSON.stringify({
       content: input.content,
       ...(input.model ? { model: input.model } : {}),
+      ...(input.steer ? { steer: true } : {}),
     }),
     signal,
   });

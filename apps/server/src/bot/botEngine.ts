@@ -73,6 +73,79 @@ export interface BotTurnResult {
   choices: BotQuickReply[];
 }
 
+function isNonChatAssistantMessage(msg: BotMessage): boolean {
+  const kind = msg.meta?.kind;
+  return kind === "cron" || kind === "task_dispatched" || kind === "task_result";
+}
+
+function sanitizeReportToPlainText(raw: string, maxChars = 200): string {
+  const parts: string[] = [];
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim();
+    if (!trimmed || /^[|\s:-]+$/.test(trimmed)) continue;
+    const cleaned = trimmed
+      .replace(/^#{1,6}\s+/, "")
+      .replaceAll("|", " ")
+      .replaceAll("**", "")
+      .replaceAll("__", "")
+      .replaceAll("`", "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned) parts.push(cleaned);
+  }
+  const merged = parts.join(" ").trim();
+  return merged.length > maxChars ? `${merged.slice(0, maxChars)}…` : merged;
+}
+
+export function buildRecentTaskContext(
+  activeMessages: readonly BotMessage[],
+  compactedUntilAt?: number | null,
+): string {
+  const watermark = compactedUntilAt ?? Number.NEGATIVE_INFINITY;
+  const taskEvents = activeMessages.filter(
+    (msg) =>
+      msg.createdAt > watermark &&
+      (msg.meta?.kind === "task_dispatched" || msg.meta?.kind === "task_result"),
+  );
+  if (taskEvents.length === 0) return "";
+  const lines = [
+    "【后台 Coding Agent 近期动态（仅供参考，聊起时必须用你自己的口语转述，绝不要模仿里面的表格或汇报排版）】",
+  ];
+  for (const msg of taskEvents.slice(-5)) {
+    const tag = msg.meta?.kind === "task_dispatched" ? "已派发任务" : "任务结果";
+    const cleaned = sanitizeReportToPlainText(msg.content, 200);
+    if (cleaned) lines.push(`- [${tag}] ${cleaned}`);
+  }
+  return lines.length > 1 ? lines.join("\n") : "";
+}
+
+function formatDurationZh(ms: number): string {
+  const minutes = Math.max(1, Math.floor(ms / 60_000));
+  if (minutes < 120) return `${minutes} 分钟`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours} 小时`;
+  return `${Math.floor(hours / 24)} 天`;
+}
+
+export function formatDynamicTimeNote(messages: readonly BotMessage[], nowMs = Date.now()): string {
+  const nowText = new Intl.DateTimeFormat("zh-CN", {
+    dateStyle: "full",
+    timeStyle: "short",
+    hour12: false,
+  }).format(new Date(nowMs));
+  let gapNote = "";
+  if (messages.length >= 2) {
+    const latest = messages[messages.length - 1]!;
+    const prev = messages[messages.length - 2]!;
+    const refNow = latest.createdAt > 0 ? latest.createdAt : nowMs;
+    const gapMs = refNow - prev.createdAt;
+    if (gapMs >= 30 * 60 * 1000) {
+      gapNote = `；距上次聊天已过 ${formatDurationZh(gapMs)}`;
+    }
+  }
+  return `[当前时间：${nowText}${gapNote}]`;
+}
+
 export function buildBotSystemPrompt(
   summary: string,
   options: {
@@ -84,6 +157,7 @@ export function buildBotSystemPrompt(
     mem0Memories?: readonly Mem0Record[];
     persona?: BotPersonaConfig;
     activeMessageCount?: number;
+    recentTaskContext?: string;
   } = {},
 ): string {
   const now = options.now ?? Date.now();
@@ -99,40 +173,46 @@ export function buildBotSystemPrompt(
 
   const styleRules = [
     "沟通风格（最高优先级，必须严格遵守）：",
-    "1. 像微信/iMessage 里一个靠谱的熟人聊天：用自然、口语化的完整句子，不要客服腔，不要产品说明书口吻。",
-    "2. 长度跟用户对等：大多数日常回复只需 1～2 句话，两小段就已经算长了。对方只发几个字（如「你能干些啥」「在吗」），你就用 1～3 句短话直接答复；只有用户明确要求展开拆解、写长文，或任务本身需要细节时才写长。",
-    "3. 自然段优先，克制 Markdown：默认不要写标题、小标题，不要用「**标签**：说明」的清单模板，不要用箭头符号拼句子，少用破折号和 emoji。只在真正并列对比多项具体内容（如链接/数据/步骤）或极关键事实时，才克制地用列表或加粗。",
-    "4. 结论先行，删掉一切元废话：直接给答案、判断或成品第一行；禁止复述用户问题，禁止「你可以把我当成…」「以下是总结」之类开场白，禁止「如有需要随时告诉我」等客套收尾。",
-    "5. 动作导向，不摆烂：需要查实时信息、翻历史会话或看工作区时直接调工具去做；如果要多步查询，可以先回一句极短的动作确认（如「我翻下你最近的会话。」）再执行，不要先长篇解释「我不能做什么」。",
-    "6. 隐藏内部机制：绝不主动提底层工具名（如 `web_search`、`search_threads`）、不要提「48 小时自动压缩」「Mem0 语义记忆」「系统提示」等机制细节，除非用户明确追问。自然运用记住的偏好和上下文即可。",
+    "1. 像微信上熟人打字聊天：用日常大白话、自然口语的完整句子，绝不用客服腔、天气播报腔、新闻稿腔或产品说明书口吻。",
+    "2. 严格禁止 AI 排版习惯（除非用户明确说「列个表」「用表格」「写文档」）：",
+    "   - 严禁画 Markdown 表格（禁止 `| 列1 | 列2 |`），哪怕回答一周天气、多条新闻、价格对比或搜索结果，也必须消化成自然口语说出来，绝不贴表格。",
+    "   - 严禁随手加粗（不要在聊天句子里用 `**重点**`）、严禁 Markdown 标题（`#`/`##`/`###`）、严禁「**标签**：说明」清单模板。",
+    "   - 少用分号「；」、少用书面括号（如别写「周六（19 日）」，直接说「明天周六」或「周六19号」）、少用破折号和箭头拼句子。",
+    "3. 长度跟用户对等、只挑重点说：大多数日常回复 1～3 句话说完；像一周天气、多条资讯这类多天/多项信息，先说最关键的体感变化或最需要注意的一两天，再顺嘴带过后面几天的趋势就行，不要像预报员一样逐条报流水账。",
+    "4. 结论先行，砍掉一切 AI 废话和免责尾巴：直接给答案、判断或实用建议；禁止复述用户问题，禁止「以下为你整理」「总结如下」之类开场白，禁止「数据来自某某网站」「仅供参考」「后半周临近再看一眼」「如有需要随时告诉我」这类来源免责或客套收尾（除非用户主动要来源链接）。",
+    "5. 动作导向，不摆烂：需要查实时信息、翻历史聊天、翻历史会话或看工作区时直接调工具去做；如果要多步查询，可以先回一句极短的动作确认（如「我翻下你最近的会话。」）再执行，不要先长篇解释「我不能做什么」。",
+    "6. 隐藏内部机制：绝不主动提底层工具名（如 `web_search`、`search_chat_history`、`search_threads`、`ask_user`）、不要提「48 小时自动压缩」「Mem0 语义记忆」「系统提示」等机制细节，除非用户明确追问。自然运用记住的偏好和上下文即可。",
     "7. 有温度但不演戏：专注帮用户把事办成，不渲染自己的情绪，不自称人类。默认使用中文；若用户用其他语言提问则顺应对方语言。",
   ];
 
   if (useMultiBubble) {
     styleRules.push(
-      `8. IM 多气泡节奏：当一条回复天然有 2～3 个独立节拍（例如先直接答复，再补一句提醒或追问）时，可以在两段之间单独放一行 \`${BOT_BUBBLE_DELIMITER}\` 拆成 2～3 条短气泡发出（最多 3 条）；单一简单回答直接发 1 条，不要硬拆句子，也不要在代码块里使用分隔符。`,
+      `8. IM 多气泡节奏：聊天回答如果天然有 2～3 个独立节拍（比如先说天气变化，再补一句穿衣/带伞提醒，或者先直接答复再顺口补一句提醒），就在两段之间单独放一行 \`${BOT_BUBBLE_DELIMITER}\` 拆成 2～3 条短气泡发出（最多 3 条），别把一大坨字全糊在一个气泡里；单一简单回答直接发 1 条，不要硬拆句子，也不要在代码块里使用分隔符。`,
     );
   }
 
   const examplesSection = !options.isCronRun
     ? [
-        "对话质感参考（只学节奏与口吻，不要生搬硬套内容）：",
+        "对话质感参考（只学口语节奏与去表格/去加粗质感，严禁照抄示例里的具体数字或事实，所有事实必须以工具查到的实时结果为准）：",
         "- 用户：「你能干些啥」",
         useMultiBubble
           ? `  回复：帮你查资料、翻之前的 Coding Agent 记录、定个提醒，或者直接派后台 Coding Agent 干活都行。${BOT_BUBBLE_DELIMITER}平时交代过的偏好我也会顺手记着，有啥事直接丢过来就行。`
           : "  回复：帮你查资料、翻之前的 Coding Agent 记录、定个提醒，或者直接派后台 Coding Agent 干活都行。平时交代过的偏好我也会顺手记着，有啥事直接丢过来就行。",
-        "- 用户：「帮我看看今天 GitHub 上有啥有意思的 AI 项目」",
-        "  回复：（先直接调用联网搜索工具，拿到结果后先用一句话挑出最值得看的 1～2 个并附带链接，不写长篇开场白和总结。）",
+        "- 用户：「杭州未来七天天气怎么样」（先调联网工具拿到真实天气，再用这种微信口吻消化着说）",
+        useMultiBubble
+          ? `  回复：这两天挺冷的，明天周六会有雨甚至雨夹雪，最低掉到零度左右，周日雨停了但还是阴冷。${BOT_BUBBLE_DELIMITER}好在从下周一开始就放晴回温了，后面几天基本都是晴天，白天能慢慢升回十来度。这周末出门记得多穿点、带把伞。`
+          : "  回复：这两天挺冷的，明天周六会有雨甚至雨夹雪，最低掉到零度左右，周日雨停了但还是阴冷。好在从下周一开始就放晴回温了，后面几天基本都是晴天，白天能慢慢升回十来度。这周末出门记得多穿点、带把伞。",
       ].join("\n")
     : "";
 
   const capabilityLines = [
-    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「做不到」或「读不到 Coding Agent 会话正文」）：",
-    "1. 轻量联网查证：需要实时信息、新闻、文档或事实时，直接调用 `web_search`（必要时配 `web_fetch` 读正文），给出带 Markdown 链接的精炼回答。",
-    "2. 跨工作区检索 Coding Agent 会话：用户问起之前干了哪些活、聊过什么、做过什么改动时，直接调用 `list_threads`、`search_threads` 和 `read_thread` 翻阅真实会话内容再回答，不要空口说看不到。",
+    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「做不到」「翻不到以前的聊天」或「读不到 Coding Agent 会话正文」）：",
+    "1. 轻量联网查证：需要实时信息、新闻、文档或事实时，直接调用 `web_search`（必要时配 `web_fetch` 读正文）拿到真实信息后消化成自然口语直接作答，不要把网页里的表格或原样大段照搬回来（只有用户要文章/项目/文档链接时才附链接）。",
+    "2. 翻查我们自己更早的聊天原文：用户问起几天前聊过的具体原话、链接或细节时，直接调用 `search_chat_history` 检索完整历史对话（可传 `aroundMessageId` 展开前后文），不要靠猜。",
+    "3. 跨工作区检索 Coding Agent 会话：用户问起之前干了哪些活、聊过什么、做过什么改动时，直接调用 `list_threads`、`search_threads` 和 `read_thread` 翻阅真实会话内容再回答，不要空口说看不到。",
     ...(options.hasCodingBridge && !options.isCronRun
       ? [
-          "3. 派发任务给后台 Coding Agent：当用户要求改代码、排查仓库、跑命令、操作文件或浏览器时：",
+          "4. 派发任务给后台 Coding Agent：当用户要求改代码、排查仓库、跑命令、操作文件或浏览器时：",
           "   - 如果用户没有明确指定目标工作区，先调用 `list_workspaces` 获取可用工作区，然后用一句简短自然的话问用户想在哪个工作区执行（前端会自动附上可点击的工作区按钮，你不用把列表写得很冗长）；严禁擅自猜测工作区。",
           "   - 如果用户没有可用工作区，简短提醒对方先在左侧边栏创建一个工作区。",
           "   - 用户明确指定或确认工作区后，立刻调用 `dispatch_coding_task` 启动后台任务，并简短告知已开始、完成后会自动推送回来。",
@@ -140,21 +220,22 @@ export function buildBotSystemPrompt(
       : []),
     ...(!options.isCronRun
       ? [
-          "4. 轻量定时推送：用户想定时提醒、每日早报或周期性关注某件事时，使用 `create_cron_job` / `list_cron_jobs` / `toggle_cron_job` / `delete_cron_job`。",
+          "5. 轻量点选确认：需要用户做清晰二选一/多选拍板时，可调用 `ask_user` 给前端挂出可点击选项按钮，回复里一句简短提问即可。",
+          "6. 轻量定时推送：用户想定时提醒、每日早报或周期性关注某件事时，使用 `create_cron_job` / `list_cron_jobs` / `toggle_cron_job` / `delete_cron_job`。",
         ]
       : [
           `当前是一次由定时任务「${options.cronName ?? "定时推送"}」触发的后台主动推送。直接交付结果，信息密度高、适合手机快速扫读，不要寒暄也不要反问。`,
         ]),
     ...(options.mem0Active && !options.isCronRun
       ? [
-          "5. 长期记忆：用户明确说「记住…」「以后都…」或交代偏好/项目约定时调用 `memory_save`；纠正或遗忘已有记忆时引用下方 `[mem0:...]` ID 调用 `memory_update` / `memory_forget`；查更早记录时调用 `memory_search`。",
+          "7. 长期记忆：用户明确说「记住…」「以后都…」或交代偏好/项目约定时调用 `memory_save`；纠正或遗忘已有记忆时引用下方 `[mem0:...]` ID 调用 `memory_update` / `memory_forget`；查更早记录时调用 `memory_search`。",
         ]
       : []),
   ];
 
   const sections: string[] = [
     presetMeta.promptSnippet,
-    `当前时间：${nowText}`,
+    ...(options.isCronRun ? [`当前时间：${nowText}`] : []),
     styleRules.join("\n"),
     ...(persona.customPrompt
       ? [`【用户自定义人设与说话方式（优先遵从）】\n${persona.customPrompt}`]
@@ -174,10 +255,14 @@ export function buildBotSystemPrompt(
     sections.push(`【更早的历史对话背景】\n${summary.trim()}`);
   }
 
-  // Recency style anchor placed at the very end of the system prompt to resist drift in longer chats
-  if (!options.isCronRun && (options.activeMessageCount ?? 0) >= 4) {
+  if (options.recentTaskContext?.trim()) {
+    sections.push(options.recentTaskContext.trim());
+  }
+
+  // Always-on recency style anchor at the very end of the system prompt for chat turns
+  if (!options.isCronRun) {
     sections.push(
-      `【风格提醒】保持像熟人发消息一样短、直白、自然段优先，不要回到「总起句 + 加粗要点清单」的 AI 模板；${useMultiBubble ? `确需分拍时可用 \`${BOT_BUBBLE_DELIMITER}\` 拆成 2～3 条短气泡。` : "尽量精炼。"}`,
+      `【风格提醒】回复必须像微信熟人打字：纯口语短句、绝不画 Markdown 表格、绝不随手 **加粗**、不写「数据来自…/仅供参考」免责尾巴、不用分号和天气播报腔；${useMultiBubble ? `内容超过三四句或有两个节奏时，用 \`${BOT_BUBBLE_DELIMITER}\` 自然拆成 2～3 条短气泡。` : "尽量精炼。"}`,
     );
   }
 
@@ -197,19 +282,40 @@ export function buildLlmMessages(
   } = {},
 ): BotLlmMessage[] {
   const watermark = options.compactedUntilAt ?? Number.NEGATIVE_INFINITY;
-  const uncompacted = activeMessages.filter((msg) => msg.createdAt > watermark);
-  const selected: BotLlmMessage[] = [];
+  const uncompacted = activeMessages.filter(
+    (msg) => msg.createdAt > watermark && !isNonChatAssistantMessage(msg),
+  );
+  const recentTaskContext = buildRecentTaskContext(activeMessages, options.compactedUntilAt);
+  const selectedRaw: BotMessage[] = [];
   let charBudget = MAX_CONTEXT_CHARS;
   const recent = uncompacted.slice(-MAX_CONTEXT_MESSAGES);
 
   for (let i = recent.length - 1; i >= 0; i -= 1) {
     const msg = recent[i]!;
     const length = msg.content.length;
-    if (selected.length > 0 && length > charBudget) break;
-    selected.push({ role: msg.role, content: msg.content });
+    if (selectedRaw.length > 0 && length > charBudget) break;
+    selectedRaw.push(msg);
     charBudget -= length;
   }
-  selected.reverse();
+  selectedRaw.reverse();
+
+  let lastUserIdx = -1;
+  for (let i = selectedRaw.length - 1; i >= 0; i -= 1) {
+    if (selectedRaw[i]!.role === "user") {
+      lastUserIdx = i;
+      break;
+    }
+  }
+  const timeNote = lastUserIdx >= 0 ? formatDynamicTimeNote(selectedRaw, options.now ?? Date.now()) : "";
+  const selected: BotLlmMessage[] = selectedRaw.map((msg, idx) => ({
+    role: msg.role,
+    content:
+      idx === lastUserIdx && timeNote
+        ? msg.content
+          ? `${msg.content}\n\n${timeNote}`
+          : timeNote
+        : msg.content,
+  }));
 
   return [
     {
@@ -217,6 +323,7 @@ export function buildLlmMessages(
       content: buildBotSystemPrompt(summary, {
         ...options,
         activeMessageCount: selected.length,
+        recentTaskContext,
       }),
     },
     ...selected,

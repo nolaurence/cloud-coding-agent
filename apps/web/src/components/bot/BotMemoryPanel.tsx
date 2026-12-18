@@ -9,6 +9,7 @@ import {
   Pin,
   PinOff,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Trash2,
@@ -73,6 +74,7 @@ function formatIsoDateInput(ms?: number | null): string {
 
 export interface BotMemoryPanelProps {
   memories: BotMemoryItem[];
+  archivedMemories?: BotMemoryItem[];
   episodes: BotMemoryEpisode[];
   stats: BotMemoryStats;
   legacySummary: string;
@@ -110,14 +112,16 @@ export interface BotMemoryPanelProps {
     },
   ) => Promise<void>;
   onDeleteMemory: (id: string) => Promise<void>;
+  onRestoreMemory?: (id: string) => Promise<void>;
   onDeleteEpisode: (id: string) => Promise<void>;
   onClearAll: () => void;
 }
 
-type FilterTab = "all" | BotMemoryCategory | "episodes";
+type FilterTab = "all" | BotMemoryCategory | "episodes" | "archived";
 
 export function BotMemoryPanel({
   memories,
+  archivedMemories = [],
   episodes,
   stats,
   legacySummary,
@@ -136,6 +140,7 @@ export function BotMemoryPanel({
   onCreateMemory,
   onUpdateMemory,
   onDeleteMemory,
+  onRestoreMemory,
   onDeleteEpisode,
   onClearAll,
 }: BotMemoryPanelProps) {
@@ -155,7 +160,7 @@ export function BotMemoryPanel({
   const openCreateForm = () => {
     setEditingId(null);
     setContent("");
-    setCategory(tab !== "all" && tab !== "episodes" ? tab : "preference");
+    setCategory(tab !== "all" && tab !== "episodes" && tab !== "archived" ? tab : "preference");
     setScopeProjectId("");
     setTagsText("");
     setPinned(false);
@@ -235,6 +240,16 @@ export function BotMemoryPanel({
     }
   };
 
+  const handleRestoreItem = async (id: string) => {
+    if (busyId || !onRestoreMemory) return;
+    setBusyId(id);
+    try {
+      await onRestoreMemory(id);
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   const handleDeleteEp = async (id: string) => {
     if (busyId) return;
     setBusyId(id);
@@ -249,12 +264,22 @@ export function BotMemoryPanel({
 
   const filteredMemories = useMemo(() => {
     return memories.filter((m) => {
-      if (tab !== "all" && tab !== "episodes" && m.category !== tab) return false;
+      if (tab !== "all" && tab !== "episodes" && tab !== "archived" && m.category !== tab) {
+        return false;
+      }
       if (!normalizedQuery) return true;
       const haystack = `${m.content} ${(m.tags ?? []).join(" ")} ${m.scopeProjectName ?? ""}`.toLowerCase();
       return haystack.includes(normalizedQuery);
     });
   }, [memories, tab, normalizedQuery]);
+
+  const filteredArchived = useMemo(() => {
+    if (!normalizedQuery) return archivedMemories;
+    return archivedMemories.filter((m) => {
+      const haystack = `${m.content} ${(m.tags ?? []).join(" ")} ${m.scopeProjectName ?? ""}`.toLowerCase();
+      return haystack.includes(normalizedQuery);
+    });
+  }, [archivedMemories, normalizedQuery]);
 
   const filteredEpisodes = useMemo(() => {
     if (!normalizedQuery) return episodes;
@@ -264,7 +289,10 @@ export function BotMemoryPanel({
   }, [episodes, normalizedQuery]);
 
   const hasAnyMemory =
-    memories.length > 0 || episodes.length > 0 || Boolean(legacySummary.trim());
+    memories.length > 0 ||
+    archivedMemories.length > 0 ||
+    episodes.length > 0 ||
+    Boolean(legacySummary.trim());
 
   return (
     <>
@@ -528,6 +556,20 @@ export function BotMemoryPanel({
           >
             归档 ({episodes.length})
           </button>
+          {archivedMemories.length > 0 && (
+            <button
+              type="button"
+              onClick={() => setTab("archived")}
+              className={cn(
+                "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+                tab === "archived"
+                  ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent)]"
+                  : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+              )}
+            >
+              可恢复 ({archivedMemories.length})
+            </button>
+          )}
         </div>
 
         {loading ? (
@@ -535,6 +577,44 @@ export function BotMemoryPanel({
             <Loader2 className="mr-2 size-3.5 animate-spin" />
             <span>正在加载记忆…</span>
           </div>
+        ) : tab === "archived" ? (
+          filteredArchived.length === 0 ? (
+            <div className="dsb-detail-card px-4 py-8 text-center text-[12.5px] text-[var(--bt-ink-3)]">
+              没有可恢复的已归档记忆。
+            </div>
+          ) : (
+            <div className="space-y-2">
+              {filteredArchived.map((item) => (
+                <div key={item.id} className="dsb-detail-card space-y-1.5 p-3 opacity-85">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-1">
+                      <span className="rounded-full bg-[var(--bt-hover)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--bt-ink-2)]">
+                        {CATEGORY_LABELS[item.category] ?? item.category}
+                      </span>
+                      <span className="rounded-full border border-[var(--bt-line)] px-1.5 py-0.5 text-[10px] text-[var(--bt-ink-3)]">
+                        {item.status === "superseded" ? "已被更新替代" : "已软归档"}
+                      </span>
+                    </div>
+                    {onRestoreMemory && (
+                      <button
+                        type="button"
+                        disabled={busyId === item.id}
+                        onClick={() => void handleRestoreItem(item.id)}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--bt-line-2)] px-2 py-0.5 text-[11px] text-[var(--bt-ink-2)] transition-colors hover:border-[var(--bt-accent)]/50 hover:text-[var(--bt-accent)] disabled:opacity-40"
+                      >
+                        <RotateCcw className="size-3" strokeWidth={1.8} />
+                        <span>恢复</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-[12.5px] leading-5 text-[var(--bt-ink-2)]">{item.content}</p>
+                  <div className="text-right text-[10.5px] tabular-nums text-[var(--bt-ink-3)]">
+                    {dateFmt.format(new Date(item.updatedAt))}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )
         ) : tab === "episodes" ? (
           filteredEpisodes.length === 0 ? (
             <div className="dsb-detail-card px-4 py-8 text-center text-[12.5px] text-[var(--bt-ink-3)]">

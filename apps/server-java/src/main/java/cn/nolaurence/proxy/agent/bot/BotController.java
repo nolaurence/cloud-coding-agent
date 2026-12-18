@@ -37,7 +37,7 @@ public class BotController {
     private final BotMemoryConsolidationService consolidationService;
     private final BotToolService toolService;
 
-    private final Set<String> inFlightUsers = ConcurrentHashMap.newKeySet();
+    private final Map<String, AtomicBoolean> inFlightCancels = new ConcurrentHashMap<>();
     private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
     private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
 
@@ -64,7 +64,7 @@ public class BotController {
     public record CronPayload(String name, String cronExpr, String prompt, Boolean enabled) {
     }
 
-    public record MessagePayload(String content, BotStoreService.BotModelSelection model) {
+    public record MessagePayload(String content, BotStoreService.BotModelSelection model, Boolean steer) {
     }
 
     public record CreateMemoryPayload(
@@ -237,6 +237,7 @@ public class BotController {
 
         Map<String, Object> res = new LinkedHashMap<>();
         res.put("memories", view.memories());
+        res.put("archivedMemories", memoryService.listArchivedMemories(user.username(), 50));
         res.put("episodes", episodes);
         res.put("stats", stats);
         res.put("legacySummary", conv.getSummary());
@@ -330,6 +331,27 @@ public class BotController {
         }
     }
 
+    @PostMapping("/api/bot/memories/{id}/restore")
+    public Map<String, Object> restoreMemory(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @PathVariable String id
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        try {
+            BotMemoryService.BotMemoryDto restored = memoryService.restoreMemory(user.username(), id);
+            BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+            return Map.of(
+                    "memory", restored,
+                    "stats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract())
+            );
+        } catch (IllegalArgumentException ex) {
+            if (ex.getMessage() != null && ex.getMessage().contains("不存在")) {
+                throw ApiException.notFound(ex.getMessage());
+            }
+            throw ApiException.badRequest(ex.getMessage());
+        }
+    }
+
     @DeleteMapping("/api/bot/memories/{id}")
     public ResponseEntity<Void> deleteMemory(
             @RequestHeader(value = "Authorization", required = false) String auth,
@@ -406,7 +428,7 @@ public class BotController {
             @RequestParam(value = "includeMemory", required = false) String includeMemory
     ) {
         AuthModels.AuthUser user = authService.requireAuth(auth);
-        if (inFlightUsers.contains(user.username())) {
+        if (inFlightCancels.containsKey(user.username())) {
             throw ApiException.conflict("当前正在生成回复，请先停止后再清空");
         }
         boolean withMem = "1".equals(includeMemory) || "true".equalsIgnoreCase(includeMemory);
@@ -500,7 +522,10 @@ public class BotController {
         if (content.length() > MAX_USER_MESSAGE_CHARS) {
             throw ApiException.badRequest("单条消息不能超过 " + MAX_USER_MESSAGE_CHARS + " 个字符");
         }
-        if (!inFlightUsers.add(user.username())) {
+
+        boolean steer = body != null && Boolean.TRUE.equals(body.steer());
+        AtomicBoolean cancelled = new AtomicBoolean(false);
+        if (!acquireInFlightSlot(user.username(), cancelled, steer)) {
             throw ApiException.conflict("上一条回复仍在生成中，请先停止或等待完成");
         }
 
@@ -509,13 +534,13 @@ public class BotController {
         BotStoreService.BotModelSelection savedSel = conv.getModelProviderId() != null && conv.getModelId() != null
                 ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
                 : null;
-        BotLlmService.ResolvedTarget target = botLlm.resolveTarget(body.model(), savedSel);
+        BotLlmService.ResolvedTarget target = botLlm.resolveTarget(body != null ? body.model() : null, savedSel);
         if (target == null) {
-            inFlightUsers.remove(user.username());
+            inFlightCancels.remove(user.username(), cancelled);
             throw ApiException.badRequest("尚未配置可用的模型服务，请先在「设置 → 模型」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL");
         }
 
-        if (body.model() != null) {
+        if (body != null && body.model() != null) {
             botStore.setModel(user.username(), new BotStoreService.BotModelSelection(target.provider().id(), target.modelId()));
         }
 
@@ -525,7 +550,6 @@ public class BotController {
                 BotLlmService.selectWorkingContextMessages(activeMessages, conv.getCompactedUntilAt());
 
         SseEmitter emitter = new SseEmitter(0L);
-        AtomicBoolean cancelled = new AtomicBoolean(false);
         emitter.onCompletion(() -> cancelled.set(true));
         emitter.onTimeout(() -> cancelled.set(true));
         emitter.onError(ex -> cancelled.set(true));
@@ -545,9 +569,16 @@ public class BotController {
                 sendSse(emitter, "init", initPayload);
 
                 String memoryContext = memoryService.buildMemoryPromptContext(user.username(), content, conv.getSummary());
+                String recentTaskContext = BotLlmService.buildRecentTaskContext(activeMessages, conv.getCompactedUntilAt());
+                String combinedContext = memoryContext;
+                if (!recentTaskContext.isBlank()) {
+                    combinedContext = (combinedContext != null && !combinedContext.isBlank())
+                            ? combinedContext.trim() + "\n\n" + recentTaskContext
+                            : recentTaskContext;
+                }
                 BotPersonaSupport.BotPersonaConfig persona = botStore.getPersona(conv);
                 String systemPrompt = BotLlmService.buildBotSystemPrompt(
-                        memoryContext,
+                        combinedContext,
                         true,
                         false,
                         null,
@@ -709,12 +740,40 @@ public class BotController {
             } catch (Exception ex) {
                 sendSse(emitter, "error", Map.of("error", ex.getMessage() != null ? ex.getMessage() : "生成回复失败"));
             } finally {
-                inFlightUsers.remove(user.username());
+                inFlightCancels.remove(user.username(), cancelled);
                 emitter.complete();
             }
         });
 
         return sseResponse(emitter);
+    }
+
+    private boolean acquireInFlightSlot(String username, AtomicBoolean nextCancel, boolean steer) {
+        long deadline = System.currentTimeMillis() + (steer ? 1600L : 800L);
+        while (true) {
+            AtomicBoolean existing = inFlightCancels.putIfAbsent(username, nextCancel);
+            if (existing == null) {
+                return true;
+            }
+            if (steer) {
+                existing.set(true);
+            }
+            if (!steer && !existing.get()) {
+                return false;
+            }
+            if (System.currentTimeMillis() >= deadline) {
+                if (steer && inFlightCancels.replace(username, existing, nextCancel)) {
+                    return true;
+                }
+                return false;
+            }
+            try {
+                Thread.sleep(40L);
+            } catch (InterruptedException ignored) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     private static Map<String, Object> buildFinalMeta(

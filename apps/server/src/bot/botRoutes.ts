@@ -622,6 +622,7 @@ export function registerBotRoutes(
           llmMessages,
           {
             userId: user.username,
+            botStore: storeInstance,
             codingBridge: deps.codingBridge,
             cronStore: cronStoreInstance,
             threadSearchDeps: deps.threadSearchDeps,

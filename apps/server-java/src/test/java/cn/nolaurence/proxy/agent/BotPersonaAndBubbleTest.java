@@ -332,8 +332,10 @@ class BotPersonaAndBubbleTest {
             assertThat(botMessages).hasSize(2);
             BotStoreService.BotMessageDto callbackMsg = botMessages.get(1);
             assertThat(callbackMsg.content())
-                    .contains("Coding Agent 已完成工作区「Good」的任务")
-                    .contains("已更新 README 并补充本地启动步骤");
+                    .contains("工作区「Good」")
+                    .contains("已更新 README 并补充本地启动步骤")
+                    .doesNotContain("**")
+                    .doesNotContain("|");
             JsonNode meta = (JsonNode) callbackMsg.meta();
             assertThat(meta.path("kind").asText()).isEqualTo("task_result");
             assertThat(meta.path("tasks").get(0).path("status").asText()).isEqualTo("completed");
@@ -342,5 +344,117 @@ class BotPersonaAndBubbleTest {
         } finally {
             unsub.run();
         }
+    }
+
+    @Test
+    void taskEventMessagesAreIsolatedFromAssistantTurnsAndCleanedForSystemContext() {
+        long now = System.currentTimeMillis();
+        BotStoreService.BotMessageDto userAsk = new BotStoreService.BotMessageDto(
+                "m1", "alice", "user", "帮我排查一下分支差异", null, null, null, now - 4000
+        );
+        BotStoreService.BotMessageDto dispatched = new BotStoreService.BotMessageDto(
+                "m2", "alice", "assistant", "已向工作区「demo」提交新任务：**检查差异**", null, null,
+                Map.of("kind", "task_dispatched"), now - 3000
+        );
+        BotStoreService.BotMessageDto taskResultWithTable = new BotStoreService.BotMessageDto(
+                "m3", "alice", "assistant",
+                "### 检查完成\n| 引用 | Fetch 前 | Fetch 后 |\n| --- | --- | --- |\n| main | `abc` | `def` |\n**同步已完成**",
+                null, null, Map.of("kind", "task_result"), now - 2000
+        );
+        BotStoreService.BotMessageDto weatherAsk = new BotStoreService.BotMessageDto(
+                "m4", "alice", "user", "杭州未来七天天气怎么样", null, null, null, now - 1000
+        );
+
+        List<BotStoreService.BotMessageDto> all = List.of(userAsk, dispatched, taskResultWithTable, weatherAsk);
+        List<BotStoreService.BotMessageDto> working = BotLlmService.selectWorkingContextMessages(all, null);
+        assertThat(working)
+                .extracting(BotStoreService.BotMessageDto::id)
+                .containsExactly("m1", "m4");
+
+        String taskCtx = BotLlmService.buildRecentTaskContext(all, null);
+        assertThat(taskCtx)
+                .contains("【后台 Coding Agent 近期动态")
+                .contains("已派发任务")
+                .contains("任务结果")
+                .contains("同步已完成")
+                .doesNotContain("|")
+                .doesNotContain("**")
+                .doesNotContain("###");
+
+        String firstTurnPrompt = BotLlmService.buildBotSystemPrompt(taskCtx, true, false, null, BotPersonaSupport.DEFAULT_PERSONA, 1);
+        assertThat(firstTurnPrompt)
+                .contains("严禁画 Markdown 表格")
+                .contains("严禁随手加粗")
+                .contains("【风格提醒】")
+                .contains("【后台 Coding Agent 近期动态")
+                .doesNotContain("当前时间：");
+
+        String cronPrompt = BotLlmService.buildBotSystemPrompt("", true, true, "早报", BotPersonaSupport.DEFAULT_PERSONA, 1);
+        assertThat(cronPrompt).contains("当前时间：");
+    }
+
+    @Test
+    void dynamicTimeGapSearchChatHistoryAskUserAndMemoryRestoreWork() throws Exception {
+        long now = System.currentTimeMillis();
+        BotStoreService.BotMessageDto earlier = new BotStoreService.BotMessageDto(
+                "t1", "bob", "assistant", "好的，明天聊", null, null, null, now - 3L * 3600L * 1000L
+        );
+        BotStoreService.BotMessageDto latest = new BotStoreService.BotMessageDto(
+                "t2", "bob", "user", "我回来啦", null, null, null, now
+        );
+        String timeNote = BotLlmService.formatDynamicTimeNote(List.of(earlier, latest), now);
+        assertThat(timeNote)
+                .contains("[当前时间：")
+                .contains("距上次聊天已过 3 小时");
+
+        // search_chat_history 跨 48h 压缩水位线检索原文并支持 aroundMessageId 展开
+        String userId = "dsbot-u-" + UUID.randomUUID();
+        BotStoreService.BotMessageDto oldMsg = botStore.appendMessage(
+                userId, "user", "记一下生产接口地址是 https://api.example.internal/v2/health", null, null, null, now - 72L * 3600L * 1000L
+        );
+        botStore.appendMessage(userId, "assistant", "收到，记住啦。", null, null, null, now - 72L * 3600L * 1000L + 1000);
+        botStore.commitCompaction(userId, 2, now - 48L * 3600L * 1000L, now);
+
+        BotLlmService.ToolExecutionResult histSearch = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("h1", "search_chat_history", "{\"query\":\"health\"}")
+        );
+        assertThat(histSearch.trace().ok()).isTrue();
+        assertThat(histSearch.output()).contains(oldMsg.id()).contains("api.example.internal/v2/health");
+
+        BotLlmService.ToolExecutionResult histAround = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("h2", "search_chat_history", "{\"aroundMessageId\":\"" + oldMsg.id() + "\"}")
+        );
+        assertThat(histAround.trace().ok()).isTrue();
+        assertThat(histAround.output()).contains("收到，记住啦");
+
+        // ask_user 工具返回前端快捷点选胶囊
+        BotLlmService.ToolExecutionResult askRes = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall(
+                        "a1",
+                        "ask_user",
+                        "{\"question\":\"每天几点提醒你？\",\"options\":[{\"label\":\"早上 9 点\"},{\"label\":\"晚上 8 点\",\"value\":\"每天晚上8点提醒我\"}]}"
+                )
+        );
+        assertThat(askRes.trace().ok()).isTrue();
+        assertThat(askRes.quickReplies())
+                .extracting(BotPersonaSupport.QuickReply::label)
+                .containsExactly("早上 9 点", "晚上 8 点");
+
+        // 软归档记忆恢复 + L1 预算溢流提示
+        BotMemoryService.BotMemoryDto mem = memoryService.createMemory(
+                userId,
+                new BotMemoryService.CreateMemoryInput("喜欢用中文简短回复", "preference", null, List.of("风格"), "manual", 4, false, null)
+        );
+        assertThat(memoryService.deleteMemory(userId, mem.id(), false)).isTrue();
+        assertThat(memoryService.listArchivedMemories(userId, 10))
+                .extracting(BotMemoryService.BotMemoryDto::id)
+                .contains(mem.id());
+
+        BotMemoryService.BotMemoryDto restored = memoryService.restoreMemory(userId, mem.id());
+        assertThat(restored.status()).isEqualTo("active");
+        assertThat(memoryService.listArchivedMemories(userId, 10)).isEmpty();
     }
 }

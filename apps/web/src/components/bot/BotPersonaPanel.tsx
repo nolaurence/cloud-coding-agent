@@ -9,6 +9,54 @@ export const DEFAULT_BOT_PERSONA: BotPersonaConfig = {
   multiBubble: true,
 };
 
+export type BotMessageLayout = "bubble" | "flat";
+
+export interface BotUiPrefs {
+  layout: BotMessageLayout;
+  bubbleWidth: number;
+  flatWidth: number;
+  showReasoning: boolean;
+}
+
+export const DEFAULT_BOT_UI_PREFS: BotUiPrefs = {
+  layout: "bubble",
+  bubbleWidth: 82,
+  flatWidth: 100,
+  showReasoning: false,
+};
+
+const BOT_UI_PREFS_KEY = "cca_bot_ui_prefs_v1";
+
+function clampWidth(val: unknown, fallback: number): number {
+  const n = typeof val === "number" ? val : Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(50, Math.min(100, Math.round(n / 5) * 5));
+}
+
+export function loadBotUiPrefs(): BotUiPrefs {
+  try {
+    const raw = localStorage.getItem(BOT_UI_PREFS_KEY);
+    if (!raw) return { ...DEFAULT_BOT_UI_PREFS };
+    const parsed = JSON.parse(raw) as Partial<BotUiPrefs>;
+    return {
+      layout: parsed.layout === "flat" ? "flat" : "bubble",
+      bubbleWidth: clampWidth(parsed.bubbleWidth, DEFAULT_BOT_UI_PREFS.bubbleWidth),
+      flatWidth: clampWidth(parsed.flatWidth, DEFAULT_BOT_UI_PREFS.flatWidth),
+      showReasoning: parsed.showReasoning === true,
+    };
+  } catch {
+    return { ...DEFAULT_BOT_UI_PREFS };
+  }
+}
+
+export function saveBotUiPrefs(prefs: BotUiPrefs): void {
+  try {
+    localStorage.setItem(BOT_UI_PREFS_KEY, JSON.stringify(prefs));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export const MAX_PERSONA_CUSTOM_PROMPT_CHARS = 4000;
 
 export const BOT_PERSONA_PRESET_OPTIONS: ReadonlyArray<{
@@ -52,6 +100,8 @@ export function getPersonaPresetName(preset: BotPersonaPreset): string {
 
 interface BotPersonaPanelProps {
   persona: BotPersonaConfig;
+  uiPrefs?: BotUiPrefs;
+  onChangeUiPrefs?: (next: BotUiPrefs) => void;
   saving: boolean;
   error: string;
   onBack: () => void;
@@ -61,6 +111,8 @@ interface BotPersonaPanelProps {
 
 export function BotPersonaPanel({
   persona,
+  uiPrefs = DEFAULT_BOT_UI_PREFS,
+  onChangeUiPrefs,
   saving,
   error,
   onBack,
@@ -225,6 +277,105 @@ export function BotPersonaPanel({
             </span>
           </button>
         </section>
+
+        {/* 界面显示与排版（即改即生效） */}
+        {onChangeUiPrefs && (
+          <section className="mb-4 space-y-2">
+            <div className="text-[12px] font-medium text-[var(--bt-ink-2)]">对话外观</div>
+
+            <div className="dsb-detail-card space-y-3 px-3 py-2.5">
+              {/* 气泡 / 平铺切换 */}
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[12.5px] font-medium text-[var(--bt-ink)]">消息布局</span>
+                <div className="inline-flex rounded-[8px] border border-[var(--bt-line)] bg-[var(--bt-hover)]/60 p-0.5 text-[11.5px]">
+                  <button
+                    type="button"
+                    onClick={() => onChangeUiPrefs({ ...uiPrefs, layout: "bubble" })}
+                    className={cn(
+                      "rounded-[6px] px-2.5 py-0.5 transition-colors",
+                      uiPrefs.layout === "bubble"
+                        ? "bg-[var(--bt-card)] font-medium text-[var(--bt-ink)] shadow-2xs"
+                        : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+                    )}
+                  >
+                    气泡
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onChangeUiPrefs({ ...uiPrefs, layout: "flat" })}
+                    className={cn(
+                      "rounded-[6px] px-2.5 py-0.5 transition-colors",
+                      uiPrefs.layout === "flat"
+                        ? "bg-[var(--bt-card)] font-medium text-[var(--bt-ink)] shadow-2xs"
+                        : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+                    )}
+                  >
+                    平铺
+                  </button>
+                </div>
+              </div>
+
+              {/* 宽度滑块 */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[12px]">
+                  <span className="text-[var(--bt-ink-2)]">
+                    {uiPrefs.layout === "flat" ? "正文宽度" : "气泡宽度"}
+                  </span>
+                  <span className="tabular-nums text-[var(--bt-ink-3)]">
+                    {uiPrefs.layout === "flat" ? uiPrefs.flatWidth : uiPrefs.bubbleWidth}%
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={50}
+                  max={100}
+                  step={5}
+                  value={uiPrefs.layout === "flat" ? uiPrefs.flatWidth : uiPrefs.bubbleWidth}
+                  onChange={(e) => {
+                    const val = Number(e.target.value);
+                    onChangeUiPrefs(
+                      uiPrefs.layout === "flat"
+                        ? { ...uiPrefs, flatWidth: val }
+                        : { ...uiPrefs, bubbleWidth: val },
+                    );
+                  }}
+                  className="h-1.5 w-full cursor-pointer accent-[var(--bt-accent)]"
+                />
+              </div>
+
+              {/* 显示思考过程开关 */}
+              <button
+                type="button"
+                role="switch"
+                aria-checked={uiPrefs.showReasoning}
+                onClick={() =>
+                  onChangeUiPrefs({ ...uiPrefs, showReasoning: !uiPrefs.showReasoning })
+                }
+                className="flex w-full items-center justify-between gap-2 border-t border-[var(--bt-line)] pt-2.5 text-left"
+              >
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] font-medium text-[var(--bt-ink)]">显示思考过程</div>
+                  <div className="text-[11px] text-[var(--bt-ink-3)]">
+                    关闭后隐藏模型思考折叠块，只留轻量状态提示
+                  </div>
+                </div>
+                <span
+                  className={cn(
+                    "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full transition-colors",
+                    uiPrefs.showReasoning ? "bg-[var(--bt-accent)]" : "bg-[var(--bt-line-2)]",
+                  )}
+                >
+                  <span
+                    className={cn(
+                      "inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform",
+                      uiPrefs.showReasoning ? "translate-x-[18px]" : "translate-x-[3px]",
+                    )}
+                  />
+                </span>
+              </button>
+            </div>
+          </section>
+        )}
 
         {/* 自定义补充规则 */}
         <section className="mb-4">

@@ -85,13 +85,31 @@ export function createBotCodingBridge(options: {
     }
 
     const finalTask: BotDispatchedTaskRef = { ...watch.taskRef, status };
-    const headline =
+    const plain = bodyText
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter((line) => line && !/^[|\s:-]+$/.test(line))
+      .map((line) =>
+        line
+          .replace(/^#{1,6}\s+/, "")
+          .replaceAll("|", " ")
+          .replaceAll("**", "")
+          .replaceAll("__", "")
+          .replaceAll("`", "")
+          .replace(/\s+/g, " ")
+          .trim(),
+      )
+      .filter(Boolean)
+      .join(" ");
+    const clippedPlain = plain.length > 160 ? `${plain.slice(0, 160)}…` : plain;
+    const content =
       status === "completed"
-        ? `Coding Agent 已完成工作区「${finalTask.projectName}」的任务：**${finalTask.title}**`
-        : `Coding Agent 执行工作区「${finalTask.projectName}」的任务失败：**${finalTask.title}**`;
-    const clippedBody =
-      bodyText.length > 3200 ? `${bodyText.slice(0, 3200)}\n\n…（完整过程请点击下方任务卡片查看）` : bodyText;
-    const content = clippedBody ? `${headline}\n\n${clippedBody}` : headline;
+        ? clippedPlain && !clippedPlain.startsWith("（任务已结束")
+          ? `工作区「${finalTask.projectName}」的「${finalTask.title}」搞定了：${clippedPlain}`
+          : `工作区「${finalTask.projectName}」的「${finalTask.title}」已经跑完了，点下面卡片可以看完整过程。`
+        : clippedPlain
+          ? `工作区「${finalTask.projectName}」的「${finalTask.title}」这边出了点状况：${clippedPlain}`
+          : `工作区「${finalTask.projectName}」的「${finalTask.title}」这边没跑通，点下面卡片看下具体报错。`;
 
     const msg: BotMessage = {
       id: `bot_msg_${crypto.randomUUID()}`,

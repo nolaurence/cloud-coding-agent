@@ -149,7 +149,9 @@ test("compactExpiredBotMessages compacts messages older than 48h into summary wh
     compactedUntilAt: first.compactedUntilAt,
   });
   assert.equal(llmMsgs.length, 2); // system + fresh-1
-  assert.equal(llmMsgs[1]?.content, "今天天气怎么样？");
+  assert.ok(llmMsgs[1]?.content.startsWith("今天天气怎么样？"));
+  assert.ok(llmMsgs[1]?.content.includes("[当前时间："));
+  assert.ok(!llmMsgs[0]?.content.includes("当前时间："));
 
   // Second run at same timestamp should be a no-op
   const noop = await compactExpiredBotMessages("alice", {
@@ -749,6 +751,106 @@ test("persona API, multi-bubble SSE commits, and list_workspaces quick choices w
   assert.deepEqual(
     assistantMsgs[2]?.meta?.choices?.map((c) => c.label),
     ["cloud-coding-agent", "billing-service"],
+  );
+});
+
+test("buildLlmMessages isolates task_dispatched and task_result Markdown tables from assistant turns", () => {
+  const now = Date.now();
+  const llmMsgs = buildLlmMessages("", [
+    {
+      id: "m1",
+      userId: "alice",
+      role: "user",
+      content: "帮我查一下仓库状态",
+      createdAt: now - 4000,
+    },
+    {
+      id: "m2",
+      userId: "alice",
+      role: "assistant",
+      content: "已向工作区「demo」提交新任务：**查状态**",
+      createdAt: now - 3000,
+      meta: { kind: "task_dispatched" },
+    },
+    {
+      id: "m3",
+      userId: "alice",
+      role: "assistant",
+      content: "### 状态报告\n| 分支 | 状态 |\n| --- | --- |\n| main | **已同步** |",
+      createdAt: now - 2000,
+      meta: { kind: "task_result" },
+    },
+    {
+      id: "m4",
+      userId: "alice",
+      role: "user",
+      content: "杭州未来七天天气怎么样",
+      createdAt: now - 1000,
+    },
+  ]);
+
+  assert.equal(llmMsgs.length, 3); // system + m1 + m4
+  assert.equal(llmMsgs[1]?.content, "帮我查一下仓库状态");
+  assert.ok(llmMsgs[2]?.content.startsWith("杭州未来七天天气怎么样"));
+  assert.ok(llmMsgs[2]?.content.includes("[当前时间："));
+  assert.ok(!llmMsgs[0]?.content.includes("当前时间："));
+  assert.ok(llmMsgs[0]?.content.includes("【后台 Coding Agent 近期动态"));
+  assert.ok(llmMsgs[0]?.content.includes("已同步"));
+  assert.ok(!llmMsgs[0]?.content.includes("| 分支 |"));
+  assert.ok(llmMsgs[0]?.content.includes("严禁画 Markdown 表格"));
+  assert.ok(llmMsgs[0]?.content.includes("【风格提醒】"));
+});
+
+test("search_chat_history and ask_user tools work with compacted chat history and quick choices", async (t) => {
+  const { executeBotTool } = await import("./botTools.js");
+  const dir = makeTempDir("cca-bot-tools-extra-");
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const bStore = new BotStore(path.join(dir, "bot.json"));
+  await bStore.init();
+
+  const oldTs = Date.now() - 72 * 3600 * 1000;
+  await bStore.appendMessage({
+    id: "old-u1",
+    userId: "alice",
+    role: "user",
+    content: "上次说的网关端口是 9443",
+    createdAt: oldTs,
+  });
+  await bStore.appendMessage({
+    id: "old-a1",
+    userId: "alice",
+    role: "assistant",
+    content: "好的，9443 记下了。",
+    createdAt: oldTs + 1000,
+  });
+
+  const searchRes = await executeBotTool("search_chat_history", JSON.stringify({ query: "9443" }), {
+    userId: "alice",
+    botStore: bStore,
+  });
+  assert.equal(searchRes.trace.ok, true);
+  assert.ok(searchRes.output.includes("old-u1"));
+
+  const aroundRes = await executeBotTool(
+    "search_chat_history",
+    JSON.stringify({ aroundMessageId: "old-u1" }),
+    { userId: "alice", botStore: bStore },
+  );
+  assert.equal(aroundRes.trace.ok, true);
+  assert.ok(aroundRes.output.includes("9443 记下了"));
+
+  const askRes = await executeBotTool(
+    "ask_user",
+    JSON.stringify({
+      question: "想几点推送？",
+      options: [{ label: "早上 9 点" }, { label: "晚上 8 点", value: "晚上 8 点推" }],
+    }),
+    { userId: "alice", botStore: bStore },
+  );
+  assert.equal(askRes.trace.ok, true);
+  assert.deepEqual(
+    askRes.quickReplies?.map((q) => q.label),
+    ["早上 9 点", "晚上 8 点"],
   );
 });
 

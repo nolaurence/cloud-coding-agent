@@ -250,26 +250,32 @@ public class BotLlmService {
     ) {
         BotPersonaSupport.BotPersonaConfig persona = BotPersonaSupport.normalize(rawPersona);
         boolean useMultiBubble = persona.multiBubble() && !isCronRun;
-        String nowText = NOW_FORMATTER.format(Instant.now());
         List<String> sections = new ArrayList<>();
         sections.add(BotPersonaSupport.presetPromptSnippet(persona.preset()));
-        sections.add("当前时间：" + nowText);
+        // 仅单次定时任务把当前时间写入系统提示；日常聊天把动态时间与距上次对话间隔附在最新用户消息侧，
+        // 保持系统提示词前缀字节级稳定以命中大模型 Prompt Prefix Cache。
+        if (isCronRun) {
+            sections.add("当前时间：" + NOW_FORMATTER.format(Instant.now()));
+        }
 
         List<String> styleRules = new ArrayList<>(List.of(
                 "沟通风格（最高优先级，必须严格遵守）：",
-                "1. 像微信/iMessage 里一个靠谱的熟人聊天：用自然、口语化的完整句子，不要客服腔，不要产品说明书口吻。",
-                "2. 长度跟用户对等：大多数日常回复只需 1～2 句话，两小段就已经算长了。对方只发几个字（如「你能干些啥」「在吗」），你就用 1～3 句短话直接答复；只有用户明确要求展开拆解、写长文，或任务本身需要细节时才写长。",
-                "3. 自然段优先，克制 Markdown：默认不要写标题、小标题，不要用「**标签**：说明」的清单模板，不要用箭头符号拼句子，少用破折号和 emoji。只在真正并列对比多项具体内容（如链接/数据/步骤）或极关键事实时，才克制地用列表或加粗。",
-                "4. 结论先行，删掉一切元废话：直接给答案、判断或成品第一行；禁止复述用户问题，禁止「你可以把我当成…」「以下是总结」之类开场白，禁止「如有需要随时告诉我」等客套收尾。",
-                "5. 动作导向，不摆烂：需要翻记忆或看工作区时直接调工具去查；需要多步查找时可以先回一句极短的动作确认（如「我翻下之前的记录。」）再执行，不要先长篇解释「我不能做什么」。",
-                "6. 隐藏内部机制：绝不主动提底层工具名（如 `memory_search`、`list_workspaces`）、不要提「48 小时自动归档」「L1/L2/L3」「Mem0」「系统提示」等机制细节，除非用户明确追问。自然运用记住的偏好和上下文即可。",
+                "1. 像微信上熟人打字聊天：用日常大白话、自然口语的完整句子，绝不用客服腔、天气播报腔、新闻稿腔或产品说明书口吻。",
+                "2. 严格禁止 AI 排版习惯（除非用户明确说「列个表」「用表格」「写文档」）：",
+                "   - 严禁画 Markdown 表格（禁止 `| 列1 | 列2 |`），哪怕回答一周天气、多条新闻、价格对比或搜索结果，也必须消化成自然口语说出来，绝不贴表格。",
+                "   - 严禁随手加粗（不要在聊天句子里用 `**重点**`）、严禁 Markdown 标题（`#`/`##`/`###`）、严禁「**标签**：说明」清单模板。",
+                "   - 少用分号「；」、少用书面括号（如别写「周六（19 日）」，直接说「明天周六」或「周六19号」）、少用破折号和箭头拼句子。",
+                "3. 长度跟用户对等、只挑重点说：大多数日常回复 1～3 句话说完；像一周天气、多条资讯这类多天/多项信息，先说最关键的体感变化或最需要注意的一两天，再顺嘴带过后面几天的趋势就行，不要像预报员一样逐条报流水账。",
+                "4. 结论先行，砍掉一切 AI 废话和免责尾巴：直接给答案、判断或实用建议；禁止复述用户问题，禁止「以下为你整理」「总结如下」之类开场白，禁止「数据来自某某网站」「仅供参考」「后半周临近再看一眼」「如有需要随时告诉我」这类来源免责或客套收尾（除非用户主动要来源链接）。",
+                "5. 动作导向，不摆烂：需要联网查证、翻记忆、搜历史聊天、搜会话或看工作区时直接调工具去查；需要多步查找时可以先回一句极短的动作确认（如「我翻下之前的记录。」）再执行，不要先长篇解释「我不能做什么」。",
+                "6. 隐藏内部机制：绝不主动提底层工具名（如 `memory_search`、`search_chat_history`、`list_workspaces`、`ask_user`）、不要提「48 小时自动归档」「L1/L2/L3」「Mem0」「系统提示」等机制细节，除非用户明确追问。自然运用记住的偏好和上下文即可。",
                 "7. 有温度但不演戏：专注帮用户把事办成，不渲染自己的情绪，不自称人类。默认使用中文；若用户用其他语言提问则顺应对方语言。"
         ));
         if (useMultiBubble) {
             styleRules.add(
-                    "8. IM 多气泡节奏：当一条回复天然有 2～3 个独立节拍（例如先直接答复，再补一句提醒或追问）时，可以在两段之间单独放一行 `"
+                    "8. IM 多气泡节奏：聊天回答如果天然有 2～3 个独立节拍（比如先说天气变化，再补一句穿衣/带伞提醒，或者先直接答复再顺口补一句提醒），就在两段之间单独放一行 `"
                             + BotPersonaSupport.BUBBLE_DELIMITER
-                            + "` 拆成 2～3 条短气泡发出（最多 3 条）；单一简单回答直接发 1 条，不要硬拆句子，也不要在代码块里使用分隔符。"
+                            + "` 拆成 2～3 条短气泡发出（最多 3 条），别把一大坨字全糊在一个气泡里；单一简单回答直接发 1 条，不要硬拆句子，也不要在代码块里使用分隔符。"
             );
         }
         sections.add(String.join("\n", styleRules));
@@ -283,12 +289,16 @@ public class BotLlmService {
                     ? "帮你查天气资料、翻之前的 Coding Agent 记录、定提醒，或者直接派后台 Coding Agent 在工作区里干活都行。" + BotPersonaSupport.BUBBLE_DELIMITER
                             + "平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。"
                     : "帮你查天气资料、翻之前的 Coding Agent 记录、定提醒，或者直接派后台 Coding Agent 在工作区里干活都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
+            String weatherSample = useMultiBubble
+                    ? "这两天挺冷的，明天周六会有雨甚至雨夹雪，最低掉到零度左右，周日雨停了但还是阴冷。" + BotPersonaSupport.BUBBLE_DELIMITER
+                            + "好在从下周一开始就放晴回温了，后面几天基本都是晴天，白天能慢慢升回十来度。这周末出门记得多穿点、带把伞。"
+                    : "这两天挺冷的，明天周六会有雨甚至雨夹雪，最低掉到零度左右，周日雨停了但还是阴冷。好在从下周一开始就放晴回温了，后面几天基本都是晴天，白天能慢慢升回十来度。这周末出门记得多穿点、带把伞。";
             sections.add(String.join("\n",
-                    "对话质感参考（只学节奏与口吻，不要生搬硬套内容）：",
+                    "对话质感参考（只学口语节奏与去表格/去加粗质感，严禁照抄示例里的具体数字或事实，所有事实必须以工具查到的实时结果为准）：",
                     "- 用户：「你能干些啥」",
                     "  回复：" + sampleReply,
-                    "- 用户：「杭州今天天气怎么样」",
-                    "  回复：（先直接调用联网搜索查杭州今日天气，拿到结果后用 1～2 句直接给出气温、天气和带伞/穿衣建议，绝不说查不到实时天气。）"
+                    "- 用户：「杭州未来七天天气怎么样」（先调联网工具拿到真实天气，再用这种微信口吻消化着说）",
+                    "  回复：" + weatherSample
             ));
         }
 
@@ -297,20 +307,22 @@ public class BotLlmService {
             cronLines.add("当前是一次由定时任务「" + (cronName != null && !cronName.isBlank() ? cronName : "定时推送")
                     + "」触发的后台主动推送。请结合用户长期记忆中的偏好，直接完成任务指令并输出高信息密度、适合手机快速扫读的内容（不要寒暄，不要反问）。");
             if (hasMemoryTools) {
-                cronLines.add("你可以直接调用 `web_search`、`web_fetch` 查实时资料，或调用 `list_threads`、`search_threads`、`read_thread`、`memory_search` 获取真实信息后再汇总交付。");
+                cronLines.add("你可以直接调用 `web_search`、`web_fetch` 查实时资料，或调用 `search_chat_history`、`list_threads`、`search_threads`、`read_thread`、`memory_search` 获取真实信息后再汇总交付。");
             }
             sections.add(String.join("\n", cronLines));
         } else if (hasMemoryTools) {
             sections.add(String.join("\n",
-                    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「查不到实时天气/实时信息」「读不到会话」「不能指派任务」）：",
-                    "1. 轻量联网查证（`web_search` + `web_fetch`）：需要实时天气、新闻、股价/汇率、技术文档、开源项目或事实核验时，直接调用 `web_search`（必要时配 `web_fetch` 读正文）拿到真实信息后再精炼作答；绝不空口说自己不能联网或查不到实时天气。",
-                    "2. 跨工作区检索 Coding Agent 历史会话（`list_threads` + `search_threads` + `read_thread`）：用户问起之前干了哪些活、聊过什么、改过什么代码时，直接调用工具翻阅真实会话内容再回答，不要说看不到。",
-                    "3. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当用户要求给某个工作区派任务、改代码、排查仓库、跑命令、操作文件或浏览器时：",
+                    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「查不到实时天气/实时信息」「读不到会话」「翻不到以前的聊天」「不能指派任务」）：",
+                    "1. 轻量联网查证（`web_search` + `web_fetch`）：需要实时天气、新闻、股价/汇率、技术文档、开源项目或事实核验时，直接调用 `web_search`（必要时配 `web_fetch` 读正文）拿到真实信息后消化成自然口语直接作答，不要把网页里的表格或原样大段照搬回来；绝不空口说自己不能联网或查不到实时天气。",
+                    "2. 翻查我们自己更早的聊天原文（`search_chat_history`）：当用户问起几天前/上周聊过的具体原话、链接、报错或细节，而近期上下文和记忆摘要里没有完整细节时，直接调用 `search_chat_history` 检索历史对话原文（可传 `aroundMessageId` 展开前后文），绝不靠猜。",
+                    "3. 跨工作区检索 Coding Agent 历史会话（`list_threads` + `search_threads` + `read_thread`）：用户问起之前干了哪些活、聊过什么、改过什么代码时，直接调用工具翻阅真实会话内容再回答，不要说看不到。",
+                    "4. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当用户要求给某个工作区派任务、改代码、排查仓库、跑命令、操作文件或浏览器时：",
                     "   - 如果用户已经指定了工作区（例如提到某个工作区名称），先调用 `list_workspaces` 核对工作区 ID；若用户已明确具体要做的任务，立刻调用 `dispatch_coding_task` 启动后台任务，并简短告知已开始、完成后会自动推送回来；若用户只说「给某工作区派个任务」还没说具体内容，先顺手核对工作区存在，再直接问一句具体要干啥即可。",
                     "   - 如果用户想派发任务但未指定工作区，先调用 `list_workspaces` 获取可用工作区，然后用一句简短自然的话问用户想在哪个工作区执行（前端会自动附上可点击的工作区按钮，你不用把列表写得很冗长）；严禁擅自猜测工作区。",
                     "   - 如果用户没有可用工作区，简短提醒对方先在左侧边栏创建一个工作区。",
-                    "4. 轻量定时推送（`create_cron_job` / `list_cron_jobs` / `toggle_cron_job` / `delete_cron_job`）：用户想定时提醒、每日天气/早报或周期性关注某件事时，直接帮忙创建或管理定时任务。",
-                    "5. 长期记忆管理：用户明确说「记住…」「以后都…」「我偏好…」或交代长期偏好/项目约定时调用 `memory_save`；纠正旧信息或要求遗忘时调用 `memory_update` / `memory_forget`；查更早讨论或归档时调用 `memory_search`。"
+                    "5. 轻量点选确认（`ask_user`）：需要用户做清晰二选一/多选拍板（如选提醒时间、选方案或确认下一步）时，可以调用 `ask_user` 给前端挂出可点击选项按钮，回复里只用一句简短自然的话提问即可，不用把选项重复写成编号清单。",
+                    "6. 轻量定时推送（`create_cron_job` / `list_cron_jobs` / `toggle_cron_job` / `delete_cron_job`）：用户想定时提醒、每日天气/早报或周期性关注某件事时，直接帮忙创建或管理定时任务。",
+                    "7. 长期记忆管理：用户明确说「记住…」「以后都…」「我偏好…」或交代长期偏好/项目约定时调用 `memory_save`；纠正旧信息或要求遗忘时调用 `memory_update` / `memory_forget`；查更早讨论或归档时调用 `memory_search`。"
             ));
         }
 
@@ -318,10 +330,10 @@ public class BotLlmService {
             sections.add(memoryContext.trim());
         }
 
-        if (!isCronRun && activeMessageCount >= 4) {
-            sections.add("【风格提醒】保持像熟人发消息一样短、直白、自然段优先，不要回到「总起句 + 加粗要点清单」的 AI 模板；"
+        if (!isCronRun) {
+            sections.add("【风格提醒】回复必须像微信熟人打字：纯口语短句、绝不画 Markdown 表格、绝不随手 **加粗**、不写「数据来自…/仅供参考」免责尾巴、不用分号和天气播报腔；"
                     + (useMultiBubble
-                            ? "确需分拍时可用 `" + BotPersonaSupport.BUBBLE_DELIMITER + "` 拆成 2～3 条短气泡。"
+                            ? "内容超过三四句或有两个节奏时，用 `" + BotPersonaSupport.BUBBLE_DELIMITER + "` 自然拆成 2～3 条短气泡。"
                             : "尽量精炼。"));
         }
 
@@ -329,14 +341,15 @@ public class BotLlmService {
     }
 
     /**
-     * L0 工作记忆裁剪：保留最近 MAX_CONTEXT_MESSAGES 条且不超过 MAX_CONTEXT_CHARS 字符，过滤 Cron 推送噪音。
+     * L0 工作记忆裁剪：保留最近 MAX_CONTEXT_MESSAGES 条且不超过 MAX_CONTEXT_CHARS 字符，过滤 Cron 与后台任务卡片噪音。
      */
     public static List<BotStoreService.BotMessageDto> selectWorkingContextMessages(List<BotStoreService.BotMessageDto> history) {
         return selectWorkingContextMessages(history, null);
     }
 
     /**
-     * L0 工作记忆裁剪：仅取未压缩（createdAt > compactedUntilAt）的近期消息作为模型上下文，
+     * L0 工作记忆裁剪：仅取未压缩（createdAt > compactedUntilAt）的近期自然聊天消息作为模型上下文，
+     * 过滤 cron / task_dispatched / task_result 避免后台 Coding Agent 的报告或 Markdown 表格污染助手口语风格；
      * 已压缩的旧消息保留在对话流供用户回看、但不再重复塞入模型窗口（由 L1/L2/L3 长期记忆承载）。
      */
     public static List<BotStoreService.BotMessageDto> selectWorkingContextMessages(
@@ -349,7 +362,7 @@ public class BotLlmService {
         long watermark = compactedUntilAt != null ? compactedUntilAt : Long.MIN_VALUE;
         List<BotStoreService.BotMessageDto> filtered = new ArrayList<>();
         for (BotStoreService.BotMessageDto m : history) {
-            if (isCronMessage(m)) {
+            if (isCronMessage(m) || isTaskEventMessage(m)) {
                 continue;
             }
             if (m.createdAt() <= watermark) {
@@ -377,19 +390,132 @@ public class BotLlmService {
         return ordered;
     }
 
-    public static boolean isCronMessage(BotStoreService.BotMessageDto msg) {
+    private static String extractMetaKind(BotStoreService.BotMessageDto msg) {
         if (msg == null || msg.meta() == null) {
-            return false;
+            return "";
         }
         Object meta = msg.meta();
         if (meta instanceof JsonNode node) {
-            return "cron".equalsIgnoreCase(node.path("kind").asText(""));
+            return node.path("kind").asText("");
         }
         if (meta instanceof Map<?, ?> map) {
             Object kind = map.get("kind");
-            return kind != null && "cron".equalsIgnoreCase(String.valueOf(kind));
+            return kind != null ? String.valueOf(kind) : "";
         }
-        return false;
+        return "";
+    }
+
+    public static boolean isCronMessage(BotStoreService.BotMessageDto msg) {
+        return "cron".equalsIgnoreCase(extractMetaKind(msg));
+    }
+
+    public static boolean isTaskEventMessage(BotStoreService.BotMessageDto msg) {
+        String kind = extractMetaKind(msg);
+        return "task_dispatched".equalsIgnoreCase(kind) || "task_result".equalsIgnoreCase(kind);
+    }
+
+    /**
+     * 将近期未压缩的后台 Coding Agent 任务派发/完成消息清洗为纯文本背景摘要，注入系统提示词而非 assistant 对话轮次，
+     * 既让助手知道后台刚跑过什么任务，又彻底阻断 Coding Agent 的 Markdown 表格/报告格式污染聊天风格。
+     */
+    public static String buildRecentTaskContext(List<BotStoreService.BotMessageDto> history, Long compactedUntilAt) {
+        if (history == null || history.isEmpty()) {
+            return "";
+        }
+        long watermark = compactedUntilAt != null ? compactedUntilAt : Long.MIN_VALUE;
+        List<BotStoreService.BotMessageDto> taskEvents = new ArrayList<>();
+        for (BotStoreService.BotMessageDto m : history) {
+            if (m.createdAt() <= watermark) {
+                continue;
+            }
+            if (isTaskEventMessage(m)) {
+                taskEvents.add(m);
+            }
+        }
+        if (taskEvents.isEmpty()) {
+            return "";
+        }
+        int start = Math.max(0, taskEvents.size() - 5);
+        List<String> lines = new ArrayList<>();
+        lines.add("【后台 Coding Agent 近期动态（仅供参考，聊起时必须用你自己的口语转述，绝不要模仿里面的表格或汇报排版）】");
+        for (int i = start; i < taskEvents.size(); i++) {
+            BotStoreService.BotMessageDto m = taskEvents.get(i);
+            String kind = extractMetaKind(m);
+            String tag = "task_dispatched".equalsIgnoreCase(kind) ? "已派发任务" : "任务结果";
+            String cleaned = sanitizeReportToPlainText(m.content(), 200);
+            if (!cleaned.isBlank()) {
+                lines.add("- [" + tag + "] " + cleaned);
+            }
+        }
+        return lines.size() > 1 ? String.join("\n", lines) : "";
+    }
+
+    public static String sanitizeReportToPlainText(String raw, int maxChars) {
+        if (raw == null || raw.isBlank()) {
+            return "";
+        }
+        StringBuilder sb = new StringBuilder();
+        for (String line : raw.split("\\r?\\n")) {
+            String trimmed = line.trim();
+            if (trimmed.isEmpty()) {
+                continue;
+            }
+            // 过滤 Markdown 表格分隔行（如 | --- | :---: |）
+            if (trimmed.matches("^[|\\s:\\-]+$")) {
+                continue;
+            }
+            String cleaned = trimmed
+                    .replaceAll("^#{1,6}\\s+", "")
+                    .replace("|", " ")
+                    .replace("**", "")
+                    .replace("__", "")
+                    .replace("`", "")
+                    .replaceAll("\\s+", " ")
+                    .trim();
+            if (!cleaned.isEmpty()) {
+                if (sb.length() > 0) {
+                    sb.append(" ");
+                }
+                sb.append(cleaned);
+            }
+        }
+        String merged = sb.toString().trim();
+        if (merged.length() > maxChars) {
+            return merged.substring(0, maxChars) + "…";
+        }
+        return merged;
+    }
+
+    /**
+     * 借鉴 DS-Bot time-context.js：把当前时间和距上一条聊天消息的间隔（>=30 分钟才标注）
+     * 附着在最新一条用户消息尾部（不落库、不破坏系统提示词的前缀缓存）。
+     */
+    public static String formatDynamicTimeNote(List<BotStoreService.BotMessageDto> history, long nowMs) {
+        String nowText = NOW_FORMATTER.format(Instant.ofEpochMilli(nowMs));
+        String gapNote = "";
+        if (history != null && history.size() >= 2) {
+            BotStoreService.BotMessageDto latest = history.get(history.size() - 1);
+            BotStoreService.BotMessageDto prev = history.get(history.size() - 2);
+            long refNow = latest.createdAt() > 0 ? latest.createdAt() : nowMs;
+            long gapMs = refNow - prev.createdAt();
+            if (gapMs >= 30L * 60 * 1000L) {
+                gapNote = "；距上次聊天已过 " + formatDurationZh(gapMs);
+            }
+        }
+        return "[当前时间：" + nowText + gapNote + "]";
+    }
+
+    private static String formatDurationZh(long ms) {
+        long minutes = Math.max(1, ms / 60_000L);
+        if (minutes < 120) {
+            return minutes + " 分钟";
+        }
+        long hours = minutes / 60L;
+        if (hours < 24) {
+            return hours + " 小时";
+        }
+        long days = hours / 24L;
+        return days + " 天";
     }
 
     /**
@@ -630,7 +756,7 @@ public class BotLlmService {
 
     // --- Protocol wire helpers ---
 
-    private List<Map<String, Object>> buildInitialWireMessages(
+    List<Map<String, Object>> buildInitialWireMessages(
             String systemText,
             List<BotStoreService.BotMessageDto> history,
             boolean isAnthropic,
@@ -640,9 +766,23 @@ public class BotLlmService {
         if (!isAnthropic && !isResponses) {
             messages.add(Map.of("role", "system", "content", systemText));
         }
-        for (BotStoreService.BotMessageDto m : history) {
+        int lastUserIdx = -1;
+        for (int i = history.size() - 1; i >= 0; i--) {
+            if (!"assistant".equals(history.get(i).role())) {
+                lastUserIdx = i;
+                break;
+            }
+        }
+        boolean appendTimeNote = lastUserIdx >= 0 && (systemText == null || !systemText.contains("当前时间："));
+        String timeNote = appendTimeNote ? formatDynamicTimeNote(history, System.currentTimeMillis()) : "";
+
+        for (int i = 0; i < history.size(); i++) {
+            BotStoreService.BotMessageDto m = history.get(i);
             String role = "assistant".equals(m.role()) ? "assistant" : "user";
             String content = m.content() != null ? m.content() : "";
+            if (appendTimeNote && i == lastUserIdx) {
+                content = content.isEmpty() ? timeNote : content + "\n\n" + timeNote;
+            }
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("role", role);
             item.put("content", content);

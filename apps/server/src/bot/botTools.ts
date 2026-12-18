@@ -17,11 +17,13 @@ import {
 import type { BotCodingBridge } from "./botCodingBridge.js";
 import { botCronStore, type BotCronStore } from "./botCron.js";
 import type { BotToolDefinition } from "./botLlm.js";
+import { botStore, type BotStore } from "./botStore.js";
 import type { BotDispatchedTaskRef, BotQuickReply, BotToolTrace } from "./botTypes.js";
 import { runBotWebFetch, runBotWebSearch } from "./botWebTools.js";
 
 export interface BotToolContext {
   userId: string;
+  botStore?: BotStore;
   codingBridge?: BotCodingBridge;
   cronStore?: BotCronStore;
   threadSearchDeps?: ThreadSearchDependencies;
@@ -47,6 +49,8 @@ const TOOL_LABELS: Record<string, string> = {
   memory_forget: "遗忘记忆",
   web_search: "联网搜索",
   web_fetch: "读取网页",
+  search_chat_history: "翻找历史聊天",
+  ask_user: "提供快捷选项",
   search_threads: "搜索历史会话",
   list_threads: "查看会话列表",
   read_thread: "读取会话详情",
@@ -80,6 +84,12 @@ export function describeBotToolActivity(name: string, rawArgs: string): string {
       }
       return "正在阅读网页内容…";
     }
+    case "search_chat_history": {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      return q ? `正在翻找我们聊过的「${clip(q, 18)}」…` : "正在翻找之前的聊天记录…";
+    }
+    case "ask_user":
+      return "正在整理选项…";
     case "search_threads": {
       const q = typeof args.query === "string" ? args.query.trim() : "";
       return q ? `正在翻看和「${clip(q, 20)}」相关的历史对话…` : "正在翻看历史 Agent 对话…";
@@ -140,6 +150,20 @@ export function getBotToolDefinitions(ctx: BotToolContext): BotToolDefinition[] 
           maxChars: { type: "integer", minimum: 500, maximum: 24000, description: "最大字符数（默认 10000）" },
         },
         required: ["url"],
+        additionalProperties: false,
+      },
+    },
+    {
+      name: "search_chat_history",
+      description:
+        "检索当前用户与个人助手自己的全部历史聊天原文（含 48 小时前已压缩归档的原始对话）。当用户问起之前聊过的具体原话、链接、报错或细节时调用。",
+      parameters: {
+        type: "object",
+        properties: {
+          query: { type: "string", description: "可选，搜索关键词或短语（多个词空格分隔）" },
+          aroundMessageId: { type: "string", description: "可选，传入某条消息的 messageId 展开前后上下文" },
+          limit: { type: "integer", minimum: 1, maximum: 30, description: "返回条数（默认 10）" },
+        },
         additionalProperties: false,
       },
     },
@@ -344,6 +368,33 @@ export function getBotToolDefinitions(ctx: BotToolContext): BotToolDefinition[] 
           additionalProperties: false,
         },
       },
+      {
+        name: "ask_user",
+        description: "在回复下方挂出一组可点击的快捷选项胶囊，方便用户一键拍板。",
+        parameters: {
+          type: "object",
+          properties: {
+            question: { type: "string", description: "简短的一句话提问" },
+            options: {
+              type: "array",
+              minItems: 2,
+              maxItems: 6,
+              items: {
+                type: "object",
+                properties: {
+                  label: { type: "string", description: "按钮文案" },
+                  value: { type: "string", description: "可选，点击后发出的消息文本" },
+                  description: { type: "string", description: "可选，提示说明" },
+                },
+                required: ["label"],
+                additionalProperties: false,
+              },
+            },
+          },
+          required: ["question", "options"],
+          additionalProperties: false,
+        },
+      },
     );
   }
 
@@ -370,8 +421,97 @@ export async function executeBotTool(
   const args = parseArgs(rawArgs);
   const label = botToolLabel(name);
   const cronStore = ctx.cronStore ?? botCronStore;
+  const targetBotStore = ctx.botStore ?? botStore;
+
+  const webStyleHint =
+    "如果是日常聊天，请把上面的搜索/网页信息消化成微信熟人口语直接回答：只挑重点和体感说，严禁画 Markdown 表格、严禁随手 **加粗**、不要加「数据来自…/仅供参考」免责尾巴（除非用户明确要表格或链接）。";
 
   try {
+    if (name === "search_chat_history") {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      const aroundId = typeof args.aroundMessageId === "string" ? args.aroundMessageId.trim() : "";
+      const limit = Math.max(1, Math.min(30, typeof args.limit === "number" ? Math.floor(args.limit) : 10));
+      const all = (await targetBotStore.listMessages(ctx.userId)).filter(
+        (m) => m.meta?.kind !== "task_dispatched" && m.meta?.kind !== "task_result",
+      );
+      const fmt = (m: (typeof all)[number], maxLen: number) => ({
+        messageId: m.id,
+        role: m.role,
+        time: new Date(m.createdAt).toISOString().slice(0, 16).replace("T", " "),
+        content: m.content.length > maxLen ? `${m.content.slice(0, maxLen)}…` : m.content,
+      });
+      if (aroundId) {
+        const idx = all.findIndex((m) => m.id === aroundId);
+        if (idx < 0) {
+          return {
+            output: JSON.stringify({ ok: false, error: "未找到该历史消息 ID" }),
+            trace: { name, label, summary: "未找到指定历史消息", ok: true },
+          };
+        }
+        const slice = all.slice(Math.max(0, idx - 3), Math.min(all.length, idx + 4)).map((m) => fmt(m, 800));
+        return {
+          output: JSON.stringify({ mode: "around", centerMessageId: aroundId, messages: slice }, null, 2),
+          trace: { name, label, summary: `已展开前后 ${slice.length} 条聊天记录`, ok: true },
+        };
+      }
+      const hits: Array<ReturnType<typeof fmt>> = [];
+      if (!q) {
+        for (const m of all.slice(-limit)) hits.push(fmt(m, 400));
+      } else {
+        const terms = q.toLowerCase().split(/\s+/).filter(Boolean);
+        for (let i = all.length - 1; i >= 0 && hits.length < limit; i -= 1) {
+          const m = all[i]!;
+          const lower = m.content.toLowerCase();
+          if (terms.every((t) => lower.includes(t))) hits.push(fmt(m, 500));
+        }
+      }
+      return {
+        output: JSON.stringify({ totalStored: all.length, matches: hits }, null, 2),
+        trace: {
+          name,
+          label,
+          summary: q ? `「${q.slice(0, 24)}」命中 ${hits.length} 条历史消息` : `已翻阅 ${hits.length} 条历史消息`,
+          ok: true,
+        },
+      };
+    }
+
+    if (name === "ask_user") {
+      const question = typeof args.question === "string" ? args.question.trim() : "";
+      const rawOptions = Array.isArray(args.options) ? args.options : [];
+      const quickReplies: BotQuickReply[] = [];
+      for (const item of rawOptions) {
+        if (!item || typeof item !== "object") continue;
+        const opt = item as Record<string, unknown>;
+        const optLabel = typeof opt.label === "string" ? opt.label.trim() : "";
+        if (!optLabel) continue;
+        const optVal = typeof opt.value === "string" && opt.value.trim() ? opt.value.trim() : optLabel;
+        const optDesc = typeof opt.description === "string" && opt.description.trim() ? opt.description.trim() : undefined;
+        quickReplies.push({
+          label: optLabel.slice(0, 32),
+          value: optVal.slice(0, 200),
+          ...(optDesc ? { description: optDesc.slice(0, 80) } : {}),
+        });
+        if (quickReplies.length >= 6) break;
+      }
+      if (quickReplies.length < 2) {
+        return {
+          output: JSON.stringify({ ok: false, error: "至少需要提供 2 个可点击选项" }),
+          trace: { name, label, summary: "选项不足", ok: false },
+        };
+      }
+      return {
+        output: JSON.stringify({
+          ok: true,
+          question,
+          optionsAttached: quickReplies.length,
+          instruction: "选项按钮已附在消息下方，请用一句简短自然的口语向用户发问后直接结束本轮，不要把选项重复写成编号列表。",
+        }),
+        trace: { name, label, summary: `已附带 ${quickReplies.length} 个快捷选项`, ok: true },
+        quickReplies,
+      };
+    }
+
     if (name === "web_search") {
       const q = typeof args.query === "string" ? args.query.trim() : "";
       const res = await runBotWebSearch(q, {
@@ -381,7 +521,7 @@ export async function executeBotTool(
         signal,
       });
       return {
-        output: JSON.stringify(res, null, 2),
+        output: JSON.stringify({ ...res, _replyStyleHint: webStyleHint }, null, 2),
         trace: {
           name,
           label,
@@ -399,7 +539,7 @@ export async function executeBotTool(
         signal,
       });
       return {
-        output: JSON.stringify(res, null, 2),
+        output: JSON.stringify({ ...res, _replyStyleHint: webStyleHint }, null, 2),
         trace: {
           name,
           label,

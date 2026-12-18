@@ -541,6 +541,41 @@ public class BotMemoryService {
         return true;
     }
 
+    /**
+     * 恢复被软归档（archived）或被替代（superseded）的记忆条目（对应 DS-Bot 记忆整理可撤销语义）。
+     */
+    public BotMemoryDto restoreMemory(String userId, String memoryId) {
+        if (BotMem0Service.isMem0Id(memoryId)) {
+            throw new IllegalArgumentException("远端 Mem0 记忆不支持撤销恢复");
+        }
+        BotMemoryEntity existing = memoryMapper.selectById(memoryId);
+        if (existing == null || !userId.equals(existing.getUserId())) {
+            throw new IllegalArgumentException("记忆条目不存在");
+        }
+        existing.setStatus("active");
+        existing.setSupersededBy(null);
+        existing.setUpdatedAt(System.currentTimeMillis());
+        memoryMapper.upsert(existing);
+        publishMemoryUpdated(userId);
+        return toMemoryDto(existing, loadProjectNames());
+    }
+
+    /**
+     * 列出当前用户可恢复的软归档 / 已替代记忆条目（按更新时间倒序）。
+     */
+    public List<BotMemoryDto> listArchivedMemories(String userId, int limit) {
+        int cap = Math.max(1, Math.min(limit, 100));
+        Map<String, String> projectNames = loadProjectNames();
+        List<BotMemoryEntity> archived = new ArrayList<>();
+        archived.addAll(memoryMapper.selectByUserIdAndStatus(userId, "archived"));
+        archived.addAll(memoryMapper.selectByUserIdAndStatus(userId, "superseded"));
+        archived.sort(Comparator.comparingLong(BotMemoryEntity::getUpdatedAt).reversed());
+        return archived.stream()
+                .limit(cap)
+                .map(e -> toMemoryDto(e, projectNames))
+                .toList();
+    }
+
     public List<BotMemoryEpisodeDto> listEpisodes(String userId) {
         return episodeMapper.selectByUserId(userId).stream()
                 .map(this::toEpisodeDto)
@@ -731,6 +766,7 @@ public class BotMemoryService {
         List<BotMemoryDto> pinnedProjectsAndFacts = new ArrayList<>();
 
         int charUsed = 0;
+        int overflowCount = 0;
         for (BotMemoryDto m : coreCandidates) {
             boolean coreEligible = m.pinned()
                     || "profile".equals(m.category())
@@ -741,7 +777,8 @@ public class BotMemoryService {
                 continue;
             }
             String line = formatMemoryLine(m);
-            if (charUsed + line.length() + 2 > MAX_CORE_PROMPT_CHARS && !includedIds.isEmpty()) {
+            if (!m.pinned() && charUsed + line.length() + 2 > MAX_CORE_PROMPT_CHARS && !includedIds.isEmpty()) {
+                overflowCount++;
                 continue;
             }
             charUsed += line.length() + 2;
@@ -774,6 +811,9 @@ public class BotMemoryService {
                 for (BotMemoryDto m : pinnedProjectsAndFacts) {
                     out.append(formatMemoryLine(m)).append("\n");
                 }
+            }
+            if (overflowCount > 0) {
+                out.append("（另有 ").append(overflowCount).append(" 条较早记忆未常驻，需要时可通过 memory_search 检索）\n");
             }
         }
 

@@ -8,22 +8,30 @@ import org.springframework.stereotype.Service;
 import java.net.URI;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 
 /**
- * 个人助手内置工具执行器（联网搜索/网页抓取、跨工作区会话检索、Coding Agent 派发、记忆治理与定时提醒，
- * 与 apps/server/src/bot/botTools.ts 能力完全对齐）。
+ * 个人助手内置工具执行器（联网搜索/网页抓取、个人历史聊天原文检索、跨工作区会话检索、Coding Agent 派发、
+ * 交互点选卡、记忆治理与定时提醒，与 apps/server/src/bot/botTools.ts 能力完全对齐）。
  */
 @Service
 public class BotToolService {
 
+    private static final DateTimeFormatter HISTORY_TIME_FMT =
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+
     private static final Map<String, String> TOOL_LABELS = Map.ofEntries(
             Map.entry("web_search", "联网搜索"),
             Map.entry("web_fetch", "读取网页"),
+            Map.entry("search_chat_history", "翻找历史聊天"),
+            Map.entry("ask_user", "提供快捷选项"),
             Map.entry("search_threads", "搜索历史会话"),
             Map.entry("list_threads", "查看会话列表"),
             Map.entry("read_thread", "读取会话详情"),
@@ -88,6 +96,11 @@ public class BotToolService {
                 String host = extractHost(url);
                 yield host != null ? "正在阅读 " + host + " 的内容…" : "正在阅读网页内容…";
             }
+            case "search_chat_history" -> {
+                String q = textArg(args, "query");
+                yield q != null ? "正在翻找我们聊过的「" + clip(q, 18) + "」…" : "正在翻找之前的聊天记录…";
+            }
+            case "ask_user" -> "正在整理选项…";
             case "search_threads" -> {
                 String q = textArg(args, "query");
                 yield q != null ? "正在翻看和「" + clip(q, 20) + "」相关的历史对话…" : "正在翻看历史 Agent 对话…";
@@ -137,6 +150,20 @@ public class BotToolService {
                                 "maxChars", Map.of("type", "integer", "minimum", 500, "maximum", 24000, "description", "最大字符数（默认 10000）")
                         ),
                         "required", List.of("url"),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "search_chat_history",
+                "检索当前用户与个人助手自己的全部历史聊天原文（包含 48 小时前已压缩归档的原始对话）。当用户问起之前聊过的具体原话、链接、报错、决定或细节时调用。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "query", Map.of("type", "string", "description", "可选，搜索关键词或短语（多个词用空格分隔）；不传时配合 aroundMessageId 展开前后文或返回近期原文"),
+                                "aroundMessageId", Map.of("type", "string", "description", "可选，传入某条命中消息的 messageId，展开它前后几条完整聊天上下文"),
+                                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 30, "description", "返回条数（默认 10）")
+                        ),
                         "additionalProperties", false
                 )
         ));
@@ -369,6 +396,35 @@ public class BotToolService {
                             "additionalProperties", false
                     )
             ));
+
+            defs.add(new BotLlmService.ToolDefinition(
+                    "ask_user",
+                    "在聊天回复下方挂出一组可点击的快捷选项胶囊，方便用户一键拍板（如选时间、选方案或确认下一步），无需手动打字。",
+                    Map.of(
+                            "type", "object",
+                            "properties", Map.of(
+                                    "question", Map.of("type", "string", "description", "简短的一句话提问"),
+                                    "options", Map.of(
+                                            "type", "array",
+                                            "minItems", 2,
+                                            "maxItems", 6,
+                                            "description", "2～6 个可点击选项",
+                                            "items", Map.of(
+                                                    "type", "object",
+                                                    "properties", Map.of(
+                                                            "label", Map.of("type", "string", "description", "按钮展示的简短文案（建议 12 字以内）"),
+                                                            "value", Map.of("type", "string", "description", "可选，用户点击后发出的消息文本（默认同 label）"),
+                                                            "description", Map.of("type", "string", "description", "可选，悬停提示说明")
+                                                    ),
+                                                    "required", List.of("label"),
+                                                    "additionalProperties", false
+                                            )
+                                    )
+                            ),
+                            "required", List.of("question", "options"),
+                            "additionalProperties", false
+                    )
+            ));
         }
 
         return defs;
@@ -382,6 +438,8 @@ public class BotToolService {
             return switch (name) {
                 case "web_search" -> handleWebSearch(args, label);
                 case "web_fetch" -> handleWebFetch(args, label);
+                case "search_chat_history" -> handleSearchChatHistory(userId, args, label);
+                case "ask_user" -> handleAskUser(args, label);
                 case "search_threads" -> handleSearchThreads(userId, args, label);
                 case "list_threads" -> handleListThreads(userId, args, label);
                 case "read_thread" -> handleReadThread(userId, args, label);
@@ -403,12 +461,148 @@ public class BotToolService {
         }
     }
 
+    private BotLlmService.ToolExecutionResult handleSearchChatHistory(
+            String userId,
+            JsonNode args,
+            String label
+    ) throws Exception {
+        String query = textArg(args, "query");
+        String aroundId = textArg(args, "aroundMessageId");
+        int limit = clampInt(intArg(args, "limit"), 10, 1, 30);
+
+        List<BotStoreService.BotMessageDto> all = botStore.listMessages(userId).stream()
+                .filter(m -> !BotLlmService.isTaskEventMessage(m))
+                .toList();
+
+        if (aroundId != null && !aroundId.isBlank()) {
+            int center = -1;
+            for (int i = 0; i < all.size(); i++) {
+                if (aroundId.equals(all.get(i).id())) {
+                    center = i;
+                    break;
+                }
+            }
+            if (center < 0) {
+                return new BotLlmService.ToolExecutionResult(
+                        objectMapper.writeValueAsString(Map.of("ok", false, "error", "未找到该历史消息 ID")),
+                        new BotLlmService.ToolTrace("search_chat_history", label, "未找到指定历史消息", true),
+                        false
+                );
+            }
+            int from = Math.max(0, center - 3);
+            int to = Math.min(all.size(), center + 4);
+            List<Map<String, Object>> window = new ArrayList<>();
+            for (int i = from; i < to; i++) {
+                window.add(formatHistoryHit(all.get(i), 800));
+            }
+            return new BotLlmService.ToolExecutionResult(
+                    objectMapper.writeValueAsString(Map.of("mode", "around", "centerMessageId", aroundId, "messages", window)),
+                    new BotLlmService.ToolTrace("search_chat_history", label, "已展开前后 " + window.size() + " 条聊天记录", true),
+                    false
+            );
+        }
+
+        List<Map<String, Object>> hits = new ArrayList<>();
+        if (query == null || query.isBlank()) {
+            int start = Math.max(0, all.size() - limit);
+            for (int i = start; i < all.size(); i++) {
+                hits.add(formatHistoryHit(all.get(i), 400));
+            }
+        } else {
+            String[] terms = query.toLowerCase(Locale.ROOT).trim().split("\\s+");
+            for (int i = all.size() - 1; i >= 0 && hits.size() < limit; i--) {
+                BotStoreService.BotMessageDto m = all.get(i);
+                String text = m.content() != null ? m.content().toLowerCase(Locale.ROOT) : "";
+                boolean matched = true;
+                for (String term : terms) {
+                    if (!term.isEmpty() && !text.contains(term)) {
+                        matched = false;
+                        break;
+                    }
+                }
+                if (matched) {
+                    hits.add(formatHistoryHit(m, 500));
+                }
+            }
+        }
+        String traceSummary = (query != null && !query.isBlank())
+                ? "「" + clip(query, 24) + "」命中 " + hits.size() + " 条历史消息"
+                : "已翻阅 " + hits.size() + " 条历史消息";
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("totalStored", all.size(), "matches", hits)),
+                new BotLlmService.ToolTrace("search_chat_history", label, traceSummary, true),
+                false
+        );
+    }
+
+    private static Map<String, Object> formatHistoryHit(BotStoreService.BotMessageDto m, int maxChars) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("messageId", m.id());
+        row.put("role", m.role());
+        row.put("time", HISTORY_TIME_FMT.format(Instant.ofEpochMilli(m.createdAt())));
+        row.put("content", clip(m.content() != null ? m.content().trim() : "", maxChars));
+        return row;
+    }
+
+    private BotLlmService.ToolExecutionResult handleAskUser(JsonNode args, String label) throws Exception {
+        String question = textArg(args, "question");
+        JsonNode optionsNode = args.get("options");
+        List<BotPersonaSupport.QuickReply> replies = new ArrayList<>();
+        if (optionsNode != null && optionsNode.isArray()) {
+            for (JsonNode opt : optionsNode) {
+                String optLabel = textArg(opt, "label");
+                if (optLabel == null || optLabel.isBlank()) {
+                    continue;
+                }
+                String optValue = textArg(opt, "value");
+                String optDesc = textArg(opt, "description");
+                replies.add(new BotPersonaSupport.QuickReply(
+                        clip(optLabel, 32),
+                        (optValue != null && !optValue.isBlank()) ? clip(optValue, 200) : clip(optLabel, 200),
+                        optDesc != null ? clip(optDesc, 80) : null
+                ));
+                if (replies.size() >= 6) {
+                    break;
+                }
+            }
+        }
+        if (replies.size() < 2) {
+            return errorResult("ask_user", label, "至少需要提供 2 个可点击选项");
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("ok", true);
+        payload.put("question", question != null ? question : "");
+        payload.put("optionsAttached", replies.size());
+        payload.put("instruction", "选项按钮已附在消息下方，请用一句简短自然的口语向用户发问后直接结束本轮，不要把选项重复写成编号列表。");
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(payload),
+                new BotLlmService.ToolTrace("ask_user", label, "已附带 " + replies.size() + " 个快捷选项", true),
+                false,
+                replies
+        );
+    }
+
+    private static int clampInt(Integer val, int def, int min, int max) {
+        if (val == null) {
+            return def;
+        }
+        return Math.max(min, Math.min(max, val));
+    }
+
+    private static final String WEB_REPLY_STYLE_HINT =
+            "如果是日常聊天，请把上面的搜索/网页信息消化成微信熟人口语直接回答：只挑重点和体感说，严禁画 Markdown 表格、严禁随手 **加粗**、不要加「数据来自…/仅供参考」免责尾巴（除非用户明确要表格或链接）。";
+
     private BotLlmService.ToolExecutionResult handleWebSearch(JsonNode args, String label) throws Exception {
         String query = textArg(args, "query");
         Integer maxResults = intArg(args, "maxResults");
         BotWebToolService.WebSearchResponse res = webToolService.webSearch(query, maxResults);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("provider", res.provider());
+        payload.put("query", res.query());
+        payload.put("results", res.results());
+        payload.put("_replyStyleHint", WEB_REPLY_STYLE_HINT);
         return new BotLlmService.ToolExecutionResult(
-                objectMapper.writeValueAsString(res),
+                objectMapper.writeValueAsString(payload),
                 new BotLlmService.ToolTrace("web_search", label, "「" + clip(res.query(), 32) + "」命中 " + res.results().size() + " 条", true),
                 false
         );
@@ -421,8 +615,14 @@ public class BotToolService {
         String summary = (res.title() != null && !res.title().isBlank())
                 ? "已读取「" + clip(res.title(), 36) + "」"
                 : "已读取 " + clip(res.url(), 40);
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("url", res.url());
+        payload.put("title", res.title());
+        payload.put("truncated", res.truncated());
+        payload.put("content", res.content());
+        payload.put("_replyStyleHint", WEB_REPLY_STYLE_HINT);
         return new BotLlmService.ToolExecutionResult(
-                objectMapper.writeValueAsString(res),
+                objectMapper.writeValueAsString(payload),
                 new BotLlmService.ToolTrace("web_fetch", label, summary, true),
                 false
         );

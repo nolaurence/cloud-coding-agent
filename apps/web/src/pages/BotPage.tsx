@@ -38,6 +38,7 @@ import {
   deleteBotMemoryEpisode,
   fetchBotMemories,
   fetchBotStream,
+  restoreBotMemory,
   runBotCronNow,
   sendBotMessage,
   subscribeBotEvents,
@@ -66,6 +67,9 @@ import {
   BotPersonaPanel,
   DEFAULT_BOT_PERSONA,
   getPersonaPresetName,
+  loadBotUiPrefs,
+  saveBotUiPrefs,
+  type BotUiPrefs,
 } from "../components/bot/BotPersonaPanel";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
@@ -175,6 +179,7 @@ function ActivityIcon({ name }: { name: string }) {
   }
   if (
     name === "memory_search" ||
+    name === "search_chat_history" ||
     name === "search_threads" ||
     name === "list_threads" ||
     name === "read_thread"
@@ -198,6 +203,10 @@ function fallbackRunningActivity(name: string): string {
       return "正在上网查询相关资料…";
     case "web_fetch":
       return "正在阅读网页内容…";
+    case "search_chat_history":
+      return "正在翻找之前的聊天记录…";
+    case "ask_user":
+      return "正在整理选项…";
     case "search_threads":
       return "正在翻看历史 Agent 对话…";
     case "list_threads":
@@ -239,6 +248,7 @@ function describeLiveActivity(tools: readonly LiveToolActivity[]): string {
   if (!last) return "正在整理回复…";
   if (last.name === "web_search" || last.name === "web_fetch") return "查完资料，正在整理回复…";
   if (
+    last.name === "search_chat_history" ||
     last.name === "search_threads" ||
     last.name === "list_threads" ||
     last.name === "read_thread" ||
@@ -284,6 +294,11 @@ function describeCompletedActivities(tools: readonly BotToolTrace[]): {
   } else if (webFetches.length > 0) {
     primaryIcon = "web_fetch";
     phrases.push(webFetches.some((t) => t.ok) ? "已阅读相关网页" : "读取网页暂时失败");
+  }
+
+  if (names.has("search_chat_history")) {
+    if (phrases.length === 0) primaryIcon = "search_chat_history";
+    phrases.push("已翻找之前的聊天记录");
   }
 
   const threadTools = tools.filter(
@@ -509,6 +524,8 @@ export function BotPage() {
   const [consolidating, setConsolidating] = useState(false);
   const [consolidateNotice, setConsolidateNotice] = useState("");
   const [memoryError, setMemoryError] = useState("");
+  const [archivedMemories, setArchivedMemories] = useState<BotMemoryItem[]>([]);
+  const [uiPrefs, setUiPrefs] = useState<BotUiPrefs>(() => loadBotUiPrefs());
 
   const [detailsOpen, setDetailsOpen] = useState(false);
   const [detailsView, setDetailsView] = useState<"overview" | "persona" | "memory" | "crons">(
@@ -532,16 +549,30 @@ export function BotPage() {
   const [streamingReasoning, setStreamingReasoning] = useState("");
   const [liveTools, setLiveTools] = useState<LiveToolActivity[]>([]);
   const [liveTasks, setLiveTasks] = useState<BotDispatchedTaskRef[]>([]);
+  const [queuedMessages, setQueuedMessages] = useState<Array<{ id: string; text: string }>>([]);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [clearDialog, setClearDialog] = useState<"messages" | "memory" | null>(null);
   const [clearing, setClearing] = useState(false);
   const [showScrollBottom, setShowScrollBottom] = useState(false);
+  const [readingPill, setReadingPill] = useState<{
+    messageId: string;
+    activeHeadingIndex: number;
+    headings: Array<{ id: string; text: string; level: number }>;
+  } | null>(null);
+  const [readingMenuOpen, setReadingMenuOpen] = useState(false);
 
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const plusMenuRef = useRef<HTMLDivElement | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stickToBottomRef = useRef(true);
+  const readingRafRef = useRef<number>(0);
+  const steerTextRef = useRef<string | null>(null);
+
+  const handleChangeUiPrefs = useCallback((next: BotUiPrefs) => {
+    setUiPrefs(next);
+    saveBotUiPrefs(next);
+  }, []);
 
   const scrollToBottom = useCallback((behavior: ScrollBehavior = "auto") => {
     const el = scrollRef.current;
@@ -562,6 +593,7 @@ export function BotPage() {
     try {
       const snap = await fetchBotMemories();
       setMemoryItems(snap.memories);
+      setArchivedMemories(snap.archivedMemories ?? []);
       setMemoryEpisodes(snap.episodes);
       setMemoryStats(snap.stats);
       setSummary(snap.legacySummary ?? "");
@@ -667,6 +699,78 @@ export function BotPage() {
     adjustTextareaHeight();
   }, [input, adjustTextareaHeight]);
 
+  const computeReadingPill = useCallback(() => {
+    const container = scrollRef.current;
+    if (!container || streaming) {
+      setReadingPill(null);
+      setReadingMenuOpen(false);
+      return;
+    }
+    const cRect = container.getBoundingClientRect();
+    const visibleTop = cRect.top + 68;
+    const visibleHeight = Math.max(160, cRect.height - 140);
+    const nodes = container.querySelectorAll<HTMLElement>("[data-bot-assistant-msg]");
+
+    for (let i = nodes.length - 1; i >= 0; i -= 1) {
+      const node = nodes[i]!;
+      const rect = node.getBoundingClientRect();
+      if (rect.height <= visibleHeight) continue;
+      if (rect.top >= visibleTop - 12) continue;
+      if (rect.bottom <= visibleTop + 96) continue;
+
+      const messageId = node.dataset.botAssistantMsg ?? "";
+      const headingEls = Array.from(node.querySelectorAll<HTMLElement>("h1, h2, h3, h4")).filter(
+        (h) => !h.closest("blockquote, table, details") && Boolean(h.textContent?.trim()),
+      );
+      const headings = headingEls.map((h, idx) => ({
+        id: `${messageId}-h-${idx}`,
+        text: h.textContent!.trim(),
+        level: Number(h.tagName.slice(1)) || 2,
+      }));
+      let activeIdx = -1;
+      for (let hIdx = 0; hIdx < headingEls.length; hIdx += 1) {
+        if (headingEls[hIdx]!.getBoundingClientRect().top <= visibleTop + 32) {
+          activeIdx = hIdx;
+        }
+      }
+      setReadingPill((prev) => {
+        if (
+          prev &&
+          prev.messageId === messageId &&
+          prev.activeHeadingIndex === activeIdx &&
+          prev.headings.length === headings.length
+        ) {
+          return prev;
+        }
+        return { messageId, activeHeadingIndex: activeIdx, headings };
+      });
+      return;
+    }
+    setReadingPill(null);
+    setReadingMenuOpen(false);
+  }, [streaming]);
+
+  const scrollToReadingTarget = useCallback((messageId: string, headingIndex?: number) => {
+    const container = scrollRef.current;
+    if (!container) return;
+    const msgEl = container.querySelector<HTMLElement>(
+      `[data-bot-assistant-msg="${CSS.escape(messageId)}"]`,
+    );
+    if (!msgEl) return;
+    let targetEl: HTMLElement = msgEl;
+    if (typeof headingIndex === "number" && headingIndex >= 0) {
+      const headingEls = Array.from(msgEl.querySelectorAll<HTMLElement>("h1, h2, h3, h4")).filter(
+        (h) => !h.closest("blockquote, table, details") && Boolean(h.textContent?.trim()),
+      );
+      if (headingEls[headingIndex]) targetEl = headingEls[headingIndex]!;
+    }
+    const cRect = container.getBoundingClientRect();
+    const tRect = targetEl.getBoundingClientRect();
+    const nextTop = container.scrollTop + (tRect.top - cRect.top) - 76;
+    container.scrollTo({ top: Math.max(0, nextTop), behavior: "smooth" });
+    setReadingMenuOpen(false);
+  }, []);
+
   const handleScroll = () => {
     const el = scrollRef.current;
     if (!el) return;
@@ -674,7 +778,19 @@ export function BotPage() {
     const atBottom = distance < 72;
     stickToBottomRef.current = atBottom;
     setShowScrollBottom(!atBottom);
+    if (!readingRafRef.current) {
+      readingRafRef.current = window.requestAnimationFrame(() => {
+        readingRafRef.current = 0;
+        computeReadingPill();
+      });
+    }
   };
+
+  useEffect(() => {
+    return () => {
+      if (readingRafRef.current) window.cancelAnimationFrame(readingRafRef.current);
+    };
+  }, []);
 
   const handleModelChange = async (value: string) => {
     const next = parseModelKey(value);
@@ -707,13 +823,30 @@ export function BotPage() {
     abortRef.current?.abort();
   };
 
-  const handleSend = async (rawText?: string) => {
+  const handleSend = async (rawText?: string, opts?: { steer?: boolean }) => {
     const text = (rawText ?? input).trim();
-    if (!text || streaming) return;
+    if (!text) return;
     if (models.length === 0) {
       setError("尚未配置可用的模型，请先在「设置 → 模型」中添加模型");
       setDetailsOpen(true);
       setDetailsView("overview");
+      return;
+    }
+
+    // 回复进行中允许像微信一样连发：默认自动排入队列，也可一键「插话」打断重答
+    if (streaming && !opts?.steer) {
+      setQueuedMessages((prev) => [
+        ...prev,
+        { id: `q-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`, text },
+      ]);
+      if (rawText === undefined) setInput("");
+      return;
+    }
+
+    if (streaming && opts?.steer) {
+      steerTextRef.current = text;
+      if (rawText === undefined) setInput("");
+      abortRef.current?.abort();
       return;
     }
 
@@ -744,7 +877,7 @@ export function BotPage() {
 
     try {
       await sendBotMessage(
-        { content: text, model: selectedModel },
+        { content: text, model: selectedModel, steer: opts?.steer },
         {
           onInit: (init) => {
             userMsgPersisted = true;
@@ -858,6 +991,37 @@ export function BotPage() {
     }
   };
 
+  // 流式结束后自动衔接「插话」或「待发送队列」里的消息
+  useEffect(() => {
+    if (streaming) return;
+    const pendingSteer = steerTextRef.current;
+    if (pendingSteer) {
+      steerTextRef.current = null;
+      void handleSend(pendingSteer, { steer: true });
+      return;
+    }
+    if (queuedMessages.length > 0) {
+      const combined = queuedMessages.map((q) => q.text).join("\n");
+      setQueuedMessages([]);
+      void handleSend(combined);
+    }
+  }, [streaming, queuedMessages]);
+
+  const handleSteerQueued = (itemId?: string) => {
+    if (itemId) {
+      const target = queuedMessages.find((q) => q.id === itemId);
+      if (!target) return;
+      setQueuedMessages((prev) => prev.filter((q) => q.id !== itemId));
+      void handleSend(target.text, { steer: true });
+      return;
+    }
+    if (queuedMessages.length > 0) {
+      const combined = queuedMessages.map((q) => q.text).join("\n");
+      setQueuedMessages([]);
+      void handleSend(combined, { steer: true });
+    }
+  };
+
   const handleConfirmClear = async () => {
     if (!clearDialog || clearing) return;
     setClearing(true);
@@ -870,6 +1034,7 @@ export function BotPage() {
         setLastCompactedAt(res.lastCompactedAt);
         setCompactedUntilAt(res.compactedUntilAt ?? null);
         setMemoryItems([]);
+        setArchivedMemories([]);
         setMemoryEpisodes([]);
         if (res.memoryStats) {
           setMemoryStats(res.memoryStats);
@@ -880,6 +1045,9 @@ export function BotPage() {
       } else {
         const res = await clearBotMessages(false);
         setMessages([]);
+        setReadingPill(null);
+        setReadingMenuOpen(false);
+        setQueuedMessages([]);
         setSummary(res.summary);
         setCompactedCount(res.compactedCount);
         setLastCompactedAt(res.lastCompactedAt);
@@ -1062,6 +1230,19 @@ export function BotPage() {
       await loadMemories({ silent: true });
     } catch (err) {
       setMemoryError(err instanceof Error ? err.message : "删除记忆失败");
+    }
+  };
+
+  const handleRestoreMemoryItem = async (id: string) => {
+    setMemoryError("");
+    try {
+      const res = await restoreBotMemory(id);
+      setArchivedMemories((prev) => prev.filter((m) => m.id !== id));
+      setMemoryItems((prev) => [res.memory, ...prev.filter((m) => m.id !== res.memory.id)]);
+      setMemoryStats(res.stats);
+      await loadMemories({ silent: true });
+    } catch (err) {
+      setMemoryError(err instanceof Error ? err.message : "恢复记忆失败");
     }
   };
 
@@ -1251,6 +1432,78 @@ export function BotPage() {
           </button>
         </div>
 
+        {/* 长回复阅读胶囊（仅滚到长回复中间时出现，平时完全隐身） */}
+        {readingPill && (
+          <div className="pointer-events-none absolute inset-x-0 top-[64px] z-20 px-4 sm:px-6">
+            <div className="mx-auto flex w-full max-w-[748px] items-start">
+              <div className="pointer-events-auto relative">
+                <div className="dsb-pill inline-flex h-[28px] max-w-[min(340px,calc(100vw-32px))] items-center overflow-hidden rounded-full text-[12px] text-[var(--bt-ink-2)] shadow-sm">
+                  <button
+                    type="button"
+                    title="回到这条回复开头"
+                    aria-label="回到这条回复开头"
+                    onClick={() => scrollToReadingTarget(readingPill.messageId)}
+                    className={cn(
+                      "inline-flex h-full items-center gap-1 transition-colors hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)]",
+                      readingPill.headings.length >= 2 ? "px-2" : "px-2.5",
+                    )}
+                  >
+                    <ArrowUp className="size-3.5 shrink-0" strokeWidth={1.8} />
+                    {readingPill.headings.length < 2 && <span>回到回复开头</span>}
+                  </button>
+
+                  {readingPill.headings.length >= 2 && (
+                    <>
+                      <span className="h-3.5 w-px bg-[var(--bt-line-2)]" />
+                      <button
+                        type="button"
+                        aria-expanded={readingMenuOpen}
+                        onClick={() => setReadingMenuOpen((v) => !v)}
+                        className="inline-flex h-full min-w-0 items-center gap-1 pr-2.5 pl-2 transition-colors hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)]"
+                      >
+                        <span className="truncate">
+                          {readingPill.activeHeadingIndex >= 0
+                            ? readingPill.headings[readingPill.activeHeadingIndex]?.text
+                            : "目录"}
+                        </span>
+                        <ChevronDown className="size-3 shrink-0" strokeWidth={1.8} />
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                {readingMenuOpen && readingPill.headings.length >= 2 && (
+                  <div className="dsb-detail-card absolute top-[34px] left-0 z-30 max-h-[260px] w-[min(300px,calc(100vw-32px))] overflow-y-auto p-1 shadow-lg">
+                    {(() => {
+                      const minLevel = Math.min(...readingPill.headings.map((h) => h.level));
+                      return readingPill.headings.map((h, hIdx) => {
+                        const indent = Math.min(2, Math.max(0, h.level - minLevel));
+                        const active = hIdx === readingPill.activeHeadingIndex;
+                        return (
+                          <button
+                            key={h.id}
+                            type="button"
+                            onClick={() => scrollToReadingTarget(readingPill.messageId, hIdx)}
+                            style={{ paddingLeft: `${10 + indent * 12}px` }}
+                            className={cn(
+                              "block w-full truncate rounded-[7px] py-1.5 pr-2.5 text-left text-[12px] transition-colors hover:bg-[var(--bt-hover)]",
+                              active
+                                ? "font-medium text-[var(--bt-accent)]"
+                                : "text-[var(--bt-ink-2)] hover:text-[var(--bt-ink)]",
+                            )}
+                          >
+                            {h.text}
+                          </button>
+                        );
+                      });
+                    })()}
+                  </div>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
         {/* 连续单流消息列表 */}
         <div
           ref={scrollRef}
@@ -1375,7 +1628,10 @@ export function BotPage() {
 
                         {msg.role === "user" ? (
                           <div className="flex justify-end">
-                            <div className="dsb-user-bubble max-w-[76%] whitespace-pre-wrap">
+                            <div
+                              style={{ maxWidth: `${Math.min(92, uiPrefs.bubbleWidth)}%` }}
+                              className="dsb-user-bubble whitespace-pre-wrap"
+                            >
                               {msg.content}
                             </div>
                           </div>
@@ -1411,29 +1667,65 @@ export function BotPage() {
                               />
                             ) : (
                               <>
+                                {uiPrefs.layout === "flat" && !groupedWithPrev && (
+                                  <div className="mb-1 flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                                    <BotAvatar size={18} />
+                                    <span className="font-medium text-[var(--bt-ink)]">{BOT_NAME}</span>
+                                    <span className="tabular-nums">{timeFormatter.format(new Date(msg.createdAt))}</span>
+                                  </div>
+                                )}
                                 {msg.meta?.tools && msg.meta.tools.length > 0 && (
                                   <ActivityCaption tools={msg.meta.tools} />
                                 )}
-                                {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
+                                {uiPrefs.showReasoning && msg.reasoning && (
+                                  <ReasoningLine text={msg.reasoning} />
+                                )}
 
-                                <div className="flex max-w-[84%] items-end gap-1.5">
-                                  <div className={cn("dsb-bot-bubble min-w-0", bubbleRadiusClass)}>
-                                    <Markdown>{msg.content}</Markdown>
-                                  </div>
-                                  <button
-                                    type="button"
-                                    aria-label="复制回复"
-                                    title="复制回复"
-                                    onClick={() => void handleCopy(msg.id, msg.content)}
-                                    className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
+                                {uiPrefs.layout === "flat" ? (
+                                  <div
+                                    data-bot-assistant-msg={msg.id}
+                                    style={{ maxWidth: `${uiPrefs.flatWidth}%` }}
+                                    className="relative w-full text-[14.5px] leading-[1.68] text-[var(--bt-ink)]"
                                   >
-                                    {copiedId === msg.id ? (
-                                      <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
-                                    ) : (
-                                      <Copy className="size-3.5" strokeWidth={1.8} />
-                                    )}
-                                  </button>
-                                </div>
+                                    <Markdown>{msg.content}</Markdown>
+                                    <button
+                                      type="button"
+                                      aria-label="复制回复"
+                                      title="复制回复"
+                                      onClick={() => void handleCopy(msg.id, msg.content)}
+                                      className="absolute top-0 right-0 inline-flex size-7 items-center justify-center rounded-full bg-[var(--bt-bg)]/90 text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
+                                    >
+                                      {copiedId === msg.id ? (
+                                        <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
+                                      ) : (
+                                        <Copy className="size-3.5" strokeWidth={1.8} />
+                                      )}
+                                    </button>
+                                  </div>
+                                ) : (
+                                  <div
+                                    data-bot-assistant-msg={msg.id}
+                                    style={{ maxWidth: `${uiPrefs.bubbleWidth}%` }}
+                                    className="flex items-end gap-1.5"
+                                  >
+                                    <div className={cn("dsb-bot-bubble min-w-0", bubbleRadiusClass)}>
+                                      <Markdown>{msg.content}</Markdown>
+                                    </div>
+                                    <button
+                                      type="button"
+                                      aria-label="复制回复"
+                                      title="复制回复"
+                                      onClick={() => void handleCopy(msg.id, msg.content)}
+                                      className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
+                                    >
+                                      {copiedId === msg.id ? (
+                                        <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
+                                      ) : (
+                                        <Copy className="size-3.5" strokeWidth={1.8} />
+                                      )}
+                                    </button>
+                                  </div>
+                                )}
 
                                 {(() => {
                                   const rawTasks = msg.meta?.tasks ?? [];
@@ -1487,18 +1779,37 @@ export function BotPage() {
                           <span>{describeLiveActivity(liveTools)}</span>
                         </div>
                       )}
-                    {streamingReasoning && (
+                    {uiPrefs.showReasoning && streamingReasoning && (
                       <ReasoningLine text={streamingReasoning} streaming />
                     )}
+                    {!uiPrefs.showReasoning &&
+                      streamingReasoning &&
+                      !streamingContent &&
+                      liveTools.length === 0 && (
+                        <div className="mb-1.5 inline-flex items-center gap-1.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)]">
+                          <Loader2 className="size-3.5 animate-spin text-[var(--bt-accent)]" />
+                          <span>正在思考…</span>
+                        </div>
+                      )}
                     {streamingContent ? (
-                      <div
-                        className={cn(
-                          "dsb-bot-bubble max-w-[84%]",
-                          lastMessageIsNormalAssistant ? "dsb-bot-bubble-bot" : "",
-                        )}
-                      >
-                        <Markdown>{streamingContent}</Markdown>
-                      </div>
+                      uiPrefs.layout === "flat" ? (
+                        <div
+                          style={{ maxWidth: `${uiPrefs.flatWidth}%` }}
+                          className="w-full text-[14.5px] leading-[1.68] text-[var(--bt-ink)]"
+                        >
+                          <Markdown>{streamingContent}</Markdown>
+                        </div>
+                      ) : (
+                        <div
+                          style={{ maxWidth: `${uiPrefs.bubbleWidth}%` }}
+                          className={cn(
+                            "dsb-bot-bubble",
+                            lastMessageIsNormalAssistant ? "dsb-bot-bubble-bot" : "",
+                          )}
+                        >
+                          <Markdown>{streamingContent}</Markdown>
+                        </div>
+                      )
                     ) : !streamingReasoning && liveTools.length === 0 ? (
                       <div
                         className="dsb-bot-bubble inline-flex items-center gap-1.5 px-4 py-3"
@@ -1550,6 +1861,43 @@ export function BotPage() {
                 >
                   关闭
                 </button>
+              </div>
+            )}
+
+            {/* 连发消息队列条（回复中发消息自动排队，可一键「插话」打断重答） */}
+            {queuedMessages.length > 0 && (
+              <div className="dsb-detail-card mb-2 space-y-1.5 px-3 py-2 shadow-sm">
+                <div className="flex items-center justify-between gap-2 text-[11.5px] text-[var(--bt-ink-3)]">
+                  <span>待发送队列（{queuedMessages.length} 条 · 回复完自动发出）</span>
+                  <button
+                    type="button"
+                    onClick={() => handleSteerQueued()}
+                    className="font-medium text-[var(--bt-accent)] hover:underline"
+                  >
+                    立刻插话
+                  </button>
+                </div>
+                <div className="space-y-1">
+                  {queuedMessages.map((q) => (
+                    <div
+                      key={q.id}
+                      className="flex items-center justify-between gap-2 rounded-[8px] bg-[var(--bt-hover)]/70 px-2.5 py-1 text-[12.5px] text-[var(--bt-ink)]"
+                    >
+                      <span className="min-w-0 flex-1 truncate">{q.text}</span>
+                      <button
+                        type="button"
+                        title="移出队列"
+                        aria-label="移出队列"
+                        onClick={() =>
+                          setQueuedMessages((prev) => prev.filter((item) => item.id !== q.id))
+                        }
+                        className="shrink-0 text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]"
+                      >
+                        <X className="size-3.5" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
 
@@ -1637,7 +1985,7 @@ export function BotPage() {
                     !event.nativeEvent.isComposing
                   ) {
                     event.preventDefault();
-                    void handleSend();
+                    void handleSend(undefined, event.altKey ? { steer: true } : undefined);
                   }
                 }}
                 placeholder={
@@ -1645,21 +1993,46 @@ export function BotPage() {
                     ? "正在加载对话…"
                     : models.length === 0
                       ? "请先在「设置 → 模型」中配置模型"
-                      : `给 ${BOT_NAME} 发消息`
+                      : streaming
+                        ? "继续发一句（回车排队，或点插话打断）"
+                        : `给 ${BOT_NAME} 发消息`
                 }
                 className="m-0 block max-h-[168px] min-h-[32px] min-w-0 flex-1 resize-none self-center bg-transparent py-[5px] text-[14px] leading-[22px] text-[var(--bt-ink)] outline-none placeholder:leading-[22px] placeholder:text-[var(--bt-ink-3)]"
               />
 
               {streaming ? (
-                <button
-                  type="button"
-                  aria-label="停止生成"
-                  title="停止生成"
-                  onClick={handleStop}
-                  className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bt-user)] text-[var(--bt-user-ink)] transition-opacity hover:opacity-85"
-                >
-                  <Square className="size-3 fill-current" />
-                </button>
+                <div className="flex shrink-0 items-center gap-1.5">
+                  {input.trim() && models.length > 0 && (
+                    <>
+                      <button
+                        type="button"
+                        title="打断当前回复并立刻改口回答"
+                        onClick={() => void handleSend(undefined, { steer: true })}
+                        className="h-8 rounded-full border border-[var(--bt-accent)]/40 bg-[var(--bt-accent-soft)] px-2.5 text-[12px] font-medium text-[var(--bt-accent)] transition-colors hover:bg-[var(--bt-accent)] hover:text-white"
+                      >
+                        插话
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="排入待发送队列"
+                        title="排入队列（当前说完自动发送）"
+                        onClick={() => void handleSend()}
+                        className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bt-accent)] text-white transition-colors hover:bg-[var(--bt-accent-hover)]"
+                      >
+                        <ArrowUp className="size-4" strokeWidth={2.2} />
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    aria-label="停止生成"
+                    title="停止生成"
+                    onClick={handleStop}
+                    className="flex size-8 shrink-0 items-center justify-center rounded-full bg-[var(--bt-user)] text-[var(--bt-user-ink)] transition-opacity hover:opacity-85"
+                  >
+                    <Square className="size-3 fill-current" />
+                  </button>
+                </div>
               ) : (
                 <button
                   type="button"
@@ -1903,6 +2276,8 @@ export function BotPage() {
           ) : detailsView === "persona" ? (
             <BotPersonaPanel
               persona={persona}
+              uiPrefs={uiPrefs}
+              onChangeUiPrefs={handleChangeUiPrefs}
               saving={personaSaving}
               error={personaError}
               onBack={() => setDetailsView("overview")}
@@ -1912,6 +2287,7 @@ export function BotPage() {
           ) : detailsView === "memory" ? (
             <BotMemoryPanel
               memories={memoryItems}
+              archivedMemories={archivedMemories}
               episodes={memoryEpisodes}
               stats={memoryStats}
               legacySummary={summary}
@@ -1930,6 +2306,7 @@ export function BotPage() {
               onCreateMemory={handleCreateMemoryItem}
               onUpdateMemory={handleUpdateMemoryItem}
               onDeleteMemory={handleDeleteMemoryItem}
+              onRestoreMemory={handleRestoreMemoryItem}
               onDeleteEpisode={handleDeleteMemoryEpisode}
               onClearAll={() => setClearDialog("memory")}
             />

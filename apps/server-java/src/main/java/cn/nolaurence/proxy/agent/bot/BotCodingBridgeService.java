@@ -1,5 +1,6 @@
 package cn.nolaurence.proxy.agent.bot;
 
+import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.ProtocolUtils;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
@@ -11,6 +12,7 @@ import jakarta.annotation.PostConstruct;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.URLEncoder;
@@ -29,14 +31,14 @@ import java.util.concurrent.TimeUnit;
 
 /**
  * 对应 apps/server/src/bot/botCodingBridge.ts，负责个人助手向后台 Coding Agent
- * 派发任务，并监听会话完成/失败事件将结果回推到个人助手对话流。
+ * 派发任务，并监听会话完成/失败事件将结果口语化回推到个人助手对话流。
  */
 @Service
 public class BotCodingBridgeService {
 
     private static final Logger log = LoggerFactory.getLogger(BotCodingBridgeService.class);
     private static final long TASK_TIMEOUT_MS = 30L * 60 * 1000L;
-    private static final int MAX_CALLBACK_BODY_CHARS = 3200;
+    private static final int MAX_REWRITE_INPUT_CHARS = 3200;
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
     public record DispatchedTaskRef(
@@ -68,6 +70,7 @@ public class BotCodingBridgeService {
     private final AppStoreService appStore;
     private final ThreadCoordinatorService coordinator;
     private final BotStoreService botStore;
+    private final BotLlmService botLlm;
     private final Map<String, ActiveWatch> watches = new ConcurrentHashMap<>();
     private final ScheduledExecutorService timeoutScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
         Thread t = new Thread(r, "bot-coding-bridge-timeout");
@@ -75,14 +78,25 @@ public class BotCodingBridgeService {
         return t;
     });
 
+    @Autowired
+    public BotCodingBridgeService(
+            AppStoreService appStore,
+            ThreadCoordinatorService coordinator,
+            BotStoreService botStore,
+            BotLlmService botLlm
+    ) {
+        this.appStore = appStore;
+        this.coordinator = coordinator;
+        this.botStore = botStore;
+        this.botLlm = botLlm;
+    }
+
     public BotCodingBridgeService(
             AppStoreService appStore,
             ThreadCoordinatorService coordinator,
             BotStoreService botStore
     ) {
-        this.appStore = appStore;
-        this.coordinator = coordinator;
-        this.botStore = botStore;
+        this(appStore, coordinator, botStore, null);
     }
 
     @PostConstruct
@@ -258,14 +272,7 @@ public class BotCodingBridgeService {
         }
 
         DispatchedTaskRef finalTask = watch.taskRef.withStatus(status);
-        String headline = "completed".equals(status)
-                ? "Coding Agent 已完成工作区「" + finalTask.projectName() + "」的任务：**" + finalTask.title() + "**"
-                : "Coding Agent 执行工作区「" + finalTask.projectName() + "」的任务失败：**" + finalTask.title() + "**";
-        String body = bodyText != null ? bodyText.trim() : "";
-        String clipped = body.length() > MAX_CALLBACK_BODY_CHARS
-                ? body.substring(0, MAX_CALLBACK_BODY_CHARS) + "\n\n…（完整过程请点击下方任务卡片查看）"
-                : body;
-        String content = clipped.isEmpty() ? headline : headline + "\n\n" + clipped;
+        String content = summarizeTaskResultOrally(watch.userId, finalTask, status, bodyText);
 
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("kind", "task_result");
@@ -284,6 +291,56 @@ public class BotCodingBridgeService {
         } catch (Exception ex) {
             log.error("[cca-bot] 回写 Coding Agent 任务结果失败 ({}): {}", threadId, ex.getMessage());
         }
+    }
+
+    /**
+     * 借鉴 DS-Bot work-result：由个人助手用 1～2 句自然微信口语转述后台任务结果，
+     * 避免把 Coding Agent 的 Markdown 表格/长日志直接糊进聊天流；完整过程通过下方任务卡片查看。
+     */
+    String summarizeTaskResultOrally(String userId, DispatchedTaskRef task, String status, String rawBody) {
+        String body = rawBody != null ? rawBody.trim() : "";
+        boolean ok = "completed".equals(status);
+
+        if (botLlm != null && !body.isEmpty()) {
+            try {
+                BotConversationEntity conv = botStore.getOrCreateConversation(userId);
+                BotStoreService.BotModelSelection savedSel =
+                        conv.getModelProviderId() != null && conv.getModelId() != null
+                                ? new BotStoreService.BotModelSelection(conv.getModelProviderId(), conv.getModelId())
+                                : null;
+                BotLlmService.ResolvedTarget target = botLlm.resolveTarget(null, savedSel);
+                if (target != null) {
+                    String inputBody = body.length() > MAX_REWRITE_INPUT_CHARS
+                            ? body.substring(0, MAX_REWRITE_INPUT_CHARS) + "…"
+                            : body;
+                    String sys = "你是用户的个人助手。后台 Coding Agent 刚处理完一个任务，请用 1～2 句自然、口语化的微信聊天句子向用户汇报最核心的结果（像熟人发消息一样直接说办完了啥或卡在哪）。"
+                            + "严禁画 Markdown 表格、严禁使用标题、严禁加粗、严禁照抄长段技术日志或代码块、不要加客套话；细节用户会自己点下面的任务卡片去看。";
+                    String userPrompt = "工作区：" + task.projectName()
+                            + "\n任务：" + task.title()
+                            + "\n状态：" + (ok ? "已完成" : "失败")
+                            + "\n后台原始输出：\n" + inputBody;
+                    String rewritten = botLlm.completeText(target, sys, userPrompt, 220, 0.5);
+                    String cleaned = BotLlmService.sanitizeReportToPlainText(rewritten, 280);
+                    if (!cleaned.isBlank()) {
+                        return cleaned;
+                    }
+                }
+            } catch (Exception ex) {
+                log.debug("[cca-bot] 任务结果口语转述降级 ({}): {}", task.threadId(), ex.getMessage());
+            }
+        }
+
+        String plain = BotLlmService.sanitizeReportToPlainText(body, 160);
+        if (ok) {
+            if (plain.isBlank() || plain.startsWith("（任务已结束")) {
+                return "工作区「" + task.projectName() + "」的「" + task.title() + "」已经跑完了，点下面卡片可以看完整过程。";
+            }
+            return "工作区「" + task.projectName() + "」的「" + task.title() + "」搞定了：" + plain;
+        }
+        if (plain.isBlank()) {
+            return "工作区「" + task.projectName() + "」的「" + task.title() + "」这边没跑通，点下面卡片看下具体报错。";
+        }
+        return "工作区「" + task.projectName() + "」的「" + task.title() + "」这边出了点状况：" + plain;
     }
 
     private WorkspaceModels.Project resolveAccessibleProject(String userId, String projectIdOrName) {
