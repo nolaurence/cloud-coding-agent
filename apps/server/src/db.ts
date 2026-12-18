@@ -97,6 +97,7 @@ const MYSQL_CREATE_TABLES = [
     last_compacted_at BIGINT NULL,
     model_provider_id VARCHAR(191) NULL,
     model_id VARCHAR(191) NULL,
+    persona MEDIUMTEXT NULL,
     updated_at BIGINT NOT NULL
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
   `CREATE TABLE IF NOT EXISTS bot_messages (
@@ -190,6 +191,7 @@ const SQLITE_CREATE_TABLES = `
     last_compacted_at INTEGER NULL,
     model_provider_id TEXT NULL,
     model_id TEXT NULL,
+    persona TEXT NULL,
     updated_at INTEGER NOT NULL
   );
   CREATE TABLE IF NOT EXISTS bot_messages (
@@ -318,6 +320,12 @@ async function initMysql(connectionString: string): Promise<void> {
     if (botMessageMetaColumns.length === 0) {
       await candidate.query("ALTER TABLE bot_messages ADD COLUMN meta MEDIUMTEXT NULL");
     }
+    const [botConvPersonaColumns] = await candidate.query<RowDataPacket[]>(
+      "SELECT COLUMN_NAME FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'bot_conversations' AND COLUMN_NAME = 'persona'",
+    );
+    if (botConvPersonaColumns.length === 0) {
+      await candidate.query("ALTER TABLE bot_conversations ADD COLUMN persona MEDIUMTEXT NULL");
+    }
   } catch (err) {
     await candidate.end();
     throw err;
@@ -350,6 +358,12 @@ function initSqlite(filename: string): void {
     }>;
     if (!botMessageColumns.some((column) => column.name === "meta")) {
       candidate.exec("ALTER TABLE bot_messages ADD COLUMN meta TEXT NULL");
+    }
+    const botConvColumns = candidate.prepare("PRAGMA table_info(bot_conversations)").all() as Array<{
+      name: string;
+    }>;
+    if (!botConvColumns.some((column) => column.name === "persona")) {
+      candidate.exec("ALTER TABLE bot_conversations ADD COLUMN persona TEXT NULL");
     }
   } catch (err) {
     candidate.close();

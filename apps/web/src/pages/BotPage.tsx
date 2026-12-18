@@ -20,6 +20,7 @@ import {
   Plus,
   RefreshCw,
   Search,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Terminal,
@@ -44,6 +45,7 @@ import {
   updateBotMemory,
   updateBotMemorySettings,
   updateBotModel,
+  updateBotPersona,
   type BotCronJob,
   type BotDispatchedTaskRef,
   type BotMemoryCategory,
@@ -53,11 +55,18 @@ import {
   type BotMessage,
   type BotModelOption,
   type BotModelSelection,
+  type BotPersonaConfig,
+  type BotQuickReply,
   type BotToolTrace,
 } from "../lib/botClient";
 import { useApp } from "../lib/store";
 import { Markdown } from "../components/Markdown";
 import { BotMemoryPanel } from "../components/bot/BotMemoryPanel";
+import {
+  BotPersonaPanel,
+  DEFAULT_BOT_PERSONA,
+  getPersonaPresetName,
+} from "../components/bot/BotPersonaPanel";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import {
   Select,
@@ -70,12 +79,13 @@ import "./bot.css";
 
 const BOT_NAME = "个人助手";
 const TIMESTAMP_GAP_MS = 15 * 60 * 1000;
+const BUBBLE_GROUP_GAP_MS = 2 * 60 * 1000;
 
 const STARTER_PROMPTS = [
-  "帮我联网查一下今天 AI 圈最受关注的开源项目",
-  "帮我搜索一下我最近在 Coding Agent 里改过什么",
-  "帮我建一个每天早上 9 点的定时任务推送每日要点",
-  "帮我指派一个 Coding Agent 任务去排查项目问题",
+  "今天 AI 圈最火的开源项目有啥",
+  "看看我最近在 Coding Agent 里改了啥",
+  "每天早上 9 点给我推个 AI 简报",
+  "派个 Coding Agent 帮我排查项目问题",
 ];
 
 const CRON_PRESETS = [
@@ -271,6 +281,33 @@ function DispatchedTaskPills({ tasks }: { tasks: readonly BotDispatchedTaskRef[]
   );
 }
 
+function QuickReplyChoices({
+  choices,
+  disabled,
+  onSelect,
+}: {
+  choices: readonly BotQuickReply[];
+  disabled: boolean;
+  onSelect: (choice: BotQuickReply) => void;
+}) {
+  if (choices.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-wrap gap-1.5">
+      {choices.map((choice) => (
+        <button
+          key={`${choice.label}:${choice.value}`}
+          type="button"
+          disabled={disabled}
+          onClick={() => onSelect(choice)}
+          className="dsb-choice-chip inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-[12.5px] font-medium disabled:opacity-45"
+        >
+          <span>{choice.label}</span>
+        </button>
+      ))}
+    </div>
+  );
+}
+
 interface LiveToolActivity {
   callId: string;
   name: string;
@@ -293,6 +330,9 @@ export function BotPage() {
   const [retentionHours, setRetentionHours] = useState(48);
   const [models, setModels] = useState<BotModelOption[]>([]);
   const [selectedModel, setSelectedModel] = useState<BotModelSelection | null>(null);
+  const [persona, setPersona] = useState<BotPersonaConfig>(DEFAULT_BOT_PERSONA);
+  const [personaSaving, setPersonaSaving] = useState(false);
+  const [personaError, setPersonaError] = useState("");
   const [crons, setCrons] = useState<BotCronJob[]>([]);
   const [memoryStats, setMemoryStats] = useState<BotMemoryStats>({
     activeCount: 0,
@@ -308,7 +348,9 @@ export function BotPage() {
   const [memoryError, setMemoryError] = useState("");
 
   const [detailsOpen, setDetailsOpen] = useState(false);
-  const [detailsView, setDetailsView] = useState<"overview" | "memory" | "crons">("overview");
+  const [detailsView, setDetailsView] = useState<"overview" | "persona" | "memory" | "crons">(
+    "overview",
+  );
   const [memoryFlash, setMemoryFlash] = useState(false);
   const [plusMenuOpen, setPlusMenuOpen] = useState(false);
 
@@ -380,6 +422,9 @@ export function BotPage() {
       setRetentionHours(snapshot.retentionHours);
       setModels(snapshot.models);
       setSelectedModel(snapshot.model);
+      if (snapshot.persona) {
+        setPersona(snapshot.persona);
+      }
       setCrons(snapshot.crons ?? []);
       if (snapshot.memoryStats) {
         setMemoryStats(snapshot.memoryStats);
@@ -479,6 +524,21 @@ export function BotPage() {
     }
   };
 
+  const handleSavePersona = async (next: BotPersonaConfig) => {
+    if (personaSaving) return;
+    setPersonaSaving(true);
+    setPersonaError("");
+    try {
+      const res = await updateBotPersona(next);
+      setPersona(res.persona);
+    } catch (err) {
+      setPersonaError(err instanceof Error ? err.message : "保存说话风格失败");
+      throw err;
+    } finally {
+      setPersonaSaving(false);
+    }
+  };
+
   const handleStop = () => {
     abortRef.current?.abort();
   };
@@ -545,6 +605,14 @@ export function BotPage() {
           onDelta: (delta) => {
             setStreamingContent((prev) => prev + delta);
           },
+          onMessageCommit: ({ message }) => {
+            setMessages((prev) =>
+              prev.some((item) => item.id === message.id)
+                ? prev.map((item) => (item.id === message.id ? message : item))
+                : [...prev, message],
+            );
+            setStreamingContent("");
+          },
           onToolStart: (ev) => {
             setLiveTools((prev) => [
               ...prev,
@@ -569,11 +637,19 @@ export function BotPage() {
           },
           onDone: (done) => {
             receivedDone = true;
-            setMessages((prev) =>
-              prev.some((item) => item.id === done.assistantMessage.id)
-                ? prev
-                : [...prev, done.assistantMessage],
-            );
+            const incoming =
+              done.assistantMessages && done.assistantMessages.length > 0
+                ? done.assistantMessages
+                : [done.assistantMessage];
+            setMessages((prev) => {
+              const next = [...prev];
+              for (const msg of incoming) {
+                const idx = next.findIndex((item) => item.id === msg.id);
+                if (idx >= 0) next[idx] = msg;
+                else next.push(msg);
+              }
+              return next;
+            });
             if (done.memoryStats) setMemoryStats(done.memoryStats);
             if (done.memoryUpdated) {
               flashMemoryUpdated();
@@ -827,7 +903,7 @@ export function BotPage() {
     }
   };
 
-  const openDrawerSection = (view: "overview" | "memory" | "crons") => {
+  const openDrawerSection = (view: "overview" | "persona" | "memory" | "crons") => {
     setPlusMenuOpen(false);
     setDetailsOpen(true);
     setDetailsView(view);
@@ -850,13 +926,34 @@ export function BotPage() {
   const activeCronCount = crons.filter((c) => c.enabled).length;
 
   const messageRows = useMemo(() => {
-    return messages.map((msg, idx) => {
+    const isSpecialKind = (m: BotMessage) =>
+      m.meta?.kind === "cron" || m.meta?.kind === "task_result";
+    const sameAssistantBurst = (a: BotMessage, b: BotMessage, bShowTime: boolean) => {
+      if (bShowTime || a.role !== "assistant" || b.role !== "assistant") return false;
+      if (isSpecialKind(a) || isSpecialKind(b)) return false;
+      if (a.meta?.turnId && b.meta?.turnId) {
+        return a.meta.turnId === b.meta.turnId;
+      }
+      return b.createdAt - a.createdAt < BUBBLE_GROUP_GAP_MS;
+    };
+
+    const showTimes = messages.map((msg, idx) => {
       const prev = idx > 0 ? messages[idx - 1] : undefined;
-      const showTime =
+      return (
         !prev ||
         !sameCalendarDay(prev.createdAt, msg.createdAt) ||
-        msg.createdAt - prev.createdAt >= TIMESTAMP_GAP_MS;
-      return { msg, showTime };
+        msg.createdAt - prev.createdAt >= TIMESTAMP_GAP_MS
+      );
+    });
+
+    return messages.map((msg, idx) => {
+      const prev = idx > 0 ? messages[idx - 1] : undefined;
+      const next = idx + 1 < messages.length ? messages[idx + 1] : undefined;
+      const showTime = showTimes[idx]!;
+      const groupedWithPrev = Boolean(prev && sameAssistantBurst(prev, msg, showTime));
+      const groupedWithNext = Boolean(next && sameAssistantBurst(msg, next, showTimes[idx + 1]!));
+      const isLastMessage = idx === messages.length - 1;
+      return { msg, showTime, groupedWithPrev, groupedWithNext, isLastMessage };
     });
   }, [messages]);
 
@@ -910,7 +1007,7 @@ export function BotPage() {
           onScroll={handleScroll}
           className="min-h-0 flex-1 overflow-y-auto px-4 pt-[72px] pb-32 sm:px-6"
         >
-          <div className="mx-auto flex w-full max-w-[748px] flex-col gap-3">
+          <div className="mx-auto flex w-full max-w-[748px] flex-col">
             {loading ? (
               <div className="flex items-center justify-center py-28 text-[13px] text-[var(--bt-ink-3)]">
                 <Loader2 className="mr-2 size-4 animate-spin" />
@@ -920,7 +1017,7 @@ export function BotPage() {
               <>
                 {/* 48h 压缩事件居中提示 */}
                 {hasMemory && (
-                  <div className="flex justify-center py-1">
+                  <div className="mb-2 flex justify-center py-1">
                     <button
                       type="button"
                       onClick={() => openDrawerSection("memory")}
@@ -937,26 +1034,23 @@ export function BotPage() {
                   </div>
                 )}
 
-                {/* 空流时展示 DS-Bot 风格的自然问候气泡 */}
+                {/* 空流时展示简洁的 IM 双气泡开场 */}
                 {messages.length === 0 && !streaming && (
                   <div className="flex flex-col gap-3">
                     <div className="py-1 text-center text-[12px] text-[var(--bt-ink-3)]">
                       {formatTimestampLabel(Date.now())}
                     </div>
 
-                    <div className="flex flex-col items-start gap-2.5">
-                      <div className="dsb-bot-bubble max-w-[82%]">
-                        <p>
-                          你好！我是你的{BOT_NAME}，支持轻量联网搜索、跨工作区检索历史会话、设置定时推送，也能帮你把代码任务指派给后台 Coding Agent。
-                        </p>
-                        <p className="mt-2">
-                          我们之间只有这一条持续对话流，超过 {retentionHours} 小时的旧对话会自动压缩成长期记忆并清理原文。
-                        </p>
-                        <p className="mt-2">现在有什么可以帮你？</p>
+                    <div className="flex flex-col items-start gap-1">
+                      <div className="dsb-bot-bubble dsb-bot-bubble-top max-w-[82%]">
+                        嗨，有啥事直接说就行。
+                      </div>
+                      <div className="dsb-bot-bubble dsb-bot-bubble-bot max-w-[82%]">
+                        搜资料、翻你之前的 Coding Agent 记录、定提醒，或者直接派后台改代码都找我。
                       </div>
 
                       {models.length === 0 ? (
-                        <div className="rounded-[12px] border border-[var(--bt-line-2)] bg-[var(--bt-card)] px-3.5 py-2.5 text-[13px] text-[var(--bt-ink-2)]">
+                        <div className="mt-2 rounded-[12px] border border-[var(--bt-line-2)] bg-[var(--bt-card)] px-3.5 py-2.5 text-[13px] text-[var(--bt-ink-2)]">
                           尚未配置可用模型。
                           {user?.role === "admin" ? (
                             <>
@@ -974,7 +1068,7 @@ export function BotPage() {
                           )}
                         </div>
                       ) : (
-                        <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        <div className="mt-2 flex flex-wrap gap-1.5">
                           {STARTER_PROMPTS.map((prompt) => (
                             <button
                               key={prompt}
@@ -992,71 +1086,106 @@ export function BotPage() {
                 )}
 
                 {/* 历史消息流 */}
-                {messageRows.map(({ msg, showTime }) => (
-                  <div key={msg.id} className="flex flex-col gap-2">
-                    {showTime && (
-                      <div className="pt-2 pb-0.5 text-center text-[12px] text-[var(--bt-ink-3)] tabular-nums">
-                        {formatTimestampLabel(msg.createdAt)}
-                      </div>
-                    )}
+                {messageRows.map(
+                  ({ msg, showTime, groupedWithPrev, groupedWithNext, isLastMessage }, idx) => {
+                    const bubbleRadiusClass =
+                      groupedWithPrev && groupedWithNext
+                        ? "dsb-bot-bubble-mid"
+                        : groupedWithPrev
+                          ? "dsb-bot-bubble-bot"
+                          : groupedWithNext
+                            ? "dsb-bot-bubble-top"
+                            : "";
 
-                    {msg.role === "user" ? (
-                      <div className="flex justify-end">
-                        <div className="dsb-user-bubble max-w-[76%] whitespace-pre-wrap">
-                          {msg.content}
-                        </div>
-                      </div>
-                    ) : (
-                      <div className="group flex flex-col items-start">
-                        {/* 定时任务 / 任务回调来源标签 */}
-                        {msg.meta?.kind === "cron" && msg.meta.cron && (
-                          <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
-                            <Clock className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
-                            <span>定时推送 · {msg.meta.cron.jobName}</span>
-                          </div>
+                    return (
+                      <div
+                        key={msg.id}
+                        className={cn(
+                          "flex flex-col gap-2",
+                          idx === 0 ? "" : groupedWithPrev ? "mt-1" : "mt-3",
                         )}
-                        {msg.meta?.kind === "task_result" && (
-                          <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
-                            <Terminal className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
-                            <span>Coding Agent 任务回传</span>
+                      >
+                        {showTime && (
+                          <div className="pt-2 pb-0.5 text-center text-[12px] text-[var(--bt-ink-3)] tabular-nums">
+                            {formatTimestampLabel(msg.createdAt)}
                           </div>
                         )}
 
-                        {msg.meta?.tools && msg.meta.tools.length > 0 && (
-                          <ToolTraceRow tools={msg.meta.tools} />
-                        )}
-                        {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
-
-                        <div className="flex max-w-[84%] items-end gap-1.5">
-                          <div className="dsb-bot-bubble min-w-0">
-                            <Markdown>{msg.content}</Markdown>
+                        {msg.role === "user" ? (
+                          <div className="flex justify-end">
+                            <div className="dsb-user-bubble max-w-[76%] whitespace-pre-wrap">
+                              {msg.content}
+                            </div>
                           </div>
-                          <button
-                            type="button"
-                            aria-label="复制回复"
-                            title="复制回复"
-                            onClick={() => void handleCopy(msg.id, msg.content)}
-                            className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
-                          >
-                            {copiedId === msg.id ? (
-                              <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
-                            ) : (
-                              <Copy className="size-3.5" strokeWidth={1.8} />
+                        ) : (
+                          <div className="group flex flex-col items-start">
+                            {/* 定时任务 / 任务回调来源标签 */}
+                            {msg.meta?.kind === "cron" && msg.meta.cron && (
+                              <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                                <Clock className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
+                                <span>定时推送 · {msg.meta.cron.jobName}</span>
+                              </div>
                             )}
-                          </button>
-                        </div>
+                            {msg.meta?.kind === "task_result" && (
+                              <div className="mb-1 inline-flex items-center gap-1.5 text-[12px] text-[var(--bt-ink-3)]">
+                                <Terminal className="size-3.5 text-[var(--bt-accent)]" strokeWidth={1.8} />
+                                <span>Coding Agent 任务回传</span>
+                              </div>
+                            )}
 
-                        {msg.meta?.tasks && msg.meta.tasks.length > 0 && (
-                          <DispatchedTaskPills tasks={msg.meta.tasks} />
+                            {msg.meta?.tools && msg.meta.tools.length > 0 && (
+                              <ToolTraceRow tools={msg.meta.tools} />
+                            )}
+                            {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
+
+                            <div className="flex max-w-[84%] items-end gap-1.5">
+                              <div className={cn("dsb-bot-bubble min-w-0", bubbleRadiusClass)}>
+                                <Markdown>{msg.content}</Markdown>
+                              </div>
+                              <button
+                                type="button"
+                                aria-label="复制回复"
+                                title="复制回复"
+                                onClick={() => void handleCopy(msg.id, msg.content)}
+                                className="mb-1 inline-flex size-7 shrink-0 items-center justify-center rounded-full text-[var(--bt-ink-3)] opacity-0 transition-opacity group-hover:opacity-100 hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)] focus:opacity-100"
+                              >
+                                {copiedId === msg.id ? (
+                                  <Check className="size-3.5 text-[var(--bt-accent)]" strokeWidth={2} />
+                                ) : (
+                                  <Copy className="size-3.5" strokeWidth={1.8} />
+                                )}
+                              </button>
+                            </div>
+
+                            {msg.meta?.tasks && msg.meta.tasks.length > 0 && (
+                              <DispatchedTaskPills tasks={msg.meta.tasks} />
+                            )}
+
+                            {isLastMessage &&
+                              !streaming &&
+                              msg.meta?.choices &&
+                              msg.meta.choices.length > 0 && (
+                                <QuickReplyChoices
+                                  choices={msg.meta.choices}
+                                  disabled={streaming}
+                                  onSelect={(choice) => void handleSend(choice.value)}
+                                />
+                              )}
+                          </div>
                         )}
                       </div>
-                    )}
-                  </div>
-                ))}
+                    );
+                  },
+                )}
 
                 {/* 正在流式生成的回复 */}
                 {streaming && (
-                  <div className="flex flex-col items-start pt-1">
+                  <div
+                    className={cn(
+                      "flex flex-col items-start",
+                      messages.at(-1)?.role === "assistant" ? "mt-1" : "mt-3",
+                    )}
+                  >
                     {liveTools.length > 0 && (
                       <div className="mb-1.5 space-y-1">
                         {liveTools.map((tool) => (
@@ -1082,7 +1211,12 @@ export function BotPage() {
                       <ReasoningLine text={streamingReasoning} streaming />
                     )}
                     {streamingContent ? (
-                      <div className="dsb-bot-bubble max-w-[84%]">
+                      <div
+                        className={cn(
+                          "dsb-bot-bubble max-w-[84%]",
+                          messages.at(-1)?.role === "assistant" ? "dsb-bot-bubble-bot" : "",
+                        )}
+                      >
                         <Markdown>{streamingContent}</Markdown>
                       </div>
                     ) : !streamingReasoning && liveTools.length === 0 ? (
@@ -1150,6 +1284,14 @@ export function BotPage() {
 
                 {plusMenuOpen && (
                   <div className="dsb-detail-card absolute bottom-11 left-0 z-30 w-48 overflow-hidden p-1 shadow-lg">
+                    <button
+                      type="button"
+                      onClick={() => openDrawerSection("persona")}
+                      className="flex w-full items-center gap-2 rounded-[8px] px-2.5 py-2 text-left text-[13px] text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+                    >
+                      <SlidersHorizontal className="size-3.5 text-[var(--bt-ink-2)]" strokeWidth={1.8} />
+                      <span>调整说话风格</span>
+                    </button>
                     <button
                       type="button"
                       onClick={() => openDrawerSection("memory")}
@@ -1359,6 +1501,35 @@ export function BotPage() {
                   )}
                 </section>
 
+                {/* 说话风格区块 */}
+                <section className="mb-5">
+                  <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">说话风格</div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPersonaError("");
+                      setDetailsView("persona");
+                    }}
+                    className="dsb-detail-card flex w-full items-center justify-between gap-2 px-3.5 py-3 text-left transition-colors hover:bg-[var(--bt-hover)]"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2 text-[13.5px] text-[var(--bt-ink)]">
+                      <SlidersHorizontal
+                        className="size-4 shrink-0 text-[var(--bt-ink-2)]"
+                        strokeWidth={1.75}
+                      />
+                      <span className="truncate">
+                        {getPersonaPresetName(persona.preset)}
+                        {persona.multiBubble ? " · 多气泡" : " · 单气泡"}
+                        {persona.customPrompt.trim() ? " · 已补充规则" : ""}
+                      </span>
+                    </span>
+                    <span className="inline-flex shrink-0 items-center gap-0.5 text-[12.5px] text-[var(--bt-ink-3)]">
+                      <span>调整</span>
+                      <ChevronRight className="size-3.5" />
+                    </span>
+                  </button>
+                </section>
+
                 {/* 记忆区块 */}
                 <section className="mb-5">
                   <div className="mb-2 text-[12px] font-medium text-[var(--bt-ink-2)]">记忆</div>
@@ -1444,6 +1615,15 @@ export function BotPage() {
                 </section>
               </div>
             </>
+          ) : detailsView === "persona" ? (
+            <BotPersonaPanel
+              persona={persona}
+              saving={personaSaving}
+              error={personaError}
+              onBack={() => setDetailsView("overview")}
+              onClose={() => setDetailsOpen(false)}
+              onSave={handleSavePersona}
+            />
           ) : detailsView === "memory" ? (
             <BotMemoryPanel
               memories={memoryItems}

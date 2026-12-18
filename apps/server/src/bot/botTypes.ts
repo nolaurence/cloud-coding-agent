@@ -32,14 +32,31 @@ export interface BotToolTrace {
   ok: boolean;
 }
 
+export type BotPersonaPreset = "grok" | "concise" | "sharp" | "custom";
+
+export interface BotPersonaConfig {
+  preset: BotPersonaPreset;
+  customPrompt: string;
+  multiBubble: boolean;
+}
+
+export interface BotQuickReply {
+  label: string;
+  value: string;
+  description?: string;
+}
+
 export interface BotMessageMeta {
   kind?: "chat" | "cron" | "task_result";
+  turnId?: string;
+  bubbleIndex?: number;
   cron?: {
     jobId: string;
     jobName: string;
   };
   tasks?: BotDispatchedTaskRef[];
   tools?: BotToolTrace[];
+  choices?: BotQuickReply[];
 }
 
 export interface BotMessage {
@@ -59,6 +76,7 @@ export interface BotConversation {
   compactedCount: number;
   lastCompactedAt: number | null;
   model: BotModelSelection | null;
+  persona: BotPersonaConfig;
   updatedAt: number;
 }
 
@@ -83,6 +101,7 @@ export interface BotStreamSnapshot {
   lastCompactedAt: number | null;
   retentionHours: number;
   model: BotModelSelection | null;
+  persona: BotPersonaConfig;
   models: BotModelOption[];
   messages: BotMessage[];
   crons: BotCronJob[];

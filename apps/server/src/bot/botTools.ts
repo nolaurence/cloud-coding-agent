@@ -17,7 +17,7 @@ import {
 import type { BotCodingBridge } from "./botCodingBridge.js";
 import { botCronStore, type BotCronStore } from "./botCron.js";
 import type { BotToolDefinition } from "./botLlm.js";
-import type { BotDispatchedTaskRef, BotToolTrace } from "./botTypes.js";
+import type { BotDispatchedTaskRef, BotQuickReply, BotToolTrace } from "./botTypes.js";
 import { runBotWebFetch, runBotWebSearch } from "./botWebTools.js";
 
 export interface BotToolContext {
@@ -37,6 +37,7 @@ export interface ExecutedBotTool {
   output: string;
   trace: BotToolTrace;
   dispatchedTask?: BotDispatchedTaskRef;
+  quickReplies?: BotQuickReply[];
 }
 
 const TOOL_LABELS: Record<string, string> = {
@@ -441,6 +442,14 @@ export async function executeBotTool(
           summary: `当前可访问 ${workspaces.length} 个工作区`,
           ok: true,
         },
+        ...(workspaces.length > 0
+          ? {
+              quickReplies: workspaces.slice(0, 8).map((ws) => ({
+                label: ws.name,
+                value: `就在「${ws.name}」工作区执行吧`,
+              })),
+            }
+          : {}),
       };
     }
 

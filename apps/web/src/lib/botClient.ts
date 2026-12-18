@@ -31,14 +31,31 @@ export interface BotToolTrace {
   ok: boolean;
 }
 
+export type BotPersonaPreset = "grok" | "concise" | "sharp" | "custom";
+
+export interface BotPersonaConfig {
+  preset: BotPersonaPreset;
+  customPrompt: string;
+  multiBubble: boolean;
+}
+
+export interface BotQuickReply {
+  label: string;
+  value: string;
+  description?: string;
+}
+
 export interface BotMessageMeta {
   kind?: "chat" | "cron" | "task_result";
+  turnId?: string;
+  bubbleIndex?: number;
   cron?: {
     jobId: string;
     jobName: string;
   };
   tasks?: BotDispatchedTaskRef[];
   tools?: BotToolTrace[];
+  choices?: BotQuickReply[];
 }
 
 export interface BotMessage {
@@ -160,6 +177,7 @@ export interface BotStreamSnapshot {
   lastCompactedAt: number | null;
   retentionHours: number;
   model: BotModelSelection | null;
+  persona?: BotPersonaConfig;
   models: BotModelOption[];
   messages: BotMessage[];
   crons: BotCronJob[];
@@ -192,8 +210,13 @@ export interface BotStreamToolEndEvent {
   dispatchedTask?: BotDispatchedTaskRef;
 }
 
+export interface BotStreamMessageCommitEvent {
+  message: BotMessage;
+}
+
 export interface BotStreamDoneEvent {
   assistantMessage: BotMessage;
+  assistantMessages?: BotMessage[];
   aborted?: boolean;
   memoryUpdated?: boolean;
   memoryStats?: BotMemoryStats;
@@ -203,6 +226,7 @@ export interface SendBotMessageCallbacks {
   onInit?: (event: BotStreamInitEvent) => void;
   onReasoning?: (delta: string) => void;
   onDelta: (delta: string) => void;
+  onMessageCommit?: (event: BotStreamMessageCommitEvent) => void;
   onToolStart?: (event: BotStreamToolStartEvent) => void;
   onToolEnd?: (event: BotStreamToolEndEvent) => void;
   onDone?: (event: BotStreamDoneEvent) => void;
@@ -251,6 +275,15 @@ export function updateBotModel(
   return botJsonFetch<{ model: BotModelSelection | null }>("/api/bot/model", {
     method: "PUT",
     body: model,
+  });
+}
+
+export function updateBotPersona(
+  persona: BotPersonaConfig,
+): Promise<{ persona: BotPersonaConfig }> {
+  return botJsonFetch<{ persona: BotPersonaConfig }>("/api/bot/persona", {
+    method: "PUT",
+    body: persona,
   });
 }
 
@@ -501,6 +534,8 @@ export async function sendBotMessage(
     } else if (eventName === "delta") {
       const delta = (payload as { delta?: string }).delta;
       if (typeof delta === "string" && delta) callbacks.onDelta(delta);
+    } else if (eventName === "message_commit") {
+      callbacks.onMessageCommit?.(payload as BotStreamMessageCommitEvent);
     } else if (eventName === "tool_start") {
       callbacks.onToolStart?.(payload as BotStreamToolStartEvent);
     } else if (eventName === "tool_end") {

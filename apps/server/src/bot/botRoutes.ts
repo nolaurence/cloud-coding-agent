@@ -33,6 +33,12 @@ import {
   type BotMem0Dependencies,
   type Mem0Record,
 } from "./botMem0.js";
+import { stripBubbleDelimiters } from "./botBubbles.js";
+import {
+  isBotPersonaPreset,
+  MAX_BOT_PERSONA_CUSTOM_PROMPT_CHARS,
+  normalizeBotPersona,
+} from "./botPersona.js";
 import { botStore, type BotStore } from "./botStore.js";
 import {
   BOT_MESSAGE_RETENTION_HOURS,
@@ -131,6 +137,7 @@ export function registerBotRoutes(
       model: resolved
         ? { providerId: resolved.provider.id, modelId: resolved.modelId }
         : conversation.model,
+      persona: conversation.persona,
       models,
       messages,
       crons,
@@ -193,6 +200,36 @@ export function registerBotRoutes(
     }
     const updated = await storeInstance.setConversationModel(user.username, selection);
     return { model: updated.model };
+  });
+
+  app.put("/api/bot/persona", async (req, reply) => {
+    const user = authenticate(req.headers.authorization);
+    if (!user) return reply.code(401).send({ error: "未授权" });
+
+    const body = req.body as Record<string, unknown> | undefined;
+    if (!body || typeof body !== "object" || Array.isArray(body)) {
+      return reply.code(400).send({ error: "对话风格参数无效" });
+    }
+    if (body.preset !== undefined && !isBotPersonaPreset(body.preset)) {
+      return reply.code(400).send({ error: "不支持的对话风格预设" });
+    }
+    if (
+      typeof body.customPrompt === "string" &&
+      body.customPrompt.trim().length > MAX_BOT_PERSONA_CUSTOM_PROMPT_CHARS
+    ) {
+      return reply.code(400).send({
+        error: `自定义人设不能超过 ${MAX_BOT_PERSONA_CUSTOM_PROMPT_CHARS} 个字符`,
+      });
+    }
+
+    const current = await storeInstance.getConversation(user.username);
+    const nextPersona = normalizeBotPersona({
+      preset: body.preset ?? current.persona.preset,
+      customPrompt: body.customPrompt ?? current.persona.customPrompt,
+      multiBubble: body.multiBubble ?? current.persona.multiBubble,
+    });
+    const updated = await storeInstance.setConversationPersona(user.username, nextPersona);
+    return { persona: updated.persona };
   });
 
   app.post("/api/bot/memory/mem0/test", async (req, reply) => {
@@ -548,10 +585,20 @@ export function registerBotRoutes(
         compactedNow: compaction.compactedCount,
       });
 
-      let assistantContent = "";
+      const turnId = `bot_turn_${crypto.randomUUID()}`;
+      let activeBubbleContent = "";
       let assistantReasoning = "";
       const observedTools: BotToolTrace[] = [];
       const observedTasks: BotDispatchedTaskRef[] = [];
+      const committedMessages: BotMessage[] = [];
+      let lastBubbleTimestamp = now;
+      let persistQueue: Promise<void> = Promise.resolve();
+
+      const nextBubbleTimestamp = () => {
+        const current = Date.now();
+        lastBubbleTimestamp = Math.max(current, lastBubbleTimestamp + 1);
+        return lastBubbleTimestamp;
+      };
 
       try {
         const mem0Cfg = resolveMem0Config(deps.mem0Deps);
@@ -563,6 +610,7 @@ export function registerBotRoutes(
           hasCodingBridge: Boolean(deps.codingBridge),
           mem0Active: mem0Cfg.active,
           mem0Memories,
+          persona: conversation.persona,
         });
         const turn = await runBotToolLoop(
           target,
@@ -579,12 +627,33 @@ export function registerBotRoutes(
           },
           {
             onDelta: (delta) => {
-              assistantContent += delta;
+              activeBubbleContent += delta;
               writeSseEvent(reply, "delta", { delta });
             },
             onReasoning: (delta) => {
               assistantReasoning += delta;
               writeSseEvent(reply, "reasoning", { delta });
+            },
+            onBubbleComplete: (bubbleText, bubbleIndex) => {
+              activeBubbleContent = "";
+              const bubbleMessage: BotMessage = {
+                id: `bot_msg_${crypto.randomUUID()}`,
+                userId: user.username,
+                role: "assistant",
+                content: bubbleText,
+                modelLabel: target.label,
+                meta: {
+                  kind: "chat",
+                  turnId,
+                  bubbleIndex,
+                },
+                createdAt: nextBubbleTimestamp(),
+              };
+              committedMessages.push(bubbleMessage);
+              writeSseEvent(reply, "message_commit", { message: bubbleMessage });
+              persistQueue = persistQueue.then(async () => {
+                await storeInstance.appendMessage(bubbleMessage);
+              });
             },
             onToolStart: (event) => {
               writeSseEvent(reply, "tool_start", event);
@@ -603,52 +672,111 @@ export function registerBotRoutes(
           {
             signal: abortController.signal,
             fetchImpl: deps.llmDeps?.fetchImpl,
+            multiBubble: conversation.persona.multiBubble,
           },
         );
 
-        const meta: BotMessageMeta | undefined =
-          turn.tools.length > 0 || turn.tasks.length > 0
-            ? {
-                kind: "chat",
-                ...(turn.tools.length > 0 ? { tools: turn.tools } : {}),
-                ...(turn.tasks.length > 0 ? { tasks: turn.tasks } : {}),
-              }
-            : undefined;
+        await persistQueue;
 
-        const assistantMessage: BotMessage = {
-          id: `bot_msg_${crypto.randomUUID()}`,
-          userId: user.username,
-          role: "assistant",
-          content: turn.content || "（无回复内容）",
-          ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
-          modelLabel: target.label,
-          ...(meta ? { meta } : {}),
-          createdAt: Date.now(),
+        const remainingBubbles = turn.bubbles.slice(committedMessages.length);
+        const hasExtraMeta =
+          turn.tools.length > 0 || turn.tasks.length > 0 || turn.choices.length > 0;
+        const buildFinalMeta = (bubbleIndex: number, includeTurnGroup: boolean): BotMessageMeta | undefined => {
+          if (!hasExtraMeta && !includeTurnGroup) return undefined;
+          return {
+            kind: "chat",
+            ...(includeTurnGroup ? { turnId, bubbleIndex } : {}),
+            ...(turn.tools.length > 0 ? { tools: turn.tools } : {}),
+            ...(turn.tasks.length > 0 ? { tasks: turn.tasks } : {}),
+            ...(turn.choices.length > 0 ? { choices: turn.choices } : {}),
+          };
         };
-        await storeInstance.appendMessage(assistantMessage);
-        writeSseEvent(reply, "done", { assistantMessage });
 
-        if (mem0Cfg.active && assistantMessage.content.trim()) {
+        let assistantMessage: BotMessage;
+        if (remainingBubbles.length > 0) {
+          const finalText = remainingBubbles.join("\n\n").trim();
+          const bubbleIndex = committedMessages.length;
+          const includeTurnGroup = committedMessages.length > 0;
+          const meta = buildFinalMeta(bubbleIndex, includeTurnGroup);
+          assistantMessage = {
+            id: `bot_msg_${crypto.randomUUID()}`,
+            userId: user.username,
+            role: "assistant",
+            content: finalText,
+            ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+            modelLabel: target.label,
+            ...(meta ? { meta } : {}),
+            createdAt: nextBubbleTimestamp(),
+          };
+          await storeInstance.appendMessage(assistantMessage);
+          committedMessages.push(assistantMessage);
+        } else if (committedMessages.length > 0) {
+          const last = committedMessages[committedMessages.length - 1]!;
+          const mergedMeta = buildFinalMeta(
+            last.meta?.bubbleIndex ?? committedMessages.length - 1,
+            true,
+          );
+          const updatedLast: BotMessage = {
+            ...last,
+            ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+            ...(mergedMeta ? { meta: mergedMeta } : {}),
+          };
+          if (turn.reasoning || hasExtraMeta) {
+            await storeInstance.appendMessage(updatedLast);
+            committedMessages[committedMessages.length - 1] = updatedLast;
+          }
+          assistantMessage = updatedLast;
+        } else {
+          const meta = buildFinalMeta(0, false);
+          assistantMessage = {
+            id: `bot_msg_${crypto.randomUUID()}`,
+            userId: user.username,
+            role: "assistant",
+            content: "（无回复内容）",
+            ...(turn.reasoning ? { reasoning: turn.reasoning } : {}),
+            modelLabel: target.label,
+            ...(meta ? { meta } : {}),
+            createdAt: nextBubbleTimestamp(),
+          };
+          await storeInstance.appendMessage(assistantMessage);
+          committedMessages.push(assistantMessage);
+        }
+
+        writeSseEvent(reply, "done", {
+          assistantMessage,
+          assistantMessages: committedMessages,
+        });
+
+        const combinedAssistantText = committedMessages
+          .map((item) => item.content.trim())
+          .filter(Boolean)
+          .join("\n\n");
+        if (mem0Cfg.active && combinedAssistantText) {
           void addMem0Messages(
             user.username,
             [
               { role: "user", content },
-              { role: "assistant", content: assistantMessage.content },
+              { role: "assistant", content: combinedAssistantText },
             ],
             { infer: true, metadata: { source: "extracted" }, deps: deps.mem0Deps },
           ).catch(() => {});
         }
       } catch (error) {
+        await persistQueue.catch(() => {});
         const isAbort =
           clientDisconnected ||
           abortController.signal.aborted ||
           (error instanceof Error && error.name === "AbortError");
         if (isAbort) {
-          if (assistantContent.trim() || observedTasks.length > 0) {
+          const partialText = stripBubbleDelimiters(activeBubbleContent);
+          if (partialText || observedTasks.length > 0) {
+            const bubbleIndex = committedMessages.length;
+            const includeTurnGroup = committedMessages.length > 0;
             const meta: BotMessageMeta | undefined =
-              observedTools.length > 0 || observedTasks.length > 0
+              observedTools.length > 0 || observedTasks.length > 0 || includeTurnGroup
                 ? {
                     kind: "chat",
+                    ...(includeTurnGroup ? { turnId, bubbleIndex } : {}),
                     ...(observedTools.length > 0 ? { tools: observedTools } : {}),
                     ...(observedTasks.length > 0 ? { tasks: observedTasks } : {}),
                   }
@@ -657,14 +785,25 @@ export function registerBotRoutes(
               id: `bot_msg_${crypto.randomUUID()}`,
               userId: user.username,
               role: "assistant",
-              content: assistantContent.trim() || "（已中断生成）",
+              content: partialText || "（已中断生成）",
               ...(assistantReasoning.trim() ? { reasoning: assistantReasoning.trim() } : {}),
               modelLabel: target.label,
               ...(meta ? { meta } : {}),
-              createdAt: Date.now(),
+              createdAt: nextBubbleTimestamp(),
             };
             await storeInstance.appendMessage(partialMessage);
-            writeSseEvent(reply, "done", { assistantMessage: partialMessage, aborted: true });
+            committedMessages.push(partialMessage);
+            writeSseEvent(reply, "done", {
+              assistantMessage: partialMessage,
+              assistantMessages: committedMessages,
+              aborted: true,
+            });
+          } else if (committedMessages.length > 0) {
+            writeSseEvent(reply, "done", {
+              assistantMessage: committedMessages[committedMessages.length - 1]!,
+              assistantMessages: committedMessages,
+              aborted: true,
+            });
           }
         } else {
           const message = error instanceof Error ? error.message : "生成回复失败";

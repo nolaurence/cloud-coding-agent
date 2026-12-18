@@ -9,7 +9,9 @@ import type {
   BotMessageMeta,
   BotMessageRole,
   BotModelSelection,
+  BotPersonaConfig,
 } from "./botTypes.js";
+import { DEFAULT_BOT_PERSONA, normalizeBotPersona } from "./botPersona.js";
 
 interface PersistedBotData {
   conversations: Record<string, BotConversation>;
@@ -23,6 +25,7 @@ interface ConversationRow {
   last_compacted_at: number | string | null;
   model_provider_id: string | null;
   model_id: string | null;
+  persona: string | null;
   updated_at: number | string;
 }
 
@@ -55,6 +58,18 @@ function parseMeta(raw: unknown): BotMessageMeta | undefined {
   return undefined;
 }
 
+function parsePersona(raw: unknown): BotPersonaConfig {
+  if (!raw) return { ...DEFAULT_BOT_PERSONA };
+  if (typeof raw === "string") {
+    try {
+      return normalizeBotPersona(JSON.parse(raw));
+    } catch {
+      return { ...DEFAULT_BOT_PERSONA };
+    }
+  }
+  return normalizeBotPersona(raw);
+}
+
 function toNumber(value: number | string | null | undefined, fallback = 0): number {
   if (typeof value === "number" && Number.isFinite(value)) return value;
   if (typeof value === "string" && value.trim()) {
@@ -81,6 +96,7 @@ function rowToConversation(row: ConversationRow): BotConversation {
     compactedCount: toNumber(row.compacted_count, 0),
     lastCompactedAt: toNullableNumber(row.last_compacted_at),
     model,
+    persona: parsePersona(row.persona),
     updatedAt: toNumber(row.updated_at, Date.now()),
   };
 }
@@ -107,6 +123,7 @@ function defaultConversation(userId: string, now = Date.now()): BotConversation 
     compactedCount: 0,
     lastCompactedAt: null,
     model: null,
+    persona: { ...DEFAULT_BOT_PERSONA },
     updatedAt: now,
   };
 }
@@ -163,6 +180,7 @@ function normalizeConversation(userId: string, raw: unknown): BotConversation {
         ? obj.lastCompactedAt
         : null,
     model,
+    persona: parsePersona(obj.persona),
     updatedAt:
       typeof obj.updatedAt === "number" && Number.isFinite(obj.updatedAt)
         ? obj.updatedAt
@@ -278,6 +296,7 @@ export class BotStore {
                     last_compacted_at: conv.lastCompactedAt,
                     model_provider_id: conv.model?.providerId ?? null,
                     model_id: conv.model?.modelId ?? null,
+                    persona: JSON.stringify(conv.persona),
                     updated_at: conv.updatedAt,
                   },
                   conflictColumns: ["user_id"],
@@ -287,6 +306,7 @@ export class BotStore {
                     "last_compacted_at",
                     "model_provider_id",
                     "model_id",
+                    "persona",
                     "updated_at",
                   ],
                 },
@@ -331,7 +351,7 @@ export class BotStore {
     await this.ensureInitialized();
     if (usingDatabase()) {
       const { rows } = await query<ConversationRow>(
-        "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, updated_at FROM bot_conversations WHERE user_id = ?",
+        "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
         [userId],
       );
       if (rows[0]) return rowToConversation(rows[0]);
@@ -345,6 +365,7 @@ export class BotStore {
           last_compacted_at: created.lastCompactedAt,
           model_provider_id: null,
           model_id: null,
+          persona: JSON.stringify(created.persona),
           updated_at: created.updatedAt,
         },
         conflictColumns: ["user_id"],
@@ -354,11 +375,17 @@ export class BotStore {
 
     return this.enqueueFileTask(() => {
       const existing = this.fileState.conversations[userId];
-      if (existing) return { ...existing, model: existing.model ? { ...existing.model } : null };
+      if (existing) {
+        return {
+          ...existing,
+          model: existing.model ? { ...existing.model } : null,
+          persona: { ...existing.persona },
+        };
+      }
       const created = defaultConversation(userId);
       this.fileState.conversations[userId] = created;
       this.writeJsonFile();
-      return { ...created };
+      return { ...created, persona: { ...created.persona } };
     });
   }
 
@@ -431,6 +458,7 @@ export class BotStore {
                   last_compacted_at: null,
                   model_provider_id: null,
                   model_id: null,
+                  persona: null,
                   updated_at: message.createdAt,
                 },
                 conflictColumns: ["user_id"],
@@ -489,7 +517,7 @@ export class BotStore {
     if (usingDatabase()) {
       return transaction(async (txQuery) => {
         const { rows } = await txQuery<ConversationRow>(
-          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, updated_at FROM bot_conversations WHERE user_id = ?",
+          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
           [userId],
         );
         const current = rows[0] ? rowToConversation(rows[0]) : defaultConversation(userId, input.compactedAt);
@@ -531,6 +559,7 @@ export class BotStore {
               last_compacted_at: next.lastCompactedAt,
               model_provider_id: next.model?.providerId ?? null,
               model_id: next.model?.modelId ?? null,
+              persona: JSON.stringify(next.persona),
               updated_at: next.updatedAt,
             },
             conflictColumns: ["user_id"],
@@ -558,7 +587,11 @@ export class BotStore {
       this.fileState.conversations[userId] = next;
       this.fileState.messages[userId] = kept;
       this.writeJsonFile();
-      return { ...next, model: next.model ? { ...next.model } : null };
+      return {
+        ...next,
+        model: next.model ? { ...next.model } : null,
+        persona: { ...next.persona },
+      };
     });
   }
 
@@ -581,6 +614,7 @@ export class BotStore {
           last_compacted_at: next.lastCompactedAt,
           model_provider_id: next.model?.providerId ?? null,
           model_id: next.model?.modelId ?? null,
+          persona: JSON.stringify(next.persona),
           updated_at: next.updatedAt,
         },
         conflictColumns: ["user_id"],
@@ -598,7 +632,57 @@ export class BotStore {
       };
       this.fileState.conversations[userId] = next;
       this.writeJsonFile();
-      return { ...next, model: next.model ? { ...next.model } : null };
+      return {
+        ...next,
+        model: next.model ? { ...next.model } : null,
+        persona: { ...next.persona },
+      };
+    });
+  }
+
+  async setConversationPersona(userId: string, persona: BotPersonaConfig): Promise<BotConversation> {
+    await this.ensureInitialized();
+    const normalized = normalizeBotPersona(persona);
+    const now = Date.now();
+    if (usingDatabase()) {
+      const current = await this.getConversation(userId);
+      const next: BotConversation = {
+        ...current,
+        persona: normalized,
+        updatedAt: now,
+      };
+      await upsert({
+        table: "bot_conversations",
+        values: {
+          user_id: next.userId,
+          summary: next.summary,
+          compacted_count: next.compactedCount,
+          last_compacted_at: next.lastCompactedAt,
+          model_provider_id: next.model?.providerId ?? null,
+          model_id: next.model?.modelId ?? null,
+          persona: JSON.stringify(next.persona),
+          updated_at: next.updatedAt,
+        },
+        conflictColumns: ["user_id"],
+        updateColumns: ["persona", "updated_at"],
+      });
+      return next;
+    }
+
+    return this.enqueueFileTask(() => {
+      const current = this.fileState.conversations[userId] ?? defaultConversation(userId, now);
+      const next: BotConversation = {
+        ...current,
+        persona: { ...normalized },
+        updatedAt: now,
+      };
+      this.fileState.conversations[userId] = next;
+      this.writeJsonFile();
+      return {
+        ...next,
+        model: next.model ? { ...next.model } : null,
+        persona: { ...next.persona },
+      };
     });
   }
 
@@ -623,6 +707,7 @@ export class BotStore {
           last_compacted_at: null,
           model_provider_id: next.model?.providerId ?? null,
           model_id: next.model?.modelId ?? null,
+          persona: JSON.stringify(next.persona),
           updated_at: next.updatedAt,
         },
         conflictColumns: ["user_id"],
@@ -642,7 +727,11 @@ export class BotStore {
       };
       this.fileState.conversations[userId] = next;
       this.writeJsonFile();
-      return { ...next, model: next.model ? { ...next.model } : null };
+      return {
+        ...next,
+        model: next.model ? { ...next.model } : null,
+        persona: { ...next.persona },
+      };
     });
   }
 
@@ -653,7 +742,7 @@ export class BotStore {
       return transaction(async (txQuery) => {
         await txQuery("DELETE FROM bot_messages WHERE user_id = ?", [userId]);
         const { rows } = await txQuery<ConversationRow>(
-          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, updated_at FROM bot_conversations WHERE user_id = ?",
+          "SELECT user_id, summary, compacted_count, last_compacted_at, model_provider_id, model_id, persona, updated_at FROM bot_conversations WHERE user_id = ?",
           [userId],
         );
         const current = rows[0] ? rowToConversation(rows[0]) : defaultConversation(userId, now);
@@ -672,6 +761,7 @@ export class BotStore {
               last_compacted_at: next.lastCompactedAt,
               model_provider_id: next.model?.providerId ?? null,
               model_id: next.model?.modelId ?? null,
+              persona: JSON.stringify(next.persona),
               updated_at: next.updatedAt,
             },
             conflictColumns: ["user_id"],
@@ -695,7 +785,11 @@ export class BotStore {
       this.fileState.conversations[userId] = next;
       this.fileState.messages[userId] = [];
       this.writeJsonFile();
-      return { ...next, model: next.model ? { ...next.model } : null };
+      return {
+        ...next,
+        model: next.model ? { ...next.model } : null,
+        persona: { ...next.persona },
+      };
     });
   }
 }

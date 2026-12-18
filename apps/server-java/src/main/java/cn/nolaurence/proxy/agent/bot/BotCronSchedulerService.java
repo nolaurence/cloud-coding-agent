@@ -70,7 +70,8 @@ public class BotCronSchedulerService {
         }
         try {
             String memoryContext = memoryService.buildMemoryPromptContext(userId, job.getPrompt(), conv.getSummary());
-            String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, false, true, job.getName());
+            BotPersonaSupport.BotPersonaConfig persona = botStore.getPersona(conv);
+            String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, false, true, job.getName(), persona, 0);
             BotStoreService.BotMessageDto promptMsg = new BotStoreService.BotMessageDto(
                     "cron-prompt", userId, "user", job.getPrompt(), null, null, null, System.currentTimeMillis()
             );

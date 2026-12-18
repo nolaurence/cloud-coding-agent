@@ -148,6 +148,32 @@ public class BotStoreService {
         return conv;
     }
 
+    public BotPersonaSupport.BotPersonaConfig getPersona(BotConversationEntity conv) {
+        if (conv == null || conv.getPersona() == null || conv.getPersona().isBlank()) {
+            return BotPersonaSupport.DEFAULT_PERSONA;
+        }
+        try {
+            BotPersonaSupport.BotPersonaConfig parsed =
+                    objectMapper.readValue(conv.getPersona(), BotPersonaSupport.BotPersonaConfig.class);
+            return BotPersonaSupport.normalize(parsed);
+        } catch (Exception ignored) {
+            return BotPersonaSupport.DEFAULT_PERSONA;
+        }
+    }
+
+    public BotPersonaSupport.BotPersonaConfig setPersona(String userId, BotPersonaSupport.BotPersonaConfig persona) {
+        BotPersonaSupport.BotPersonaConfig normalized = BotPersonaSupport.normalize(persona);
+        BotConversationEntity conv = getOrCreateConversation(userId);
+        try {
+            conv.setPersona(objectMapper.writeValueAsString(normalized));
+        } catch (Exception ex) {
+            throw new IllegalStateException("序列化对话风格配置失败", ex);
+        }
+        conv.setUpdatedAt(System.currentTimeMillis());
+        conversationMapper.upsert(conv);
+        return normalized;
+    }
+
     public BotConversationEntity clearMemory(String userId) {
         BotConversationEntity conv = getOrCreateConversation(userId);
         conv.setSummary("");
@@ -186,7 +212,18 @@ public class BotStoreService {
     }
 
     public BotMessageDto appendMessage(String userId, String role, String content, String reasoning, String modelLabel, Object meta) {
-        long now = System.currentTimeMillis();
+        return appendMessage(userId, role, content, reasoning, modelLabel, meta, System.currentTimeMillis());
+    }
+
+    public BotMessageDto appendMessage(
+            String userId,
+            String role,
+            String content,
+            String reasoning,
+            String modelLabel,
+            Object meta,
+            long createdAt
+    ) {
         BotMessageEntity entity = new BotMessageEntity();
         entity.setId("bot_msg_" + UUID.randomUUID());
         entity.setUserId(userId);
@@ -201,7 +238,27 @@ public class BotStoreService {
                 // ignore
             }
         }
-        entity.setCreatedAt(now);
+        entity.setCreatedAt(createdAt);
+        messageMapper.upsert(entity);
+        return toMessageDto(entity);
+    }
+
+    public BotMessageDto updateMessage(BotMessageDto existing, String reasoning, Object meta) {
+        BotMessageEntity entity = new BotMessageEntity();
+        entity.setId(existing.id());
+        entity.setUserId(existing.userId());
+        entity.setRole(existing.role());
+        entity.setContent(existing.content());
+        entity.setReasoning(reasoning);
+        entity.setModelLabel(existing.modelLabel());
+        if (meta != null) {
+            try {
+                entity.setMeta(objectMapper.writeValueAsString(meta));
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+        entity.setCreatedAt(existing.createdAt());
         messageMapper.upsert(entity);
         return toMessageDto(entity);
     }

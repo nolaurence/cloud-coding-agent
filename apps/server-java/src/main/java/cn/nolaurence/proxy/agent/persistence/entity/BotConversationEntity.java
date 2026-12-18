@@ -21,6 +21,8 @@ public class BotConversationEntity {
     private boolean autoExtract = true;
     @Entity.Column("last_extracted_msg_at")
     private Long lastExtractedMsgAt;
+    @Entity.Column("persona")
+    private String persona;
     @Entity.Column("updated_at")
     private long updatedAt;
 
@@ -43,6 +45,8 @@ public class BotConversationEntity {
     public void setAutoExtract(boolean autoExtract) { this.autoExtract = autoExtract; }
     public Long getLastExtractedMsgAt() { return lastExtractedMsgAt; }
     public void setLastExtractedMsgAt(Long lastExtractedMsgAt) { this.lastExtractedMsgAt = lastExtractedMsgAt; }
+    public String getPersona() { return persona; }
+    public void setPersona(String persona) { this.persona = persona; }
     public long getUpdatedAt() { return updatedAt; }
     public void setUpdatedAt(long updatedAt) { this.updatedAt = updatedAt; }
 }

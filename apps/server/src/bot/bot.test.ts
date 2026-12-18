@@ -26,7 +26,8 @@ import {
   computeNextCronRun,
   parseCronExpression,
 } from "./botCron.js";
-import { executeBotCronJob } from "./botEngine.js";
+import { BOT_BUBBLE_DELIMITER, BubbleStreamSplitter } from "./botBubbles.js";
+import { buildBotSystemPrompt, executeBotCronJob } from "./botEngine.js";
 import {
   parseBingRssXml,
   parseDuckDuckGoHtml,
@@ -562,3 +563,182 @@ test("registerBotRoutes executes multi-round tool calls (list_workspaces / dispa
   });
   assert.equal(delRes.statusCode, 204);
 });
+
+test("BubbleStreamSplitter splits chunked delimiters, respects code fences, and enforces max bubbles", () => {
+  const deltas: string[] = [];
+  const committed: Array<{ text: string; index: number }> = [];
+  const splitter = new BubbleStreamSplitter(
+    { multiBubble: true, maxBubbles: 3 },
+    {
+      onDelta: (d) => deltas.push(d),
+      onBubbleComplete: (text, index) => committed.push({ text, index }),
+    },
+  );
+
+  // Split delimiter across chunks
+  splitter.push("先说结论。<");
+  splitter.push("<<");
+  splitter.push("MSG>>>\n第二条气泡");
+  splitter.push(`<<<MSG>>>第三条气泡${BOT_BUBBLE_DELIMITER}第四条合并进第三条`);
+  const bubbles = splitter.finish({ emitCallback: false });
+
+  assert.equal(committed.length, 2);
+  assert.equal(committed[0]?.text, "先说结论。");
+  assert.equal(committed[1]?.text, "第二条气泡");
+  assert.equal(bubbles.length, 3);
+  assert.equal(bubbles[2], "第三条气泡\n\n第四条合并进第三条");
+  assert.ok(!deltas.join("").includes(BOT_BUBBLE_DELIMITER));
+
+  // Ignore delimiter inside fenced code blocks
+  const codeSplitter = new BubbleStreamSplitter({ multiBubble: true, maxBubbles: 3 });
+  codeSplitter.push("```txt\nfoo\n<<<MSG>>>\nbar\n```\n<<<MSG>>>后面这句才拆");
+  const codeBubbles = codeSplitter.finish({ emitCallback: false });
+  assert.equal(codeBubbles.length, 2);
+  assert.ok(codeBubbles[0]?.includes(BOT_BUBBLE_DELIMITER));
+  assert.equal(codeBubbles[1], "后面这句才拆");
+
+  // Single-bubble mode strips delimiter without splitting
+  const singleSplitter = new BubbleStreamSplitter({ multiBubble: false });
+  singleSplitter.push(`第一段${BOT_BUBBLE_DELIMITER}第二段`);
+  const singleBubbles = singleSplitter.finish({ emitCallback: false });
+  assert.deepEqual(singleBubbles, ["第一段\n\n第二段"]);
+});
+
+test("buildBotSystemPrompt applies Grok persona presets, custom rules, and anti-drift anchor", () => {
+  const sharpPrompt = buildBotSystemPrompt("", {
+    persona: {
+      preset: "sharp",
+      customPrompt: "别说废话，错了直接指出。",
+      multiBubble: true,
+    },
+    activeMessageCount: 6,
+  });
+  assert.ok(sharpPrompt.includes("极客搭档"));
+  assert.ok(sharpPrompt.includes("别说废话，错了直接指出。"));
+  assert.ok(sharpPrompt.includes(BOT_BUBBLE_DELIMITER));
+  assert.ok(sharpPrompt.includes("【风格提醒】"));
+
+  const cronPrompt = buildBotSystemPrompt("", {
+    isCronRun: true,
+    cronName: "早报",
+    persona: { preset: "grok", customPrompt: "", multiBubble: true },
+    activeMessageCount: 10,
+  });
+  assert.ok(!cronPrompt.includes(BOT_BUBBLE_DELIMITER));
+  assert.ok(!cronPrompt.includes("【风格提醒】"));
+});
+
+test("persona API, multi-bubble SSE commits, and list_workspaces quick choices work end-to-end", async (t) => {
+  const dir = makeTempDir("cca-bot-persona-");
+  const dbPath = path.join(dir, "bot.db").replaceAll(path.sep, "/");
+  t.after(async () => {
+    if (usingDatabase()) await closeDb();
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  await initDb(`sqlite:${dbPath}`);
+  const bStore = new BotStore(path.join(dir, "bot.json"));
+  await bStore.init();
+
+  const provider: ModelProviderConfig = {
+    id: "deepseek",
+    name: "DeepSeek",
+    type: "openai",
+    baseUrl: "https://api.deepseek.com/v1",
+    apiKey: "sk-secret",
+    models: [{ id: "deepseek-chat" }],
+  };
+
+  let callNo = 0;
+  const app = Fastify({ logger: false });
+  registerBotRoutes(
+    app,
+    (header) => (header === "Bearer tok-alice" ? { username: "alice", role: "user" } : null),
+    {
+      store: bStore,
+      codingBridge: {
+        listWorkspaces: () => [
+          { id: "ws-1", name: "cloud-coding-agent", path: "/ws/cca" },
+          { id: "ws-2", name: "billing-service", path: "/ws/billing" },
+        ],
+        dispatchTask: async () => {
+          throw new Error("should not dispatch before user picks workspace");
+        },
+        shutdown: () => {},
+      },
+      llmDeps: {
+        getProviders: () => [provider],
+        getDefaultModel: () => undefined,
+        fetchImpl: async () => {
+          callNo += 1;
+          if (callNo === 1) {
+            return sseResponse([
+              'data: {"choices":[{"delta":{"content":"我先看下你的工作区。"},"finish_reason":null}]}\n\n',
+              'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ws","type":"function","function":{"name":"list_workspaces","arguments":"{}"}}]}}]}\n\n',
+              "data: [DONE]\n\n",
+            ]);
+          }
+          return sseResponse([
+            'data: {"choices":[{"delta":{"content":"你要在哪个工作区改？<<<"}}]}\n\n',
+            'data: {"choices":[{"delta":{"content":"MSG>>>下面直接点一个就行。"}}]}\n\n',
+            "data: [DONE]\n\n",
+          ]);
+        },
+      },
+    },
+  );
+  t.after(() => app.close());
+
+  // Update persona and verify SQLite persistence via GET /api/bot/stream
+  const putPersona = await app.inject({
+    method: "PUT",
+    url: "/api/bot/persona",
+    headers: { authorization: "Bearer tok-alice" },
+    payload: {
+      preset: "sharp",
+      customPrompt: "先给结论，少客套。",
+      multiBubble: true,
+    },
+  });
+  assert.equal(putPersona.statusCode, 200);
+  const putBody = putPersona.json() as {
+    persona: { preset: string; customPrompt: string; multiBubble: boolean };
+  };
+  assert.equal(putBody.persona.preset, "sharp");
+  assert.equal(putBody.persona.customPrompt, "先给结论，少客套。");
+  assert.equal(putBody.persona.multiBubble, true);
+
+  const streamSnap = await app.inject({
+    method: "GET",
+    url: "/api/bot/stream",
+    headers: { authorization: "Bearer tok-alice" },
+  });
+  const snapJson = streamSnap.json() as {
+    persona: { preset: string; customPrompt: string; multiBubble: boolean };
+  };
+  assert.equal(snapJson.persona.preset, "sharp");
+
+  // Multi-bubble + pre-tool ack + list_workspaces quick choices
+  const msgRes = await app.inject({
+    method: "POST",
+    url: "/api/bot/messages",
+    headers: { authorization: "Bearer tok-alice" },
+    payload: { content: "帮我修个 bug" },
+  });
+  assert.equal(msgRes.statusCode, 200);
+  assert.ok(msgRes.body.includes("event: message_commit"));
+  assert.ok(msgRes.body.includes("event: done"));
+
+  const msgs = await bStore.listMessages("alice");
+  const assistantMsgs = msgs.filter((m) => m.role === "assistant");
+  assert.equal(assistantMsgs.length, 3);
+  assert.equal(assistantMsgs[0]?.content, "我先看下你的工作区。");
+  assert.equal(assistantMsgs[1]?.content, "你要在哪个工作区改？");
+  assert.equal(assistantMsgs[2]?.content, "下面直接点一个就行。");
+  assert.equal(assistantMsgs[0]?.meta?.turnId, assistantMsgs[2]?.meta?.turnId);
+  assert.deepEqual(
+    assistantMsgs[2]?.meta?.choices?.map((c) => c.label),
+    ["cloud-coding-agent", "billing-service"],
+  );
+});
+

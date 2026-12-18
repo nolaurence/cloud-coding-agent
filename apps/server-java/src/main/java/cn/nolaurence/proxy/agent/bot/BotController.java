@@ -95,6 +95,9 @@ public class BotController {
     public record MemorySettingsPayload(Boolean autoExtract) {
     }
 
+    public record PersonaPayload(String preset, String customPrompt, Boolean multiBubble) {
+    }
+
     @GetMapping("/api/bot/stream")
     public Map<String, Object> getStreamSnapshot(@RequestHeader(value = "Authorization", required = false) String auth) {
         AuthModels.AuthUser user = authService.requireAuth(auth);
@@ -122,6 +125,7 @@ public class BotController {
         } else if (saved != null) {
             snapshot.put("model", saved);
         }
+        snapshot.put("persona", botStore.getPersona(conv));
         snapshot.put("models", models);
         snapshot.put("messages", messages);
         snapshot.put("crons", crons);
@@ -180,6 +184,32 @@ public class BotController {
         BotStoreService.BotModelSelection sel = new BotStoreService.BotModelSelection(body.providerId().trim(), body.modelId().trim());
         botStore.setModel(user.username(), sel);
         return Map.of("model", sel);
+    }
+
+    @PutMapping("/api/bot/persona")
+    public Map<String, Object> updatePersona(
+            @RequestHeader(value = "Authorization", required = false) String auth,
+            @RequestBody(required = false) PersonaPayload body
+    ) {
+        AuthModels.AuthUser user = authService.requireAuth(auth);
+        if (body == null) {
+            throw ApiException.badRequest("对话风格参数无效");
+        }
+        if (body.preset() != null && !BotPersonaSupport.isValidPreset(body.preset())) {
+            throw ApiException.badRequest("不支持的对话风格预设");
+        }
+        if (body.customPrompt() != null && body.customPrompt().trim().length() > BotPersonaSupport.MAX_CUSTOM_PROMPT_CHARS) {
+            throw ApiException.badRequest("自定义人设不能超过 " + BotPersonaSupport.MAX_CUSTOM_PROMPT_CHARS + " 个字符");
+        }
+        BotConversationEntity conv = botStore.getOrCreateConversation(user.username());
+        BotPersonaSupport.BotPersonaConfig current = botStore.getPersona(conv);
+        BotPersonaSupport.BotPersonaConfig next = BotPersonaSupport.normalize(
+                body.preset() != null ? body.preset() : current.preset(),
+                body.customPrompt() != null ? body.customPrompt() : current.customPrompt(),
+                body.multiBubble() != null ? body.multiBubble() : current.multiBubble()
+        );
+        BotPersonaSupport.BotPersonaConfig saved = botStore.setPersona(user.username(), next);
+        return Map.of("persona", saved);
     }
 
     // --- Multi-level Memory Management APIs ---
@@ -513,8 +543,25 @@ public class BotController {
                 sendSse(emitter, "init", initPayload);
 
                 String memoryContext = memoryService.buildMemoryPromptContext(user.username(), content, conv.getSummary());
-                String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, true, false, null);
+                BotPersonaSupport.BotPersonaConfig persona = botStore.getPersona(conv);
+                String systemPrompt = BotLlmService.buildBotSystemPrompt(
+                        memoryContext,
+                        true,
+                        false,
+                        null,
+                        persona,
+                        workingContext.size()
+                );
                 List<BotLlmService.ToolDefinition> tools = toolService.getToolDefinitions(true);
+
+                String turnId = "bot_turn_" + java.util.UUID.randomUUID();
+                List<BotStoreService.BotMessageDto> committedMessages = new java.util.ArrayList<>();
+                long[] lastBubbleTs = { Math.max(System.currentTimeMillis(), userMsg.createdAt()) };
+                java.util.function.LongSupplier nextBubbleTs = () -> {
+                    long cur = System.currentTimeMillis();
+                    lastBubbleTs[0] = Math.max(cur, lastBubbleTs[0] + 1);
+                    return lastBubbleTs[0];
+                };
 
                 BotLlmService.ToolTurnResult result = botLlm.streamTurnWithTools(
                         target,
@@ -534,6 +581,25 @@ public class BotController {
                             }
 
                             @Override
+                            public void onBubbleComplete(String bubbleText, int bubbleIndex) {
+                                Map<String, Object> bubbleMeta = new LinkedHashMap<>();
+                                bubbleMeta.put("kind", "chat");
+                                bubbleMeta.put("turnId", turnId);
+                                bubbleMeta.put("bubbleIndex", bubbleIndex);
+                                BotStoreService.BotMessageDto savedBubble = botStore.appendMessage(
+                                        user.username(),
+                                        "assistant",
+                                        bubbleText,
+                                        null,
+                                        target.label(),
+                                        bubbleMeta,
+                                        nextBubbleTs.getAsLong()
+                                );
+                                committedMessages.add(savedBubble);
+                                sendSse(emitter, "message_commit", Map.of("message", savedBubble));
+                            }
+
+                            @Override
                             public void onToolStart(String callId, String name, String label) {
                                 sendSse(emitter, "tool_start", Map.of("callId", callId, "name", name, "label", label));
                             }
@@ -549,29 +615,64 @@ public class BotController {
                                 ));
                             }
                         },
-                        cancelled
+                        cancelled,
+                        persona.multiBubble()
                 );
 
-                String replyText = result.content().isBlank()
-                        ? (cancelled.get() ? "（已中断生成）" : "（无回复内容）")
-                        : result.content();
-                Map<String, Object> msgMeta = null;
-                if (!result.tools().isEmpty()) {
-                    msgMeta = new LinkedHashMap<>();
-                    msgMeta.put("kind", "chat");
-                    msgMeta.put("tools", result.tools());
+                List<String> allBubbles = result.bubbles() != null ? result.bubbles() : List.of();
+                List<String> remainingBubbles = committedMessages.size() < allBubbles.size()
+                        ? allBubbles.subList(committedMessages.size(), allBubbles.size())
+                        : List.of();
+                boolean hasExtraMeta = !result.tools().isEmpty()
+                        || (result.choices() != null && !result.choices().isEmpty());
+
+                BotStoreService.BotMessageDto assistantMsg;
+                if (!remainingBubbles.isEmpty()) {
+                    String finalText = String.join("\n\n", remainingBubbles).trim();
+                    int bubbleIndex = committedMessages.size();
+                    boolean includeTurnGroup = !committedMessages.isEmpty();
+                    Map<String, Object> msgMeta = buildFinalMeta(turnId, bubbleIndex, includeTurnGroup, result);
+                    assistantMsg = botStore.appendMessage(
+                            user.username(),
+                            "assistant",
+                            finalText,
+                            result.reasoning().isBlank() ? null : result.reasoning(),
+                            target.label(),
+                            msgMeta,
+                            nextBubbleTs.getAsLong()
+                    );
+                    committedMessages.add(assistantMsg);
+                } else if (!committedMessages.isEmpty()) {
+                    BotStoreService.BotMessageDto last = committedMessages.get(committedMessages.size() - 1);
+                    if (!result.reasoning().isBlank() || hasExtraMeta) {
+                        Map<String, Object> mergedMeta = buildFinalMeta(turnId, committedMessages.size() - 1, true, result);
+                        assistantMsg = botStore.updateMessage(
+                                last,
+                                result.reasoning().isBlank() ? last.reasoning() : result.reasoning(),
+                                mergedMeta
+                        );
+                        committedMessages.set(committedMessages.size() - 1, assistantMsg);
+                    } else {
+                        assistantMsg = last;
+                    }
+                } else {
+                    String fallbackText = cancelled.get() ? "（已中断生成）" : "（无回复内容）";
+                    Map<String, Object> msgMeta = buildFinalMeta(turnId, 0, false, result);
+                    assistantMsg = botStore.appendMessage(
+                            user.username(),
+                            "assistant",
+                            fallbackText,
+                            result.reasoning().isBlank() ? null : result.reasoning(),
+                            target.label(),
+                            msgMeta,
+                            nextBubbleTs.getAsLong()
+                    );
+                    committedMessages.add(assistantMsg);
                 }
-                BotStoreService.BotMessageDto assistantMsg = botStore.appendMessage(
-                        user.username(),
-                        "assistant",
-                        replyText,
-                        result.reasoning().isBlank() ? null : result.reasoning(),
-                        target.label(),
-                        msgMeta
-                );
 
                 Map<String, Object> done = new LinkedHashMap<>();
                 done.put("assistantMessage", assistantMsg);
+                done.put("assistantMessages", committedMessages);
                 done.put("memoryUpdated", result.memoryMutated());
                 if (result.memoryMutated()) {
                     done.put("memoryStats", memoryService.getMemoryStats(user.username(), conv.isAutoExtract()));
@@ -594,6 +695,32 @@ public class BotController {
         });
 
         return sseResponse(emitter);
+    }
+
+    private static Map<String, Object> buildFinalMeta(
+            String turnId,
+            int bubbleIndex,
+            boolean includeTurnGroup,
+            BotLlmService.ToolTurnResult result
+    ) {
+        boolean hasTools = result.tools() != null && !result.tools().isEmpty();
+        boolean hasChoices = result.choices() != null && !result.choices().isEmpty();
+        if (!hasTools && !hasChoices && !includeTurnGroup) {
+            return null;
+        }
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("kind", "chat");
+        if (includeTurnGroup) {
+            meta.put("turnId", turnId);
+            meta.put("bubbleIndex", bubbleIndex);
+        }
+        if (hasTools) {
+            meta.put("tools", result.tools());
+        }
+        if (hasChoices) {
+            meta.put("choices", result.choices());
+        }
+        return meta;
     }
 
     private static ResponseEntity<SseEmitter> sseResponse(SseEmitter emitter) {

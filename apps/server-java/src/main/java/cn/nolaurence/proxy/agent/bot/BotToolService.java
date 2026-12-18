@@ -250,15 +250,20 @@ public class BotToolService {
 
     private BotLlmService.ToolExecutionResult handleListWorkspaces(String userId, String label) throws Exception {
         List<Map<String, Object>> list = new ArrayList<>();
+        List<BotPersonaSupport.QuickReply> quickReplies = new ArrayList<>();
         for (WorkspaceModels.Project p : appStore.listProjects()) {
             if (p.ownerId() == null || p.ownerId().equals(userId)) {
                 list.add(Map.of("id", p.id(), "name", p.name()));
+                if (quickReplies.size() < 8) {
+                    quickReplies.add(new BotPersonaSupport.QuickReply(p.name(), "就在「" + p.name() + "」工作区执行吧"));
+                }
             }
         }
         return new BotLlmService.ToolExecutionResult(
                 objectMapper.writeValueAsString(Map.of("workspaces", list)),
                 new BotLlmService.ToolTrace("list_workspaces", label, "共 " + list.size() + " 个工作区", true),
-                false
+                false,
+                quickReplies
         );
     }
 

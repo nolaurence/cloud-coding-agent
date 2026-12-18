@@ -67,7 +67,15 @@ public class BotLlmService {
     public record ToolTrace(String name, String label, String summary, boolean ok) {
     }
 
-    public record ToolExecutionResult(String output, ToolTrace trace, boolean memoryMutated) {
+    public record ToolExecutionResult(
+            String output,
+            ToolTrace trace,
+            boolean memoryMutated,
+            List<BotPersonaSupport.QuickReply> quickReplies
+    ) {
+        public ToolExecutionResult(String output, ToolTrace trace, boolean memoryMutated) {
+            this(output, trace, memoryMutated, List.of());
+        }
     }
 
     @FunctionalInterface
@@ -78,11 +86,19 @@ public class BotLlmService {
     public interface TurnCallbacks {
         void onDelta(String delta);
         void onReasoning(String delta);
+        default void onBubbleComplete(String bubbleText, int bubbleIndex) {}
         default void onToolStart(String callId, String name, String label) {}
         default void onToolEnd(String callId, String name, String label, boolean ok, String summary) {}
     }
 
-    public record ToolTurnResult(String content, String reasoning, List<ToolTrace> tools, boolean memoryMutated) {
+    public record ToolTurnResult(
+            String content,
+            List<String> bubbles,
+            String reasoning,
+            List<ToolTrace> tools,
+            boolean memoryMutated,
+            List<BotPersonaSupport.QuickReply> choices
+    ) {
     }
 
     private record RoundStreamResult(String content, String reasoning, List<ToolCall> toolCalls) {
@@ -181,37 +197,91 @@ public class BotLlmService {
     }
 
     /**
-     * 拼装个人助手系统提示词（包含当前时间、记忆使用规范、工具使用规范与多级记忆上下文）。
+     * 兼容旧签名的系统提示词构建（默认使用 Grok 朋友味预设）。
      */
     public static String buildBotSystemPrompt(String memoryContext, boolean hasMemoryTools, boolean isCronRun, String cronName) {
+        return buildBotSystemPrompt(memoryContext, hasMemoryTools, isCronRun, cronName, BotPersonaSupport.DEFAULT_PERSONA, 0);
+    }
+
+    /**
+     * 拼装个人助手系统提示词（包含人格预设、Grok 风格聊天约束、防漂移锚点、工具规范与多级记忆上下文）。
+     */
+    public static String buildBotSystemPrompt(
+            String memoryContext,
+            boolean hasMemoryTools,
+            boolean isCronRun,
+            String cronName,
+            BotPersonaSupport.BotPersonaConfig rawPersona,
+            int activeMessageCount
+    ) {
+        BotPersonaSupport.BotPersonaConfig persona = BotPersonaSupport.normalize(rawPersona);
+        boolean useMultiBubble = persona.multiBubble() && !isCronRun;
         String nowText = NOW_FORMATTER.format(Instant.now());
         List<String> sections = new ArrayList<>();
-        sections.add("你是用户的专属个人助手（Personal Bot），风格直接、敏锐、精炼、实用。");
+        sections.add(BotPersonaSupport.presetPromptSnippet(persona.preset()));
         sections.add("当前时间：" + nowText);
-        sections.add(String.join("\n",
-                "对话原则：",
-                "1. 回答切中要点，避免空话和冗余寒暄；复杂问题先给结论再展开。",
-                "2. 你和用户之间只有一条持续的个人对话流；超过 48 小时的旧对话会自动归档为情节记忆并清理原文。",
-                "3. 自然运用下方多级长期记忆中的偏好、背景、项目约定与进行中事项，不要生硬重复记忆机制本身。",
-                "4. 默认使用中文回复；若用户使用其他语言提问，则顺应对方语言。"
+
+        List<String> styleRules = new ArrayList<>(List.of(
+                "沟通风格（最高优先级，必须严格遵守）：",
+                "1. 像微信/iMessage 里一个靠谱的熟人聊天：用自然、口语化的完整句子，不要客服腔，不要产品说明书口吻。",
+                "2. 长度跟用户对等：大多数日常回复只需 1～2 句话，两小段就已经算长了。对方只发几个字（如「你能干些啥」「在吗」），你就用 1～3 句短话直接答复；只有用户明确要求展开拆解、写长文，或任务本身需要细节时才写长。",
+                "3. 自然段优先，克制 Markdown：默认不要写标题、小标题，不要用「**标签**：说明」的清单模板，不要用箭头符号拼句子，少用破折号和 emoji。只在真正并列对比多项具体内容（如链接/数据/步骤）或极关键事实时，才克制地用列表或加粗。",
+                "4. 结论先行，删掉一切元废话：直接给答案、判断或成品第一行；禁止复述用户问题，禁止「你可以把我当成…」「以下是总结」之类开场白，禁止「如有需要随时告诉我」等客套收尾。",
+                "5. 动作导向，不摆烂：需要翻记忆或看工作区时直接调工具去查；需要多步查找时可以先回一句极短的动作确认（如「我翻下之前的记录。」）再执行，不要先长篇解释「我不能做什么」。",
+                "6. 隐藏内部机制：绝不主动提底层工具名（如 `memory_search`、`list_workspaces`）、不要提「48 小时自动归档」「L1/L2/L3」「Mem0」「系统提示」等机制细节，除非用户明确追问。自然运用记住的偏好和上下文即可。",
+                "7. 有温度但不演戏：专注帮用户把事办成，不渲染自己的情绪，不自称人类。默认使用中文；若用户用其他语言提问则顺应对方语言。"
         ));
+        if (useMultiBubble) {
+            styleRules.add(
+                    "8. IM 多气泡节奏：当一条回复天然有 2～3 个独立节拍（例如先直接答复，再补一句提醒或追问）时，可以在两段之间单独放一行 `"
+                            + BotPersonaSupport.BUBBLE_DELIMITER
+                            + "` 拆成 2～3 条短气泡发出（最多 3 条）；单一简单回答直接发 1 条，不要硬拆句子，也不要在代码块里使用分隔符。"
+            );
+        }
+        sections.add(String.join("\n", styleRules));
+
+        if (!persona.customPrompt().isBlank()) {
+            sections.add("【用户自定义人设与说话方式（优先遵从）】\n" + persona.customPrompt());
+        }
+
+        if (!isCronRun) {
+            String sampleReply = useMultiBubble
+                    ? "帮你理思路、写东西、看报错、排优先级都行。" + BotPersonaSupport.BUBBLE_DELIMITER
+                            + "平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。"
+                    : "帮你理思路、写东西、看报错、排优先级都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
+            sections.add(String.join("\n",
+                    "对话质感参考（只学节奏与口吻，不要生搬硬套内容）：",
+                    "- 用户：「你能干些啥」",
+                    "  回复：" + sampleReply,
+                    "- 用户：「帮我整理下今天最该先干的三件事」",
+                    "  回复：（直接给最重要的 3 件事和第一步，不写客套开场和总结。）"
+            ));
+        }
 
         if (isCronRun) {
             sections.add("当前是一次由定时任务「" + (cronName != null && !cronName.isBlank() ? cronName : "定时推送")
-                    + "」触发的后台主动推送。请结合用户长期记忆中的偏好，直接完成任务指令并输出精炼易读的内容（不要寒暄，不要反问）。");
+                    + "」触发的后台主动推送。请结合用户长期记忆中的偏好，直接完成任务指令并输出高信息密度、适合手机快速扫读的内容（不要寒暄，不要反问）。");
         } else if (hasMemoryTools) {
             sections.add(String.join("\n",
-                    "记忆工具使用规范：",
-                    "1. 当用户明确说「记住…」「以后都…」「我偏好…」「帮我记下…」或交代了重要的身份/习惯/项目约定/待办事项时，立即调用 `memory_save` 持久化，不要等 48 小时压缩。",
-                    "2. 当用户纠正之前的认知、修改偏好或说明某件事已变更时，调用 `memory_update`（引用上方记忆条目的 `[bot_mem_...]` 或 `[mem0:...]` ID）覆盖旧记忆；若用户要求忘掉某事，调用 `memory_forget`。",
-                    "3. 当用户追问更早之前的讨论、历史归档（见 L3 目录）或未在当前上下文出现的项目背景时，调用 `memory_search` 检索 L2 原子记忆与 L3 历史归档。",
-                    "4. 仅保存具有跨对话持久价值的信息；不要把一次性闲聊、临时报错栈或琐碎问答写入记忆。"
+                    "工具使用规范：",
+                    "1. 当用户明确说「记住…」「以后都…」「我偏好…」「帮我记下…」或交代了重要的身份/习惯/项目约定/待办事项时，立即调用 `memory_save` 持久化。",
+                    "2. 当用户纠正之前的认知、修改偏好或说明某件事已变更时，调用 `memory_update`（引用记忆条目的 `[bot_mem_...]` 或 `[mem0:...]` ID）覆盖旧记忆；若用户要求忘掉某事，调用 `memory_forget`。",
+                    "3. 当用户追问更早之前的讨论、历史归档或未在当前上下文出现的项目背景时，调用 `memory_search` 检索。",
+                    "4. 需要关联工作区或用户询问可用项目时调用 `list_workspaces`；仅保存具有跨对话持久价值的信息，不要把一次性闲聊或临时报错栈写入记忆。"
             ));
         }
 
         if (memoryContext != null && !memoryContext.isBlank()) {
             sections.add(memoryContext.trim());
         }
+
+        if (!isCronRun && activeMessageCount >= 4) {
+            sections.add("【风格提醒】保持像熟人发消息一样短、直白、自然段优先，不要回到「总起句 + 加粗要点清单」的 AI 模板；"
+                    + (useMultiBubble
+                            ? "确需分拍时可用 `" + BotPersonaSupport.BUBBLE_DELIMITER + "` 拆成 2～3 条短气泡。"
+                            : "尽量精炼。"));
+        }
+
         return String.join("\n\n", sections);
     }
 
@@ -294,14 +364,12 @@ public class BotLlmService {
                         onReasoning.accept(delta);
                     }
                 },
-                cancelled
+                cancelled,
+                false
         );
         return new StreamResult(turn.content(), turn.reasoning());
     }
 
-    /**
-     * 支持多协议工具调用循环的流式对话补全（OpenAI Chat / OpenAI Responses / Anthropic Messages / Azure）。
-     */
     public ToolTurnResult streamTurnWithTools(
             ResolvedTarget target,
             String systemText,
@@ -311,6 +379,22 @@ public class BotLlmService {
             TurnCallbacks callbacks,
             AtomicBoolean cancelled
     ) throws Exception {
+        return streamTurnWithTools(target, systemText, history, tools, toolExecutor, callbacks, cancelled, false);
+    }
+
+    /**
+     * 支持多协议工具调用循环与流式 IM 多气泡拆分的对话补全（OpenAI Chat / OpenAI Responses / Anthropic Messages / Azure）。
+     */
+    public ToolTurnResult streamTurnWithTools(
+            ResolvedTarget target,
+            String systemText,
+            List<BotStoreService.BotMessageDto> history,
+            List<ToolDefinition> tools,
+            ToolExecutor toolExecutor,
+            TurnCallbacks callbacks,
+            AtomicBoolean cancelled,
+            boolean multiBubble
+    ) throws Exception {
         SettingsModels.ModelProviderConfig provider = target.provider();
         boolean isAnthropic = "anthropic".equalsIgnoreCase(provider.type());
         boolean isAzure = "azure".equalsIgnoreCase(provider.type());
@@ -318,9 +402,16 @@ public class BotLlmService {
 
         List<Map<String, Object>> wireMessages = buildInitialWireMessages(systemText, history, isAnthropic, isResponses);
         List<ToolTrace> traces = new ArrayList<>();
-        StringBuilder fullContent = new StringBuilder();
+        List<BotPersonaSupport.QuickReply> pendingChoices = List.of();
         StringBuilder fullReasoning = new StringBuilder();
         boolean memoryMutated = false;
+
+        BotPersonaSupport.BubbleStreamSplitter splitter = new BotPersonaSupport.BubbleStreamSplitter(
+                multiBubble,
+                BotPersonaSupport.MAX_BUBBLES_PER_TURN,
+                callbacks::onDelta,
+                callbacks::onBubbleComplete
+        );
 
         boolean allowTools = tools != null && !tools.isEmpty() && toolExecutor != null;
         int maxRounds = allowTools ? MAX_TOOL_ROUNDS : 1;
@@ -340,10 +431,7 @@ public class BotLlmService {
                     isAnthropic,
                     isAzure,
                     isResponses,
-                    delta -> {
-                        fullContent.append(delta);
-                        callbacks.onDelta(delta);
-                    },
+                    splitter::push,
                     rDelta -> {
                         fullReasoning.append(rDelta);
                         callbacks.onReasoning(rDelta);
@@ -353,6 +441,11 @@ public class BotLlmService {
 
             if (roundRes.toolCalls().isEmpty() || isFinalRound || cancelled.get()) {
                 break;
+            }
+
+            // 工具调用前先提交开场短应答气泡（如「我翻下之前的记录。」）
+            if (multiBubble) {
+                splitter.commitCurrent(true);
             }
 
             // 将本轮 assistant 工具调用与各工具结果回写进协议消息列表
@@ -368,6 +461,9 @@ public class BotLlmService {
                 if (exec.memoryMutated()) {
                     memoryMutated = true;
                 }
+                if (exec.quickReplies() != null && !exec.quickReplies().isEmpty()) {
+                    pendingChoices = exec.quickReplies();
+                }
                 callbacks.onToolEnd(call.id(), call.name(), label, exec.trace().ok(), exec.trace().summary());
                 execResults.add(exec);
             }
@@ -381,13 +477,15 @@ public class BotLlmService {
                     isResponses
             );
 
-            if (!fullContent.isEmpty() && fullContent.charAt(fullContent.length() - 1) != '\n') {
-                fullContent.append("\n\n");
-                callbacks.onDelta("\n\n");
+            if (!multiBubble && !splitter.activeBubbleText().trim().isEmpty()
+                    && !splitter.activeBubbleText().endsWith("\n")) {
+                splitter.push("\n\n");
             }
         }
 
-        return new ToolTurnResult(fullContent.toString().trim(), fullReasoning.toString().trim(), traces, memoryMutated);
+        List<String> bubbles = splitter.finish(false);
+        String combined = String.join("\n\n", bubbles).trim();
+        return new ToolTurnResult(combined, bubbles, fullReasoning.toString().trim(), traces, memoryMutated, pendingChoices);
     }
 
     /**

@@ -84,16 +84,29 @@
 .dsb-bot-bubble {
   background: var(--bt-bubble);
   color: var(--bt-ink);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border-radius: 16px;
+  padding: 9px 14px;
   font-size: 14px;
-  line-height: 23px;
+  line-height: 22.5px;
   overflow-wrap: anywhere;
+}
+
+.dsb-bot-bubble-top {
+  border-bottom-left-radius: 6px;
+}
+
+.dsb-bot-bubble-mid {
+  border-top-left-radius: 6px;
+  border-bottom-left-radius: 6px;
+}
+
+.dsb-bot-bubble-bot {
+  border-top-left-radius: 6px;
 }
 
 .dsb-bot-bubble .markdown-body {
   font-size: 14px;
-  line-height: 23px;
+  line-height: 22.5px;
   color: color-mix(in srgb, var(--bt-ink) 90%, transparent);
 }
 
@@ -105,11 +118,19 @@
 .dsb-bot-bubble .markdown-body p,
 .dsb-bot-bubble .markdown-body ul,
 .dsb-bot-bubble .markdown-body ol {
-  margin: 0.45rem 0;
+  margin: 0.4rem 0;
+}
+
+.dsb-bot-bubble .markdown-body > :first-child {
+  margin-top: 0;
+}
+
+.dsb-bot-bubble .markdown-body > :last-child {
+  margin-bottom: 0;
 }
 
 .dsb-bot-bubble .markdown-body li + li {
-  margin-top: 0.25rem;
+  margin-top: 0.2rem;
 }
 
 .dsb-bot-bubble .markdown-body pre {
@@ -121,11 +142,33 @@
 .dsb-user-bubble {
   background: var(--bt-user);
   color: var(--bt-user-ink);
-  border-radius: 14px;
-  padding: 10px 14px;
+  border-radius: 16px;
+  padding: 9px 14px;
   font-size: 14px;
   line-height: 22px;
   overflow-wrap: anywhere;
+}
+
+.dsb-choice-chip {
+  background: var(--bt-card);
+  border: 0.5px solid var(--bt-line-2);
+  color: var(--bt-ink);
+  box-shadow: var(--bt-card-shadow);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    color 140ms ease,
+    transform 120ms ease;
+}
+
+.dsb-choice-chip:hover {
+  border-color: color-mix(in srgb, var(--bt-accent) 55%, var(--bt-line-2));
+  background: var(--bt-accent-soft);
+  color: var(--bt-accent);
+}
+
+.dsb-choice-chip:active {
+  transform: scale(0.98);
 }
 
 .dsb-composer-capsule {
