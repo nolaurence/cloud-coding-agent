@@ -77,6 +77,7 @@ import {
   SelectContent,
   SelectItem,
   SelectTrigger,
+  SelectValue,
 } from "@/components/ui/select";
 import { cn } from "../lib/utils";
 import "./bot.css";
@@ -2135,17 +2136,28 @@ export function BotPage() {
                       onValueChange={handleModelChange}
                       disabled={streaming}
                     >
-                      <SelectTrigger className="dsb-detail-card h-auto w-full justify-between px-3.5 py-2.5 text-left shadow-none hover:bg-[var(--bt-hover)]">
+                      <SelectTrigger
+                        aria-label="选择个人助手模型"
+                        className="dsb-detail-card w-full justify-between px-3.5 py-2.5 text-left shadow-none hover:bg-[var(--bt-hover)] data-[size=default]:h-auto"
+                      >
+                        <span className="sr-only">
+                          <SelectValue placeholder="选择模型" />
+                        </span>
                         <div className="min-w-0 flex-1">
-                          <div className="truncate text-[13.5px] font-medium text-[var(--bt-ink)]">
+                          <div className="truncate text-[13.5px] leading-5 font-medium text-[var(--bt-ink)]">
                             {selectedModelOption?.modelId ?? "选择模型"}
                           </div>
-                          <div className="truncate text-[12px] text-[var(--bt-ink-3)]">
+                          <div className="truncate text-[12px] leading-4 text-[var(--bt-ink-3)]">
                             {selectedModelOption?.providerName ?? "模型服务"}
                           </div>
                         </div>
                       </SelectTrigger>
-                      <SelectContent align="end">
+                      <SelectContent
+                        position="popper"
+                        sideOffset={6}
+                        align="end"
+                        className="z-[60] max-h-72 min-w-[var(--radix-select-trigger-width)]"
+                      >
                         {models.map((item) => {
                           const value = `${item.providerId}::${item.modelId}`;
                           return (
