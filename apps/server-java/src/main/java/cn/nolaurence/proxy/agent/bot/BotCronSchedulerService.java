@@ -25,17 +25,20 @@ public class BotCronSchedulerService {
     private final BotCronJobMapper cronMapper;
     private final BotLlmService botLlm;
     private final BotMemoryService memoryService;
+    private final BotToolService toolService;
 
     public BotCronSchedulerService(
             BotStoreService botStore,
             BotCronJobMapper cronMapper,
             BotLlmService botLlm,
-            BotMemoryService memoryService
+            BotMemoryService memoryService,
+            BotToolService toolService
     ) {
         this.botStore = botStore;
         this.cronMapper = cronMapper;
         this.botLlm = botLlm;
         this.memoryService = memoryService;
+        this.toolService = toolService;
     }
 
     @Scheduled(fixedDelay = 30_000L)
@@ -71,7 +74,7 @@ public class BotCronSchedulerService {
         try {
             String memoryContext = memoryService.buildMemoryPromptContext(userId, job.getPrompt(), conv.getSummary());
             BotPersonaSupport.BotPersonaConfig persona = botStore.getPersona(conv);
-            String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, false, true, job.getName(), persona, 0);
+            String systemPrompt = BotLlmService.buildBotSystemPrompt(memoryContext, true, true, job.getName(), persona, 0);
             BotStoreService.BotMessageDto promptMsg = new BotStoreService.BotMessageDto(
                     "cron-prompt", userId, "user", job.getPrompt(), null, null, null, System.currentTimeMillis()
             );
@@ -79,8 +82,8 @@ public class BotCronSchedulerService {
                     target,
                     systemPrompt,
                     List.of(promptMsg),
-                    List.of(),
-                    null,
+                    toolService.getToolDefinitions(false),
+                    call -> toolService.executeTool(userId, call),
                     new BotLlmService.TurnCallbacks() {
                         @Override
                         public void onDelta(String delta) {}

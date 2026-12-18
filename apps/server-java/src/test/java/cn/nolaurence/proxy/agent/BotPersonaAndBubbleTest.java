@@ -5,12 +5,15 @@ import cn.nolaurence.proxy.agent.bot.BotLlmService;
 import cn.nolaurence.proxy.agent.bot.BotMemoryService;
 import cn.nolaurence.proxy.agent.bot.BotPersonaSupport;
 import cn.nolaurence.proxy.agent.bot.BotStoreService;
+import cn.nolaurence.proxy.agent.bot.BotThreadSearchService;
 import cn.nolaurence.proxy.agent.bot.BotToolService;
+import cn.nolaurence.proxy.agent.bot.BotWebToolService;
 import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
 import cn.nolaurence.proxy.agent.runtime.ThreadCoordinatorService;
+import cn.nolaurence.proxy.agent.runtime.ThreadEventStoreService;
 import cn.nolaurence.proxy.agent.workspace.WorkspaceProjectService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -27,6 +30,7 @@ import java.util.UUID;
 import java.util.function.BiConsumer;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -41,6 +45,9 @@ class BotPersonaAndBubbleTest {
     @Autowired private BotStoreService botStore;
     @Autowired private BotToolService toolService;
     @Autowired private BotMemoryService memoryService;
+    @Autowired private BotWebToolService webToolService;
+    @Autowired private BotThreadSearchService threadSearchService;
+    @Autowired private ThreadEventStoreService eventStore;
     @Autowired private AppStoreService appStore;
     @Autowired private WorkspaceProjectService workspaceService;
     @Autowired private ObjectMapper objectMapper;
@@ -95,24 +102,42 @@ class BotPersonaAndBubbleTest {
         assertThat(prompt)
                 .contains("极客搭档")
                 .contains("先给结论，错了直接指出来。")
+                .contains("web_search")
+                .contains("search_threads")
                 .contains("dispatch_coding_task")
+                .contains("create_cron_job")
                 .contains(BotPersonaSupport.BUBBLE_DELIMITER)
                 .contains("【风格提醒】");
 
-        String cronPrompt = BotLlmService.buildBotSystemPrompt("", false, true, "晨报", updated, 10);
+        String cronPrompt = BotLlmService.buildBotSystemPrompt("", true, true, "晨报", updated, 10);
         assertThat(cronPrompt)
+                .contains("web_search")
                 .doesNotContain(BotPersonaSupport.BUBBLE_DELIMITER)
                 .doesNotContain("【风格提醒】");
     }
 
     @Test
-    void listWorkspacesReturnsQuickReplyChoicesAndExposesDispatchTool() {
+    void listWorkspacesReturnsQuickReplyChoicesAndExposesFullToolset() {
         String userId = "ws-choice-u-" + UUID.randomUUID();
         workspaceService.createUserWorkspace(userId, "grok-demo-repo");
 
         assertThat(toolService.getToolDefinitions(true))
                 .extracting(BotLlmService.ToolDefinition::name)
-                .contains("list_workspaces", "dispatch_coding_task");
+                .contains(
+                        "web_search",
+                        "web_fetch",
+                        "search_threads",
+                        "list_threads",
+                        "read_thread",
+                        "list_workspaces",
+                        "dispatch_coding_task",
+                        "list_cron_jobs",
+                        "create_cron_job",
+                        "toggle_cron_job",
+                        "delete_cron_job",
+                        "memory_search",
+                        "memory_save"
+                );
 
         BotLlmService.ToolExecutionResult res = toolService.executeTool(
                 userId,
@@ -122,6 +147,96 @@ class BotPersonaAndBubbleTest {
         assertThat(res.quickReplies())
                 .extracting(BotPersonaSupport.QuickReply::label)
                 .contains("grok-demo-repo");
+
+        // 自然语言进行中状态描述
+        assertThat(BotToolService.describeActivity(
+                new BotLlmService.ToolCall("c1", "web_search", "{\"query\":\"杭州天气\"}"),
+                objectMapper
+        )).isEqualTo("正在上网查「杭州天气」…");
+        assertThat(BotToolService.describeActivity(
+                new BotLlmService.ToolCall("c2", "web_fetch", "{\"url\":\"https://www.weather.com.cn/weather/101210101.shtml\"}"),
+                objectMapper
+        )).isEqualTo("正在阅读 weather.com.cn 的内容…");
+        assertThat(BotToolService.describeActivity(
+                new BotLlmService.ToolCall("c3", "dispatch_coding_task", "{}"),
+                objectMapper
+        )).isEqualTo("正在把任务交给后台 Agent…");
+    }
+
+    @Test
+    void webParsersSsrfGuardThreadSearchAndCronToolsWork() throws Exception {
+        String bingXml = """
+                <rss><channel>
+                  <item>
+                    <title><![CDATA[杭州天气预报_中国天气网]]></title>
+                    <link>https://www.weather.com.cn/weather/101210101.shtml</link>
+                    <description><![CDATA[今天多云转晴，气温 5℃~14℃。]]></description>
+                  </item>
+                </channel></rss>
+                """;
+        var bingItems = BotWebToolService.parseBingRssXml(bingXml, 5);
+        assertThat(bingItems).hasSize(1);
+        assertThat(bingItems.get(0).title()).contains("杭州天气预报");
+        assertThat(bingItems.get(0).snippet()).contains("5℃~14℃");
+
+        String ddgHtml = """
+                <a class="result__a" href="https://duckduckgo.com/l/?uddg=https%3A%2F%2Fexample.com%2Fweather">Example Weather</a>
+                <a class="result__snippet">Sunny 16C</a>
+                """;
+        var ddgItems = BotWebToolService.parseDuckDuckGoHtml(ddgHtml, 5);
+        assertThat(ddgItems).hasSize(1);
+        assertThat(ddgItems.get(0).url()).isEqualTo("https://example.com/weather");
+
+        assertThatThrownBy(() -> BotWebToolService.assertSafePublicUrl("http://127.0.0.1:8787/api"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> BotWebToolService.assertSafePublicUrl("http://localhost/test"))
+                .isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> BotWebToolService.assertSafePublicUrl("http://192.168.1.10/admin"))
+                .isInstanceOf(IllegalArgumentException.class);
+
+        // 跨工作区会话检索 + 定时任务工具
+        String userId = "tools-u-" + UUID.randomUUID();
+        WorkspaceModels.Project project = workspaceService.createUserWorkspace(userId, "good");
+        WorkspaceModels.ThreadMeta thread = new WorkspaceModels.ThreadMeta();
+        thread.setId("th-search-" + UUID.randomUUID());
+        thread.setProjectId(project.id());
+        thread.setTitle("排查部署脚本问题");
+        thread.setRuntime("codex");
+        thread.setUserId(userId);
+        long now = System.currentTimeMillis();
+        thread.setCreatedAt(now);
+        thread.setUpdatedAt(now);
+        appStore.saveThread(thread);
+        eventStore.appendEvent(thread.getId(), "user.message", Map.of("content", "帮我检查一下 Dockerfile_pipeline_java"));
+        eventStore.appendEvent(thread.getId(), "assistant.message", Map.of("content", "已经定位到 Flyway 迁移版本冲突并修复。"));
+
+        BotLlmService.ToolExecutionResult searchRes = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("s1", "search_threads", "{\"query\":\"Flyway\"}")
+        );
+        assertThat(searchRes.trace().ok()).isTrue();
+        assertThat(searchRes.output()).contains(thread.getId()).contains("Flyway");
+
+        BotLlmService.ToolExecutionResult readRes = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("r1", "read_thread", "{\"threadId\":\"" + thread.getId() + "\"}")
+        );
+        assertThat(readRes.trace().ok()).isTrue();
+        assertThat(readRes.output()).contains("Dockerfile_pipeline_java").contains("Flyway 迁移版本冲突");
+
+        BotLlmService.ToolExecutionResult createCronRes = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("c1", "create_cron_job", "{\"name\":\"每日杭州天气\",\"cronExpr\":\"0 8 * * *\",\"prompt\":\"查询杭州今日天气\"}")
+        );
+        assertThat(createCronRes.trace().ok()).isTrue();
+        String cronId = objectMapper.readTree(createCronRes.output()).path("job").path("id").asText();
+        assertThat(cronId).startsWith("cron_");
+
+        BotLlmService.ToolExecutionResult delCronRes = toolService.executeTool(
+                userId,
+                new BotLlmService.ToolCall("c2", "delete_cron_job", "{\"jobId\":\"" + cronId + "\"}")
+        );
+        assertThat(delCronRes.trace().ok()).isTrue();
     }
 
     @Test
@@ -153,7 +268,14 @@ class BotPersonaAndBubbleTest {
         initMethod.invoke(bridge);
         verify(mockCoordinator).addThreadEventListener(listenerCaptor.capture());
 
-        BotToolService localTools = new BotToolService(memoryService, bridge, objectMapper);
+        BotToolService localTools = new BotToolService(
+                memoryService,
+                bridge,
+                webToolService,
+                threadSearchService,
+                botStore,
+                objectMapper
+        );
         List<Map<String, Object>> liveEvents = new ArrayList<>();
         Runnable unsub = botStore.subscribeLive(userId, liveEvents::add);
         try {

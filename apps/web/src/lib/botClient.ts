@@ -204,6 +204,7 @@ export interface BotStreamToolStartEvent {
   callId: string;
   name: string;
   label: string;
+  activity?: string;
 }
 
 export interface BotStreamToolEndEvent {

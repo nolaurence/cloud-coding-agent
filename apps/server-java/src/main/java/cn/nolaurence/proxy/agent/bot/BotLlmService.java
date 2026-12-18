@@ -98,6 +98,9 @@ public class BotLlmService {
         void onReasoning(String delta);
         default void onBubbleComplete(String bubbleText, int bubbleIndex) {}
         default void onToolStart(String callId, String name, String label) {}
+        default void onToolStart(String callId, String name, String label, String activity) {
+            onToolStart(callId, name, label);
+        }
         default void onToolEnd(String callId, String name, String label, boolean ok, String summary) {}
         default void onToolEnd(
                 String callId,
@@ -277,31 +280,37 @@ public class BotLlmService {
 
         if (!isCronRun) {
             String sampleReply = useMultiBubble
-                    ? "帮你理思路、写东西、看报错，或者直接派后台 Coding Agent 在工作区里干活都行。" + BotPersonaSupport.BUBBLE_DELIMITER
+                    ? "帮你查天气资料、翻之前的 Coding Agent 记录、定提醒，或者直接派后台 Coding Agent 在工作区里干活都行。" + BotPersonaSupport.BUBBLE_DELIMITER
                             + "平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。"
-                    : "帮你理思路、写东西、看报错，或者直接派后台 Coding Agent 在工作区里干活都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
+                    : "帮你查天气资料、翻之前的 Coding Agent 记录、定提醒，或者直接派后台 Coding Agent 在工作区里干活都行。平时交代过的偏好和项目约定我也会顺手记着，有啥事直接丢过来就行。";
             sections.add(String.join("\n",
                     "对话质感参考（只学节奏与口吻，不要生搬硬套内容）：",
                     "- 用户：「你能干些啥」",
                     "  回复：" + sampleReply,
-                    "- 用户：「帮我整理下今天最该先干的三件事」",
-                    "  回复：（直接给最重要的 3 件事和第一步，不写客套开场和总结。）"
+                    "- 用户：「杭州今天天气怎么样」",
+                    "  回复：（先直接调用联网搜索查杭州今日天气，拿到结果后用 1～2 句直接给出气温、天气和带伞/穿衣建议，绝不说查不到实时天气。）"
             ));
         }
 
         if (isCronRun) {
-            sections.add("当前是一次由定时任务「" + (cronName != null && !cronName.isBlank() ? cronName : "定时推送")
+            List<String> cronLines = new ArrayList<>();
+            cronLines.add("当前是一次由定时任务「" + (cronName != null && !cronName.isBlank() ? cronName : "定时推送")
                     + "」触发的后台主动推送。请结合用户长期记忆中的偏好，直接完成任务指令并输出高信息密度、适合手机快速扫读的内容（不要寒暄，不要反问）。");
+            if (hasMemoryTools) {
+                cronLines.add("你可以直接调用 `web_search`、`web_fetch` 查实时资料，或调用 `list_threads`、`search_threads`、`read_thread`、`memory_search` 获取真实信息后再汇总交付。");
+            }
+            sections.add(String.join("\n", cronLines));
         } else if (hasMemoryTools) {
             sections.add(String.join("\n",
-                    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「做不到」或「不能直接在工作区指派任务」）：",
-                    "1. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当用户要求给某个工作区派任务、改代码、排查仓库、跑命令、操作文件或浏览器时：",
-                    "   - 如果用户已经指定了工作区（例如提到某个工作区名称），先调用 `list_workspaces` 核对工作区 ID；若用户已明确具体要做的任务，立刻调用 `dispatch_coding_task` 启动后台任务，并简短告知已开始、完成后会自动推送回来；若用户只说「给某工作区派个任务」还没说具体内容，先顺手核对工作区存在，再直接问一句具体要干啥即可，千万不要说自己不能指派。",
+                    "能力与工具使用规范（以下能力你全部真实具备，切勿误称「查不到实时天气/实时信息」「读不到会话」「不能指派任务」）：",
+                    "1. 轻量联网查证（`web_search` + `web_fetch`）：需要实时天气、新闻、股价/汇率、技术文档、开源项目或事实核验时，直接调用 `web_search`（必要时配 `web_fetch` 读正文）拿到真实信息后再精炼作答；绝不空口说自己不能联网或查不到实时天气。",
+                    "2. 跨工作区检索 Coding Agent 历史会话（`list_threads` + `search_threads` + `read_thread`）：用户问起之前干了哪些活、聊过什么、改过什么代码时，直接调用工具翻阅真实会话内容再回答，不要说看不到。",
+                    "3. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当用户要求给某个工作区派任务、改代码、排查仓库、跑命令、操作文件或浏览器时：",
+                    "   - 如果用户已经指定了工作区（例如提到某个工作区名称），先调用 `list_workspaces` 核对工作区 ID；若用户已明确具体要做的任务，立刻调用 `dispatch_coding_task` 启动后台任务，并简短告知已开始、完成后会自动推送回来；若用户只说「给某工作区派个任务」还没说具体内容，先顺手核对工作区存在，再直接问一句具体要干啥即可。",
                     "   - 如果用户想派发任务但未指定工作区，先调用 `list_workspaces` 获取可用工作区，然后用一句简短自然的话问用户想在哪个工作区执行（前端会自动附上可点击的工作区按钮，你不用把列表写得很冗长）；严禁擅自猜测工作区。",
                     "   - 如果用户没有可用工作区，简短提醒对方先在左侧边栏创建一个工作区。",
-                    "2. 当用户明确说「记住…」「以后都…」「我偏好…」「帮我记下…」或交代了重要的身份/习惯/项目约定/待办事项时，立即调用 `memory_save` 持久化。",
-                    "3. 当用户纠正之前的认知、修改偏好或说明某件事已变更时，调用 `memory_update`（引用记忆条目的 `[bot_mem_...]` 或 `[mem0:...]` ID）覆盖旧记忆；若用户要求忘掉某事，调用 `memory_forget`。",
-                    "4. 当用户追问更早之前的讨论、历史归档或未在当前上下文出现的项目背景时，调用 `memory_search` 检索；不要把一次性闲聊或临时报错栈写入记忆。"
+                    "4. 轻量定时推送（`create_cron_job` / `list_cron_jobs` / `toggle_cron_job` / `delete_cron_job`）：用户想定时提醒、每日天气/早报或周期性关注某件事时，直接帮忙创建或管理定时任务。",
+                    "5. 长期记忆管理：用户明确说「记住…」「以后都…」「我偏好…」或交代长期偏好/项目约定时调用 `memory_save`；纠正旧信息或要求遗忘时调用 `memory_update` / `memory_forget`；查更早讨论或归档时调用 `memory_search`。"
             ));
         }
 
@@ -505,7 +514,8 @@ public class BotLlmService {
                     break;
                 }
                 String label = BotToolService.toolLabel(call.name());
-                callbacks.onToolStart(call.id(), call.name(), label);
+                String activity = BotToolService.describeActivity(call, objectMapper);
+                callbacks.onToolStart(call.id(), call.name(), label, activity);
                 ToolExecutionResult exec = toolExecutor.execute(call);
                 traces.add(exec.trace());
                 if (exec.memoryMutated()) {

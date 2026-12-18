@@ -166,20 +166,193 @@ function BotAvatar({ size = 24, className }: { size?: number; className?: string
   );
 }
 
-function ToolIcon({ name }: { name: string }) {
+function ActivityIcon({ name }: { name: string }) {
   if (name === "web_search" || name === "web_fetch") {
-    return <Globe className="size-3.5 shrink-0" strokeWidth={1.8} />;
+    return <Globe className="size-3.5 shrink-0 text-[var(--bt-accent)]/80" strokeWidth={1.8} />;
   }
   if (name === "memory_save" || name === "memory_update" || name === "memory_forget") {
-    return <BookOpen className="size-3.5 shrink-0" strokeWidth={1.8} />;
+    return <BookOpen className="size-3.5 shrink-0 text-[var(--bt-accent)]/80" strokeWidth={1.8} />;
   }
-  if (name === "memory_search" || name === "search_threads" || name === "list_threads" || name === "read_thread") {
-    return <Search className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  if (
+    name === "memory_search" ||
+    name === "search_threads" ||
+    name === "list_threads" ||
+    name === "read_thread"
+  ) {
+    return <Search className="size-3.5 shrink-0 text-[var(--bt-accent)]/80" strokeWidth={1.8} />;
   }
-  if (name === "dispatch_coding_task" || name === "list_workspaces") {
-    return <Terminal className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  if (
+    name === "list_cron_jobs" ||
+    name === "create_cron_job" ||
+    name === "toggle_cron_job" ||
+    name === "delete_cron_job"
+  ) {
+    return <Clock className="size-3.5 shrink-0 text-[var(--bt-accent)]/80" strokeWidth={1.8} />;
   }
-  return <Clock className="size-3.5 shrink-0" strokeWidth={1.8} />;
+  return <Sparkles className="size-3.5 shrink-0 text-[var(--bt-accent)]/80" strokeWidth={1.8} />;
+}
+
+function fallbackRunningActivity(name: string): string {
+  switch (name) {
+    case "web_search":
+      return "正在上网查询相关资料…";
+    case "web_fetch":
+      return "正在阅读网页内容…";
+    case "search_threads":
+      return "正在翻看历史 Agent 对话…";
+    case "list_threads":
+      return "正在查看最近的 Agent 对话…";
+    case "read_thread":
+      return "正在翻阅 Agent 对话记录…";
+    case "list_workspaces":
+      return "正在确认你的工作区…";
+    case "dispatch_coding_task":
+      return "正在把任务交给后台 Agent…";
+    case "memory_search":
+      return "正在回忆之前记下的内容…";
+    case "memory_save":
+      return "正在帮你记下这件事…";
+    case "memory_update":
+      return "正在更新之前记下的内容…";
+    case "memory_forget":
+      return "正在清理那条旧记录…";
+    case "list_cron_jobs":
+      return "正在查看你的定时提醒…";
+    case "create_cron_job":
+      return "正在设置定时提醒…";
+    case "toggle_cron_job":
+    case "delete_cron_job":
+      return "正在调整你的定时提醒…";
+    default:
+      return "正在处理…";
+  }
+}
+
+function describeLiveActivity(tools: readonly LiveToolActivity[]): string {
+  for (let i = tools.length - 1; i >= 0; i -= 1) {
+    const t = tools[i]!;
+    if (t.status === "running") {
+      return t.activity?.trim() || fallbackRunningActivity(t.name);
+    }
+  }
+  const last = tools[tools.length - 1];
+  if (!last) return "正在整理回复…";
+  if (last.name === "web_search" || last.name === "web_fetch") return "查完资料，正在整理回复…";
+  if (
+    last.name === "search_threads" ||
+    last.name === "list_threads" ||
+    last.name === "read_thread" ||
+    last.name === "memory_search"
+  ) {
+    return "看完记录，正在整理回复…";
+  }
+  if (last.name === "dispatch_coding_task") return "任务已交给后台，正在回复…";
+  return "正在整理回复…";
+}
+
+function extractQuotedPhrase(summary: string | undefined): string | null {
+  if (!summary) return null;
+  const match = summary.match(/「([^」]{1,28})」/);
+  return match?.[1]?.trim() || null;
+}
+
+function describeCompletedActivities(tools: readonly BotToolTrace[]): {
+  text: string;
+  iconName: string;
+  allFailed: boolean;
+} {
+  const names = new Set(tools.map((t) => t.name));
+  const phrases: string[] = [];
+  let primaryIcon = tools[0]?.name ?? "web_search";
+
+  const webSearches = tools.filter((t) => t.name === "web_search");
+  const webFetches = tools.filter((t) => t.name === "web_fetch");
+  if (webSearches.length > 0) {
+    primaryIcon = "web_search";
+    const okSearch = webSearches.find((t) => t.ok);
+    if (!okSearch) {
+      phrases.push("上网查询暂时失败");
+    } else {
+      const q = webSearches.length === 1 ? extractQuotedPhrase(okSearch.summary) : null;
+      const fetched = webFetches.some((t) => t.ok);
+      if (q) {
+        phrases.push(fetched ? `已上网查询「${q}」并阅读网页` : `已上网查询「${q}」`);
+      } else {
+        phrases.push(fetched ? "已上网查询并阅读相关网页" : "已上网查询相关资料");
+      }
+    }
+  } else if (webFetches.length > 0) {
+    primaryIcon = "web_fetch";
+    phrases.push(webFetches.some((t) => t.ok) ? "已阅读相关网页" : "读取网页暂时失败");
+  }
+
+  const threadTools = tools.filter(
+    (t) => t.name === "search_threads" || t.name === "list_threads" || t.name === "read_thread",
+  );
+  if (threadTools.length > 0) {
+    if (phrases.length === 0) primaryIcon = "search_threads";
+    phrases.push(threadTools.some((t) => t.ok) ? "已翻阅历史 Agent 对话" : "查阅历史对话失败");
+  }
+
+  const hasListWs = names.has("list_workspaces");
+  const dispatchTools = tools.filter((t) => t.name === "dispatch_coding_task");
+  if (dispatchTools.length > 0) {
+    if (phrases.length === 0) primaryIcon = "dispatch_coding_task";
+    if (dispatchTools.some((t) => t.ok)) {
+      phrases.push(hasListWs ? "已核对工作区并派发后台任务" : "已派发后台任务");
+    } else {
+      phrases.push("派发后台任务失败");
+    }
+  } else if (hasListWs) {
+    if (phrases.length === 0) primaryIcon = "list_workspaces";
+    phrases.push("已查看你的工作区");
+  }
+
+  if (names.has("memory_search")) {
+    if (phrases.length === 0) primaryIcon = "memory_search";
+    phrases.push("已回忆之前的记录");
+  }
+  if (names.has("memory_save")) {
+    if (phrases.length === 0) primaryIcon = "memory_save";
+    phrases.push("已帮你记下");
+  }
+  if (names.has("memory_update")) {
+    if (phrases.length === 0) primaryIcon = "memory_update";
+    phrases.push("已更新记忆");
+  }
+  if (names.has("memory_forget")) {
+    if (phrases.length === 0) primaryIcon = "memory_forget";
+    phrases.push("已清理旧记忆");
+  }
+
+  if (names.has("create_cron_job")) {
+    if (phrases.length === 0) primaryIcon = "create_cron_job";
+    phrases.push("已设置定时提醒");
+  } else if (names.has("toggle_cron_job") || names.has("delete_cron_job")) {
+    if (phrases.length === 0) primaryIcon = "toggle_cron_job";
+    phrases.push("已调整定时提醒");
+  } else if (names.has("list_cron_jobs")) {
+    if (phrases.length === 0) primaryIcon = "list_cron_jobs";
+    phrases.push("已查看定时提醒");
+  }
+
+  const unique = [...new Set(phrases)];
+  let text: string;
+  if (unique.length === 0) {
+    text = "已完成处理";
+  } else if (unique.length === 1) {
+    text = unique[0]!;
+  } else if (unique.length === 2 && unique[0]!.startsWith("已") && unique[1]!.startsWith("已")) {
+    text = `${unique[0]}并${unique[1]!.slice(1)}`;
+  } else {
+    text = unique.join(" · ");
+  }
+
+  return {
+    text,
+    iconName: primaryIcon,
+    allFailed: tools.every((t) => !t.ok),
+  };
 }
 
 function ReasoningLine({ text, streaming = false }: { text: string; streaming?: boolean }) {
@@ -209,39 +382,19 @@ function ReasoningLine({ text, streaming = false }: { text: string; streaming?: 
   );
 }
 
-function ToolTraceRow({ tools }: { tools: readonly BotToolTrace[] }) {
-  const [open, setOpen] = useState(false);
+function ActivityCaption({ tools }: { tools: readonly BotToolTrace[] }) {
   if (tools.length === 0) return null;
+  const { text, iconName, allFailed } = describeCompletedActivities(tools);
 
   return (
-    <div className="mb-1.5 min-w-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        onClick={() => setOpen((value) => !value)}
-        className="inline-flex items-center gap-1.5 py-0.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)] transition-colors hover:text-[var(--bt-ink-2)]"
-      >
-        <ToolIcon name={tools[0]!.name} />
-        <span>
-          {tools.length === 1
-            ? `${tools[0]!.label} · ${tools[0]!.summary}`
-            : `已调用 ${tools.length} 项工具（${[...new Set(tools.map((t) => t.label))].join("、")}）`}
-        </span>
-        {open ? <ChevronDown className="size-3" /> : <ChevronRight className="size-3" />}
-      </button>
-      {open && (
-        <div className="mt-1 mb-1 space-y-1 border-l-2 border-[var(--bt-line-2)] pl-3 text-[12px] text-[var(--bt-ink-2)]">
-          {tools.map((tool, idx) => (
-            <div key={`${tool.name}-${idx}`} className="flex items-center gap-1.5">
-              <ToolIcon name={tool.name} />
-              <span className="font-medium text-[var(--bt-ink)]">{tool.label}</span>
-              <span className={tool.ok ? "text-[var(--bt-ink-3)]" : "text-[var(--bt-danger)]"}>
-                {tool.summary}
-              </span>
-            </div>
-          ))}
-        </div>
+    <div
+      className={cn(
+        "mb-1 inline-flex items-center gap-1.5 text-[12px] leading-5",
+        allFailed ? "text-[var(--bt-danger)]/85" : "text-[var(--bt-ink-3)]",
       )}
+    >
+      <ActivityIcon name={iconName} />
+      <span>{text}</span>
     </div>
   );
 }
@@ -259,13 +412,15 @@ function resolveTaskStatusVisual(status: BotDispatchedTaskRef["status"]) {
 function DispatchedTaskPills({
   tasks,
   statusOverrides,
+  className,
 }: {
   tasks: readonly BotDispatchedTaskRef[];
   statusOverrides?: ReadonlyMap<string, BotDispatchedTaskRef["status"]>;
+  className?: string;
 }) {
   if (tasks.length === 0) return null;
   return (
-    <div className="mt-2 flex flex-wrap gap-1.5">
+    <div className={cn("mt-2 flex flex-wrap gap-1.5", className)}>
       {tasks.map((task) => {
         const effectiveStatus = statusOverrides?.get(task.threadId) ?? task.status;
         const { dotClass, statusText } = resolveTaskStatusVisual(effectiveStatus);
@@ -284,57 +439,6 @@ function DispatchedTaskPills({
         );
       })}
     </div>
-  );
-}
-
-function TaskDispatchedCard({
-  task,
-  content,
-  statusOverride,
-}: {
-  task: BotDispatchedTaskRef;
-  content: string;
-  statusOverride?: BotDispatchedTaskRef["status"];
-}) {
-  const effectiveStatus = statusOverride ?? task.status;
-  const { dotClass, statusText } = resolveTaskStatusVisual(effectiveStatus);
-  const paragraphs = content
-    .split(/\n{2,}/)
-    .map((p) => p.trim())
-    .filter(Boolean);
-  const detailText = paragraphs.length > 1 ? paragraphs.slice(1).join(" ") : "";
-
-  return (
-    <Link
-      to={task.link}
-      className="dsb-detail-card group/card block w-full max-w-[440px] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--bt-accent)]/40 hover:bg-[var(--bt-hover)]"
-    >
-      <div className="flex items-center justify-between gap-2 text-[11.5px]">
-        <div className="flex min-w-0 items-center gap-1.5 text-[var(--bt-ink-3)]">
-          <span className={cn("size-2 shrink-0 rounded-full", dotClass)} />
-          <span className="shrink-0 font-medium text-[var(--bt-ink-2)]">{statusText}</span>
-          <span>·</span>
-          <span className="truncate">[{task.projectName}]</span>
-          {task.runtime && (
-            <span className="rounded bg-[var(--bt-hover)] px-1.5 py-0.5 font-mono text-[10px] uppercase text-[var(--bt-ink-3)]">
-              {task.runtime}
-            </span>
-          )}
-        </div>
-        <span className="inline-flex shrink-0 items-center gap-1 font-medium text-[var(--bt-accent)]">
-          <span>进入对话</span>
-          <ExternalLink className="size-3 transition-transform group-hover/card:translate-x-0.5" />
-        </span>
-      </div>
-      <div className="mt-1.5 text-[13.5px] leading-5 font-medium text-[var(--bt-ink)]">
-        {task.title}
-      </div>
-      {detailText && (
-        <div className="mt-1 line-clamp-2 text-[12.5px] leading-[18px] text-[var(--bt-ink-2)]">
-          {detailText}
-        </div>
-      )}
-    </Link>
   );
 }
 
@@ -369,6 +473,7 @@ interface LiveToolActivity {
   callId: string;
   name: string;
   label: string;
+  activity?: string;
   status: "running" | "done" | "error";
   summary?: string;
 }
@@ -673,7 +778,13 @@ export function BotPage() {
           onToolStart: (ev) => {
             setLiveTools((prev) => [
               ...prev,
-              { callId: ev.callId, name: ev.name, label: ev.label, status: "running" },
+              {
+                callId: ev.callId,
+                name: ev.name,
+                label: ev.label,
+                activity: ev.activity,
+                status: "running",
+              },
             ]);
           },
           onToolEnd: (ev) => {
@@ -1293,20 +1404,15 @@ export function BotPage() {
                             {msg.meta?.kind === "task_dispatched" &&
                             msg.meta.tasks &&
                             msg.meta.tasks.length > 0 ? (
-                              <div className="flex w-full flex-col gap-1.5">
-                                {msg.meta.tasks.map((task) => (
-                                  <TaskDispatchedCard
-                                    key={task.threadId}
-                                    task={task}
-                                    content={msg.content}
-                                    statusOverride={latestTaskStatusByThreadId.get(task.threadId)}
-                                  />
-                                ))}
-                              </div>
+                              <DispatchedTaskPills
+                                tasks={msg.meta.tasks}
+                                statusOverrides={latestTaskStatusByThreadId}
+                                className="mt-0"
+                              />
                             ) : (
                               <>
                                 {msg.meta?.tools && msg.meta.tools.length > 0 && (
-                                  <ToolTraceRow tools={msg.meta.tools} />
+                                  <ActivityCaption tools={msg.meta.tools} />
                                 )}
                                 {msg.reasoning && <ReasoningLine text={msg.reasoning} />}
 
@@ -1374,27 +1480,13 @@ export function BotPage() {
                       lastMessageIsNormalAssistant ? "mt-1" : "mt-3",
                     )}
                   >
-                    {liveTools.length > 0 && (
-                      <div className="mb-1.5 space-y-1">
-                        {liveTools.map((tool) => (
-                          <div
-                            key={tool.callId}
-                            className="inline-flex items-center gap-1.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)]"
-                          >
-                            {tool.status === "running" ? (
-                              <Loader2 className="size-3.5 animate-spin text-[var(--bt-accent)]" />
-                            ) : (
-                              <ToolIcon name={tool.name} />
-                            )}
-                            <span>
-                              {tool.status === "running"
-                                ? `正在${tool.label}…`
-                                : `${tool.label} · ${tool.summary ?? "完成"}`}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    )}
+                    {liveTools.length > 0 &&
+                      (!streamingContent || liveTools.some((t) => t.status === "running")) && (
+                        <div className="mb-1.5 inline-flex items-center gap-1.5 text-[12.5px] leading-5 text-[var(--bt-ink-3)]">
+                          <Loader2 className="size-3.5 animate-spin text-[var(--bt-accent)]" />
+                          <span>{describeLiveActivity(liveTools)}</span>
+                        </div>
+                      )}
                     {streamingReasoning && (
                       <ReasoningLine text={streamingReasoning} streaming />
                     )}

@@ -30,6 +30,7 @@ import {
 import { botStore, type BotStore } from "./botStore.js";
 import {
   botToolLabel,
+  describeBotToolActivity,
   executeBotTool,
   getBotToolDefinitions,
   type BotToolContext,
@@ -52,7 +53,7 @@ export interface BotTurnCallbacks {
   onDelta?: (delta: string) => void;
   onReasoning?: (delta: string) => void;
   onBubbleComplete?: (bubbleText: string, bubbleIndex: number) => void;
-  onToolStart?: (event: { callId: string; name: string; label: string }) => void;
+  onToolStart?: (event: { callId: string; name: string; label: string; activity?: string }) => void;
   onToolEnd?: (event: {
     callId: string;
     name: string;
@@ -304,7 +305,8 @@ export async function runBotToolLoop(
         throw abortErr;
       }
       const label = botToolLabel(call.name);
-      callbacks.onToolStart?.({ callId: call.id, name: call.name, label });
+      const activity = describeBotToolActivity(call.name, call.arguments);
+      callbacks.onToolStart?.({ callId: call.id, name: call.name, label, activity });
       const executed = await executeBotTool(call.name, call.arguments, toolCtx, options.signal);
       toolTraces.push(executed.trace);
       if (executed.dispatchedTask) {

@@ -5,6 +5,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
 
+import java.net.URI;
 import java.time.Instant;
 import java.time.LocalDate;
 import java.time.ZoneOffset;
@@ -14,31 +15,50 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * 个人助手内置工具执行器（聚焦记忆治理工具 + 工作区查询，供 BotLlmService 多轮工具循环调用）。
+ * 个人助手内置工具执行器（联网搜索/网页抓取、跨工作区会话检索、Coding Agent 派发、记忆治理与定时提醒，
+ * 与 apps/server/src/bot/botTools.ts 能力完全对齐）。
  */
 @Service
 public class BotToolService {
 
-    private static final Map<String, String> TOOL_LABELS = Map.of(
-            "memory_save", "记住信息",
-            "memory_search", "检索记忆",
-            "memory_update", "更新记忆",
-            "memory_forget", "遗忘记忆",
-            "list_workspaces", "查看可用工作区",
-            "dispatch_coding_task", "指派 Coding Agent"
+    private static final Map<String, String> TOOL_LABELS = Map.ofEntries(
+            Map.entry("web_search", "联网搜索"),
+            Map.entry("web_fetch", "读取网页"),
+            Map.entry("search_threads", "搜索历史会话"),
+            Map.entry("list_threads", "查看会话列表"),
+            Map.entry("read_thread", "读取会话详情"),
+            Map.entry("list_workspaces", "查看可用工作区"),
+            Map.entry("dispatch_coding_task", "指派 Coding Agent"),
+            Map.entry("memory_save", "记住信息"),
+            Map.entry("memory_search", "检索记忆"),
+            Map.entry("memory_update", "更新记忆"),
+            Map.entry("memory_forget", "遗忘记忆"),
+            Map.entry("list_cron_jobs", "查看定时任务"),
+            Map.entry("create_cron_job", "创建定时任务"),
+            Map.entry("toggle_cron_job", "切换定时任务状态"),
+            Map.entry("delete_cron_job", "删除定时任务")
     );
 
     private final BotMemoryService memoryService;
     private final BotCodingBridgeService codingBridge;
+    private final BotWebToolService webToolService;
+    private final BotThreadSearchService threadSearchService;
+    private final BotStoreService botStore;
     private final ObjectMapper objectMapper;
 
     public BotToolService(
             BotMemoryService memoryService,
             BotCodingBridgeService codingBridge,
+            BotWebToolService webToolService,
+            BotThreadSearchService threadSearchService,
+            BotStoreService botStore,
             ObjectMapper objectMapper
     ) {
         this.memoryService = memoryService;
         this.codingBridge = codingBridge;
+        this.webToolService = webToolService;
+        this.threadSearchService = threadSearchService;
+        this.botStore = botStore;
         this.objectMapper = objectMapper;
     }
 
@@ -46,8 +66,126 @@ public class BotToolService {
         return TOOL_LABELS.getOrDefault(name, name);
     }
 
+    /**
+     * 将工具调用转换为面向用户的自然语言进行中状态描述（替代 Coding Agent 式的工具 turn 展示）。
+     */
+    public String describeActivity(BotLlmService.ToolCall call) {
+        return describeActivity(call, objectMapper);
+    }
+
+    public static String describeActivity(BotLlmService.ToolCall call, ObjectMapper mapper) {
+        if (call == null) {
+            return "正在处理…";
+        }
+        JsonNode args = parseArgsStatic(call.arguments(), mapper);
+        return switch (call.name()) {
+            case "web_search" -> {
+                String q = textArg(args, "query");
+                yield q != null ? "正在上网查「" + clip(q, 24) + "」…" : "正在上网查询相关资料…";
+            }
+            case "web_fetch" -> {
+                String url = textArg(args, "url");
+                String host = extractHost(url);
+                yield host != null ? "正在阅读 " + host + " 的内容…" : "正在阅读网页内容…";
+            }
+            case "search_threads" -> {
+                String q = textArg(args, "query");
+                yield q != null ? "正在翻看和「" + clip(q, 20) + "」相关的历史对话…" : "正在翻看历史 Agent 对话…";
+            }
+            case "list_threads" -> "正在查看最近的 Agent 对话…";
+            case "read_thread" -> "正在翻阅 Agent 对话记录…";
+            case "list_workspaces" -> "正在确认你的工作区…";
+            case "dispatch_coding_task" -> "正在把任务交给后台 Agent…";
+            case "memory_search" -> "正在回忆之前记下的内容…";
+            case "memory_save" -> "正在帮你记下这件事…";
+            case "memory_update" -> "正在更新之前记下的内容…";
+            case "memory_forget" -> "正在清理那条旧记录…";
+            case "list_cron_jobs" -> "正在查看你的定时提醒…";
+            case "create_cron_job" -> {
+                String name = textArg(args, "name");
+                yield name != null ? "正在设置定时提醒「" + clip(name, 20) + "」…" : "正在设置定时提醒…";
+            }
+            case "toggle_cron_job", "delete_cron_job" -> "正在调整你的定时提醒…";
+            default -> "正在处理…";
+        };
+    }
+
     public List<BotLlmService.ToolDefinition> getToolDefinitions(boolean allowMutation) {
         List<BotLlmService.ToolDefinition> defs = new ArrayList<>();
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "web_search",
+                "轻量联网搜索，用于快速查询实时天气、实时信息、技术文档、新闻、开源项目或事实核验。结果精炼快速，无需启动 Coding Agent。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "query", Map.of("type", "string", "description", "搜索关键词"),
+                                "maxResults", Map.of("type", "integer", "minimum", 1, "maximum", 10, "description", "返回条数（默认 6）")
+                        ),
+                        "required", List.of("query"),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "web_fetch",
+                "抓取并提取指定公开网页的正文文本，适合配合 web_search 或用户提供的 URL 快速阅读。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "url", Map.of("type", "string", "description", "目标网页完整 http/https 链接"),
+                                "maxChars", Map.of("type", "integer", "minimum", 500, "maximum", 24000, "description", "最大字符数（默认 10000）")
+                        ),
+                        "required", List.of("url"),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "search_threads",
+                "跨工作区搜索当前用户可访问的 Coding Agent 历史会话（按标题、工作区名和对话消息内容搜索）。不传 projectId 时默认搜索所有可访问工作区。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "query", Map.of("type", "string", "description", "搜索关键词或短语"),
+                                "projectId", Map.of("type", "string", "description", "可选，限定在某个工作区 ID 或名称内搜索"),
+                                "includeArchived", Map.of("type", "boolean", "description", "是否包含已归档会话（默认 false）"),
+                                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 30, "description", "返回条数（默认 12）")
+                        ),
+                        "required", List.of("query"),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "list_threads",
+                "列出当前用户可访问的工作区及最近的 Coding Agent 会话列表。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "projectId", Map.of("type", "string", "description", "可选，仅查看指定工作区的会话"),
+                                "includeArchived", Map.of("type", "boolean", "description", "是否包含已归档会话（默认 false）"),
+                                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 50, "description", "最多返回条数（默认 20）")
+                        ),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "read_thread",
+                "分页读取指定 Coding Agent 会话的历史消息内容，可配合 search_threads 或 list_threads 返回的 threadId 使用。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(
+                                "threadId", Map.of("type", "string", "description", "会话 ID"),
+                                "offset", Map.of("type", "integer", "minimum", 0, "description", "起始消息索引（默认 0）"),
+                                "limit", Map.of("type", "integer", "minimum", 1, "maximum", 50, "description", "读取条数（默认 20）"),
+                                "maxCharsPerMessage", Map.of("type", "integer", "minimum", 200, "maximum", 8000, "description", "单条最大字符数（默认 2000）")
+                        ),
+                        "required", List.of("threadId"),
+                        "additionalProperties", false
+                )
+        ));
 
         defs.add(new BotLlmService.ToolDefinition(
                 "memory_search",
@@ -65,6 +203,16 @@ public class BotToolService {
                                 "limit", Map.of("type", "integer", "minimum", 1, "maximum", 20, "description", "返回条数（默认 8）")
                         ),
                         "required", List.of("query"),
+                        "additionalProperties", false
+                )
+        ));
+
+        defs.add(new BotLlmService.ToolDefinition(
+                "list_workspaces",
+                "列出当前用户有权访问的工作区（ID 与名称）。派发 Coding Agent 任务前若未确定工作区 ID，或需要关联项目记忆时调用。",
+                Map.of(
+                        "type", "object",
+                        "properties", Map.of(),
                         "additionalProperties", false
                 )
         ));
@@ -138,19 +286,7 @@ public class BotToolService {
                             "additionalProperties", false
                     )
             ));
-        }
 
-        defs.add(new BotLlmService.ToolDefinition(
-                "list_workspaces",
-                "列出当前用户有权访问的工作区（ID 与名称）。派发 Coding Agent 任务前若未确定工作区 ID，或需要关联项目记忆时调用。",
-                Map.of(
-                        "type", "object",
-                        "properties", Map.of(),
-                        "additionalProperties", false
-                )
-        ));
-
-        if (allowMutation) {
             Map<String, Object> dispatchProps = new LinkedHashMap<>();
             dispatchProps.put("projectId", Map.of(
                     "type", "string",
@@ -180,6 +316,59 @@ public class BotToolService {
                             "additionalProperties", false
                     )
             ));
+
+            defs.add(new BotLlmService.ToolDefinition(
+                    "list_cron_jobs",
+                    "查看当前用户配置的所有定时推送任务。",
+                    Map.of(
+                            "type", "object",
+                            "properties", Map.of(),
+                            "additionalProperties", false
+                    )
+            ));
+
+            Map<String, Object> createCronProps = new LinkedHashMap<>();
+            createCronProps.put("name", Map.of("type", "string", "description", "定时任务简短名称，如「每日早报」"));
+            createCronProps.put("cronExpr", Map.of("type", "string", "description", "5 段 Cron 表达式：分 时 日 月 周，如 '0 9 * * *'"));
+            createCronProps.put("prompt", Map.of("type", "string", "description", "每次触发时要执行的指令内容"));
+            createCronProps.put("enabled", Map.of("type", "boolean", "description", "是否立即启用（默认 true）"));
+            defs.add(new BotLlmService.ToolDefinition(
+                    "create_cron_job",
+                    "创建一个轻量定时任务（标准 5 段 Cron 表达式）。到期时会自动执行（支持联网搜索）并主动推送结果到用户的个人对话流。",
+                    Map.of(
+                            "type", "object",
+                            "properties", createCronProps,
+                            "required", List.of("name", "cronExpr", "prompt"),
+                            "additionalProperties", false
+                    )
+            ));
+
+            defs.add(new BotLlmService.ToolDefinition(
+                    "toggle_cron_job",
+                    "启用或暂停一个已有的定时任务。",
+                    Map.of(
+                            "type", "object",
+                            "properties", Map.of(
+                                    "jobId", Map.of("type", "string", "description", "定时任务 ID"),
+                                    "enabled", Map.of("type", "boolean", "description", "true 启用，false 暂停")
+                            ),
+                            "required", List.of("jobId", "enabled"),
+                            "additionalProperties", false
+                    )
+            ));
+
+            defs.add(new BotLlmService.ToolDefinition(
+                    "delete_cron_job",
+                    "删除一个已有的定时任务。",
+                    Map.of(
+                            "type", "object",
+                            "properties", Map.of(
+                                    "jobId", Map.of("type", "string", "description", "定时任务 ID")
+                            ),
+                            "required", List.of("jobId"),
+                            "additionalProperties", false
+                    )
+            ));
         }
 
         return defs;
@@ -191,12 +380,21 @@ public class BotToolService {
         try {
             JsonNode args = parseArgs(call.arguments());
             return switch (name) {
+                case "web_search" -> handleWebSearch(args, label);
+                case "web_fetch" -> handleWebFetch(args, label);
+                case "search_threads" -> handleSearchThreads(userId, args, label);
+                case "list_threads" -> handleListThreads(userId, args, label);
+                case "read_thread" -> handleReadThread(userId, args, label);
                 case "memory_save" -> handleMemorySave(userId, args, label);
                 case "memory_search" -> handleMemorySearch(userId, args, label);
                 case "memory_update" -> handleMemoryUpdate(userId, args, label);
                 case "memory_forget" -> handleMemoryForget(userId, args, label);
                 case "list_workspaces" -> handleListWorkspaces(userId, label);
                 case "dispatch_coding_task" -> handleDispatchCodingTask(userId, args, label);
+                case "list_cron_jobs" -> handleListCronJobs(userId, label);
+                case "create_cron_job" -> handleCreateCronJob(userId, args, label);
+                case "toggle_cron_job" -> handleToggleCronJob(userId, args, label);
+                case "delete_cron_job" -> handleDeleteCronJob(userId, args, label);
                 default -> errorResult(name, label, "未知工具: " + name);
             };
         } catch (Exception ex) {
@@ -205,12 +403,86 @@ public class BotToolService {
         }
     }
 
+    private BotLlmService.ToolExecutionResult handleWebSearch(JsonNode args, String label) throws Exception {
+        String query = textArg(args, "query");
+        Integer maxResults = intArg(args, "maxResults");
+        BotWebToolService.WebSearchResponse res = webToolService.webSearch(query, maxResults);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(res),
+                new BotLlmService.ToolTrace("web_search", label, "「" + clip(res.query(), 32) + "」命中 " + res.results().size() + " 条", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleWebFetch(JsonNode args, String label) throws Exception {
+        String url = textArg(args, "url");
+        Integer maxChars = intArg(args, "maxChars");
+        BotWebToolService.WebFetchResponse res = webToolService.webFetch(url, maxChars);
+        String summary = (res.title() != null && !res.title().isBlank())
+                ? "已读取「" + clip(res.title(), 36) + "」"
+                : "已读取 " + clip(res.url(), 40);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(res),
+                new BotLlmService.ToolTrace("web_fetch", label, summary, true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleSearchThreads(String userId, JsonNode args, String label) throws Exception {
+        String query = textArg(args, "query");
+        String projectId = textArg(args, "projectId");
+        boolean includeArchived = args.has("includeArchived") && args.get("includeArchived").asBoolean(false);
+        Integer limit = intArg(args, "limit");
+        BotThreadSearchService.ThreadSearchResult res =
+                threadSearchService.searchThreads(userId, query, projectId, includeArchived, limit);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(res),
+                new BotLlmService.ToolTrace("search_threads", label, "「" + clip(res.query(), 32) + "」命中 " + res.matches().size() + " 个会话", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleListThreads(String userId, JsonNode args, String label) throws Exception {
+        String projectId = textArg(args, "projectId");
+        boolean includeArchived = args.has("includeArchived") && args.get("includeArchived").asBoolean(false);
+        Integer limit = intArg(args, "limit");
+        List<Map<String, Object>> workspaces = codingBridge.listWorkspaces(userId).stream()
+                .map(p -> Map.<String, Object>of("id", p.id(), "name", p.name()))
+                .toList();
+        List<BotThreadSearchService.ThreadListItem> threads =
+                threadSearchService.listThreads(userId, projectId, includeArchived, limit);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("workspaces", workspaces, "threads", threads)),
+                new BotLlmService.ToolTrace("list_threads", label, "共 " + workspaces.size() + " 个工作区、" + threads.size() + " 个会话", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleReadThread(String userId, JsonNode args, String label) throws Exception {
+        String threadId = textArg(args, "threadId");
+        Integer offset = intArg(args, "offset");
+        Integer limit = intArg(args, "limit");
+        Integer maxChars = intArg(args, "maxCharsPerMessage");
+        BotThreadSearchService.ThreadReadResult res =
+                threadSearchService.readThread(userId, threadId, offset, limit, maxChars);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(res),
+                new BotLlmService.ToolTrace(
+                        "read_thread",
+                        label,
+                        "已读取「" + clip(res.title(), 32) + "」(" + res.messages().size() + "/" + res.totalMessages() + " 条)",
+                        true
+                ),
+                false
+        );
+    }
+
     private BotLlmService.ToolExecutionResult handleMemorySave(String userId, JsonNode args, String label) throws Exception {
         String content = textArg(args, "content");
         String category = textArg(args, "category");
         String projectId = textArg(args, "projectId");
         List<String> tags = listArg(args, "tags");
-        Integer importance = args.has("importance") && args.get("importance").isInt() ? args.get("importance").asInt() : null;
+        Integer importance = intArg(args, "importance");
         Boolean pinned = args.has("pinned") && args.get("pinned").isBoolean() ? args.get("pinned").asBoolean() : null;
         Long expiresAt = parseExpirationDate(textArg(args, "expiresDate"));
 
@@ -233,7 +505,7 @@ public class BotToolService {
         String query = textArg(args, "query");
         String category = textArg(args, "category");
         String projectId = textArg(args, "projectId");
-        int limit = args.has("limit") && args.get("limit").isInt() ? args.get("limit").asInt() : 8;
+        int limit = intArg(args, "limit") != null ? intArg(args, "limit") : 8;
 
         List<BotMemoryService.ScoredMemory> memories = memoryService.searchMemories(userId, query, category, projectId, limit, true);
         List<BotMemoryService.BotMemoryEpisodeDto> episodes = memoryService.searchEpisodes(userId, query, 4);
@@ -255,7 +527,7 @@ public class BotToolService {
         String content = textArg(args, "content");
         String category = textArg(args, "category");
         List<String> tags = listArg(args, "tags");
-        Integer importance = args.has("importance") && args.get("importance").isInt() ? args.get("importance").asInt() : null;
+        Integer importance = intArg(args, "importance");
         Boolean pinned = args.has("pinned") && args.get("pinned").isBoolean() ? args.get("pinned").asBoolean() : null;
 
         BotMemoryService.BotMemoryDto updated = memoryService.supersedeMemory(
@@ -331,6 +603,52 @@ public class BotToolService {
         );
     }
 
+    private BotLlmService.ToolExecutionResult handleListCronJobs(String userId, String label) throws Exception {
+        List<BotStoreService.BotCronJobDto> jobs = botStore.listCrons(userId);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("jobs", jobs)),
+                new BotLlmService.ToolTrace("list_cron_jobs", label, "共 " + jobs.size() + " 个定时任务", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleCreateCronJob(String userId, JsonNode args, String label) throws Exception {
+        String name = textArg(args, "name");
+        String cronExpr = textArg(args, "cronExpr");
+        String prompt = textArg(args, "prompt");
+        boolean enabled = !args.has("enabled") || args.get("enabled").asBoolean(true);
+        BotStoreService.BotCronJobDto job = botStore.createCron(userId, name, cronExpr, prompt, enabled);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("created", true, "job", job)),
+                new BotLlmService.ToolTrace("create_cron_job", label, "已创建「" + job.name() + "」(" + job.cronExpr() + ")", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleToggleCronJob(String userId, JsonNode args, String label) throws Exception {
+        String jobId = textArg(args, "jobId");
+        boolean enabled = args.has("enabled") && args.get("enabled").asBoolean(false);
+        BotStoreService.BotCronJobDto job = botStore.updateCron(userId, jobId, null, null, null, enabled);
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("updated", true, "job", job)),
+                new BotLlmService.ToolTrace("toggle_cron_job", label, (enabled ? "已启用" : "已暂停") + "「" + job.name() + "」", true),
+                false
+        );
+    }
+
+    private BotLlmService.ToolExecutionResult handleDeleteCronJob(String userId, JsonNode args, String label) throws Exception {
+        String jobId = textArg(args, "jobId");
+        boolean deleted = botStore.deleteCron(userId, jobId);
+        if (!deleted) {
+            return errorResult("delete_cron_job", label, "定时任务不存在");
+        }
+        return new BotLlmService.ToolExecutionResult(
+                objectMapper.writeValueAsString(Map.of("deleted", true, "jobId", jobId)),
+                new BotLlmService.ToolTrace("delete_cron_job", label, "已删除定时任务", true),
+                false
+        );
+    }
+
     private BotLlmService.ToolExecutionResult errorResult(String name, String label, String errorMessage) {
         String safe = errorMessage.length() > 80 ? errorMessage.substring(0, 80) : errorMessage;
         String json;
@@ -347,13 +665,17 @@ public class BotToolService {
     }
 
     private JsonNode parseArgs(String raw) {
+        return parseArgsStatic(raw, objectMapper);
+    }
+
+    private static JsonNode parseArgsStatic(String raw, ObjectMapper mapper) {
         if (raw == null || raw.isBlank()) {
-            return objectMapper.createObjectNode();
+            return mapper.createObjectNode();
         }
         try {
-            return objectMapper.readTree(raw);
+            return mapper.readTree(raw);
         } catch (Exception ex) {
-            return objectMapper.createObjectNode();
+            return mapper.createObjectNode();
         }
     }
 
@@ -363,6 +685,13 @@ public class BotToolService {
         }
         String val = node.get(field).asText("").trim();
         return val.isEmpty() ? null : val;
+    }
+
+    private static Integer intArg(JsonNode node, String field) {
+        if (node == null || !node.has(field) || !node.get(field).isInt()) {
+            return null;
+        }
+        return node.get(field).asInt();
     }
 
     private static List<String> listArg(JsonNode node, String field) {
@@ -376,6 +705,25 @@ public class BotToolService {
             }
         }
         return out;
+    }
+
+    private static String clip(String value, int maxLen) {
+        if (value == null) {
+            return "";
+        }
+        return value.length() > maxLen ? value.substring(0, maxLen) + "…" : value;
+    }
+
+    private static String extractHost(String rawUrl) {
+        if (rawUrl == null || rawUrl.isBlank()) {
+            return null;
+        }
+        try {
+            String host = URI.create(rawUrl.trim()).getHost();
+            return (host != null && !host.isBlank()) ? host.replaceFirst("^www\\.", "") : null;
+        } catch (Exception ignored) {
+            return null;
+        }
     }
 
     public static Long parseExpirationDate(String isoDate) {

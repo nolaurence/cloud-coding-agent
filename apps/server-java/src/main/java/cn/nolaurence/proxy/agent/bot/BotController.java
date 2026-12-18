@@ -602,8 +602,15 @@ public class BotController {
                             }
 
                             @Override
-                            public void onToolStart(String callId, String name, String label) {
-                                sendSse(emitter, "tool_start", Map.of("callId", callId, "name", name, "label", label));
+                            public void onToolStart(String callId, String name, String label, String activity) {
+                                Map<String, Object> payload = new LinkedHashMap<>();
+                                payload.put("callId", callId);
+                                payload.put("name", name);
+                                payload.put("label", label);
+                                if (activity != null && !activity.isBlank()) {
+                                    payload.put("activity", activity);
+                                }
+                                sendSse(emitter, "tool_start", payload);
                             }
 
                             @Override

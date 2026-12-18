@@ -62,6 +62,58 @@ export function botToolLabel(name: string): string {
   return TOOL_LABELS[name] ?? name;
 }
 
+export function describeBotToolActivity(name: string, rawArgs: string): string {
+  const args = parseArgs(rawArgs);
+  const clip = (val: string, max: number) => (val.length > max ? `${val.slice(0, max)}…` : val);
+  switch (name) {
+    case "web_search": {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      return q ? `正在上网查「${clip(q, 24)}」…` : "正在上网查询相关资料…";
+    }
+    case "web_fetch": {
+      const rawUrl = typeof args.url === "string" ? args.url.trim() : "";
+      try {
+        const host = new URL(rawUrl).hostname.replace(/^www\./, "");
+        if (host) return `正在阅读 ${host} 的内容…`;
+      } catch {
+        // ignore invalid url
+      }
+      return "正在阅读网页内容…";
+    }
+    case "search_threads": {
+      const q = typeof args.query === "string" ? args.query.trim() : "";
+      return q ? `正在翻看和「${clip(q, 20)}」相关的历史对话…` : "正在翻看历史 Agent 对话…";
+    }
+    case "list_threads":
+      return "正在查看最近的 Agent 对话…";
+    case "read_thread":
+      return "正在翻阅 Agent 对话记录…";
+    case "list_workspaces":
+      return "正在确认你的工作区…";
+    case "dispatch_coding_task":
+      return "正在把任务交给后台 Agent…";
+    case "memory_search":
+      return "正在回忆之前记下的内容…";
+    case "memory_save":
+      return "正在帮你记下这件事…";
+    case "memory_update":
+      return "正在更新之前记下的内容…";
+    case "memory_forget":
+      return "正在清理那条旧记录…";
+    case "list_cron_jobs":
+      return "正在查看你的定时提醒…";
+    case "create_cron_job": {
+      const jobName = typeof args.name === "string" ? args.name.trim() : "";
+      return jobName ? `正在设置定时提醒「${clip(jobName, 20)}」…` : "正在设置定时提醒…";
+    }
+    case "toggle_cron_job":
+    case "delete_cron_job":
+      return "正在调整你的定时提醒…";
+    default:
+      return "正在处理…";
+  }
+}
+
 export function getBotToolDefinitions(ctx: BotToolContext): BotToolDefinition[] {
   const defs: BotToolDefinition[] = [
     {
