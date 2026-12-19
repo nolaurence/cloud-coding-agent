@@ -10,6 +10,7 @@ import {
   GripVertical,
   Loader2,
   LogOut,
+  MessageCircle,
   MessagesSquare,
   Search,
   ShieldCheck,
@@ -274,6 +275,23 @@ export function Sidebar({
         >
           <Bot className="size-3.5 shrink-0" strokeWidth={1.75} />
           <span className="truncate">个人助手</span>
+        </button>
+        <button
+          type="button"
+          aria-current={location.pathname === "/qq" || location.pathname.startsWith("/qq/") ? "page" : undefined}
+          className={cn(
+            "flex h-8 w-full items-center justify-start gap-1.5 rounded-md border px-2 text-left text-[13px] font-medium transition-colors",
+            location.pathname === "/qq" || location.pathname.startsWith("/qq/")
+              ? "border-border bg-sidebar-row-active text-sidebar-foreground"
+              : "border-transparent bg-transparent text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
+          )}
+          onClick={() => {
+            navigate("/qq");
+            onNavigate?.();
+          }}
+        >
+          <MessageCircle className="size-3.5 shrink-0" strokeWidth={1.75} />
+          <span className="truncate">QQ 会话</span>
         </button>
       </div>
 

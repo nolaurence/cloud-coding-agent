@@ -12,6 +12,9 @@ import { useTheme } from "./lib/theme";
 const BotPage = lazy(() =>
   import("./pages/BotPage").then((m) => ({ default: m.BotPage })),
 );
+const QqThreadsPage = lazy(() =>
+  import("./pages/QqThreadsPage").then((m) => ({ default: m.QqThreadsPage })),
+);
 
 const SettingsLayout = lazy(() =>
   import("./pages/settings/SettingsLayout").then((m) => ({ default: m.SettingsLayout })),
@@ -105,6 +108,22 @@ export default function App() {
             element={
               <LazyRoute>
                 <BotPage />
+              </LazyRoute>
+            }
+          />
+          <Route
+            path="qq"
+            element={
+              <LazyRoute>
+                <QqThreadsPage />
+              </LazyRoute>
+            }
+          />
+          <Route
+            path="qq/:threadId"
+            element={
+              <LazyRoute>
+                <QqThreadsPage />
               </LazyRoute>
             }
           />

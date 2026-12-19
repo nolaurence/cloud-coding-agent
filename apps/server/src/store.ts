@@ -266,7 +266,7 @@ class Store {
     this.settings = {
       ...this.settings,
       connectors: this.settings.connectors.map((connector) =>
-        !connector.ownerId && legacyProjectIds.has(connector.projectId)
+        !connector.ownerId && Boolean(connector.projectId && legacyProjectIds.has(connector.projectId))
           ? { ...connector, ownerId }
           : connector,
       ),

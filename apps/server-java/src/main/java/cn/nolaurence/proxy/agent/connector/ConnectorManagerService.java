@@ -1,5 +1,6 @@
 package cn.nolaurence.proxy.agent.connector;
 
+import cn.nolaurence.proxy.agent.bot.QqBotService;
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.ProtocolUtils;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
@@ -43,6 +44,7 @@ public class ConnectorManagerService {
     private final AppStoreService store;
     private final ThreadCoordinatorService threadCoordinator;
     private final UploadService uploadService;
+    private final QqBotService qqBotService;
     private final ObjectMapper objectMapper;
 
     private final Map<String, RunningConnector> running = new ConcurrentHashMap<>();
@@ -78,11 +80,13 @@ public class ConnectorManagerService {
             AppStoreService store,
             ThreadCoordinatorService threadCoordinator,
             UploadService uploadService,
+            QqBotService qqBotService,
             ObjectMapper objectMapper
     ) {
         this.store = store;
         this.threadCoordinator = threadCoordinator;
         this.uploadService = uploadService;
+        this.qqBotService = qqBotService;
         this.objectMapper = objectMapper;
     }
 
@@ -154,6 +158,20 @@ public class ConnectorManagerService {
         Set<String> invalidIds = new HashSet<>();
         for (SettingsModels.ConnectorConfig config : nextConfigs) {
             if (!config.enabled()) {
+                continue;
+            }
+            // QQ 连接器直接对接个人助手，不要求绑定工作区；飞书等其他连接器仍需校验工作区归属
+            if ("qq".equals(config.platform())) {
+                if (config.ownerId() == null || config.ownerId().isBlank()) {
+                    String label = config.name() != null && !config.name().isBlank() ? config.name() : config.id();
+                    if (strictOwnership) {
+                        throw new IllegalArgumentException(label + " 缺少所有者配置");
+                    }
+                    invalidIds.add(config.id());
+                    statuses.put(config.id(), new SettingsModels.ConnectorStatus(
+                            config.id(), "error", label + " 缺少所有者配置", System.currentTimeMillis()
+                    ));
+                }
                 continue;
             }
             WorkspaceModels.Project project = config.projectId() != null ? projectsById.get(config.projectId()) : null;
@@ -378,6 +396,12 @@ public class ConnectorManagerService {
         RunningConnector current = running.get(connectorId);
         if (current == null || !Objects.equals(current.config().platform(), message.target().platform())) {
             discardAttachments(attachmentOwnerId, message);
+            return;
+        }
+
+        // QQ 连接器直连个人助手：每人/每群独立线程，所有登录用户可在 QQ 标签页实时查看
+        if ("qq".equals(current.config().platform())) {
+            qqBotService.handleInboundMessage(current.config(), message, current.client());
             return;
         }
 

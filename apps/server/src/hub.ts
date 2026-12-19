@@ -660,7 +660,7 @@ export class Hub {
       const name = connector.name.trim();
       const appId = connector.appId.trim();
       const appSecret = connector.appSecret.trim();
-      const projectId = connector.projectId.trim();
+      const projectId = (connector.projectId ?? "").trim();
       if (!id || ids.has(id)) throw new Error("连接器标识不能为空或重复");
       ids.add(id);
       if (!name) throw new Error("连接器名称必填");
@@ -669,9 +669,14 @@ export class Hub {
       }
       if (!appId || !appSecret) throw new Error(`${name} 的 App ID（AK）和 App Secret（AS）必填`);
       const ownerId = connector.ownerId?.trim();
-      const project = store.projects.find((candidate) => candidate.id === projectId);
-      if (!ownerId || !project || project.ownerId !== ownerId) {
-        throw new Error(`${name} 关联的工作区与所有者不匹配`);
+      if (!ownerId) {
+        throw new Error(`${name} 缺少所有者配置`);
+      }
+      if (connector.platform !== "qq") {
+        const project = store.projects.find((candidate) => candidate.id === projectId);
+        if (!project || project.ownerId !== ownerId) {
+          throw new Error(`${name} 关联的工作区与所有者不匹配`);
+        }
       }
       const options = modelOptions ?? (await this.listModelOptions(settings));
       const model = normalizeModelRefReasoning(connector.model, options);

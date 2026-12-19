@@ -1,4 +1,4 @@
-import { House, Package, PanelLeftClose, PanelLeftOpen, Settings, Sparkles } from "lucide-react";
+import { House, MessageCircle, Package, PanelLeftClose, PanelLeftOpen, Settings, Sparkles } from "lucide-react";
 import { Link, useLocation, useNavigate } from "react-router-dom";
 import { useApp } from "../lib/store";
 import { cn } from "../lib/utils";
@@ -36,6 +36,12 @@ export function NavRail({
       label: "首页",
       icon: House,
       isActive: (p) => p === "/" || p === "/bot" || p.startsWith("/thread"),
+    },
+    {
+      to: "/qq",
+      label: "QQ 会话",
+      icon: MessageCircle,
+      isActive: (p) => p === "/qq" || p.startsWith("/qq/"),
     },
     ...(user?.role === "admin"
       ? [

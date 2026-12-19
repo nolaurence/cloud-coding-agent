@@ -179,9 +179,9 @@ test("连接器会去重消息、复用映射会话并回传完整回复", async
     },
   } as unknown as CopilotManager;
   const config: ConnectorConfig = {
-    id: "qq-1",
-    name: "QQ 助手",
-    platform: "qq",
+    id: "feishu-1",
+    name: "飞书助手",
+    platform: "feishu",
     enabled: true,
     appId: "app",
     appSecret: "secret",
@@ -190,7 +190,8 @@ test("连接器会去重消息、复用映射会话并回传完整回复", async
     ownerId: "admin",
   };
   const manager = new ConnectorManager(fakeManager, () => {}, () => {}, {
-    qq: (_config, nextCallbacks) => {
+    qq: () => { throw new Error("not used"); },
+    feishu: (_config, nextCallbacks) => {
       callbacks = nextCallbacks;
       return {
         async start() { nextCallbacks.onStatus("connected"); },
@@ -198,14 +199,13 @@ test("连接器会去重消息、复用映射会话并回传完整回复", async
         async send(target, text, _replyTo, attachments) { sent.push({ target, text, attachments }); },
       };
     },
-    feishu: () => { throw new Error("not used"); },
   });
   await manager.applySettings([config]);
   const message = {
     eventId: "event-1",
     messageId: "message-1",
-    conversationId: "private:user-1",
-    conversationLabel: "QQ 私聊 user-1",
+    conversationId: "chat:chat-1",
+    conversationLabel: "飞书私聊 chat-1",
     senderId: "user-1",
     text: "执行任务",
     attachments: [{
@@ -213,7 +213,7 @@ test("连接器会去重消息、复用映射会话并回传完整回复", async
       displayName: "qq-image.png",
       imageId: "00000000-0000-4000-8000-000000000000.png",
     }],
-    target: { platform: "qq", kind: "private", id: "user-1" } as const,
+    target: { platform: "feishu", kind: "chat", id: "chat-1" } as const,
   };
   await callbacks!.onMessage(message);
   await callbacks!.onMessage(message);
@@ -263,13 +263,13 @@ test("连接器配置切换模型后为同一外部聊天创建新会话", async
   };
   const manager = new ConnectorManager(fakeManager, () => {}, () => {}, { qq: factory, feishu: factory });
   const base: ConnectorConfig = {
-    id: "qq-1", name: "QQ 助手", platform: "qq", enabled: true, appId: "app", appSecret: "secret",
+    id: "feishu-1", name: "飞书助手", platform: "feishu", enabled: true, appId: "app", appSecret: "secret",
     projectId: "project-1", model: { providerId: "copilot", modelId: "model-1" }, ownerId: "admin",
   };
   const message = {
-    eventId: "event-1", messageId: "message-1", conversationId: "private:user-1",
-    conversationLabel: "QQ 私聊 user-1", senderId: "user-1", text: "第一条",
-    target: { platform: "qq", kind: "private", id: "user-1" } as const,
+    eventId: "event-1", messageId: "message-1", conversationId: "chat:chat-1",
+    conversationLabel: "飞书私聊 chat-1", senderId: "user-1", text: "第一条",
+    target: { platform: "feishu", kind: "chat", id: "chat-1" } as const,
   };
   await manager.applySettings([base]);
   await callbacks!.onMessage(message);
@@ -332,13 +332,13 @@ test("运行中任务在热更新后使用新客户端回复", async (t) => {
     store.upsertThread = previousUpsertThread;
   });
   const config: ConnectorConfig = {
-    id: "qq-1", name: "QQ 助手", platform: "qq", enabled: true, appId: "app", appSecret: "old",
+    id: "feishu-1", name: "飞书助手", platform: "feishu", enabled: true, appId: "app", appSecret: "old",
     projectId: "project-1", model: { providerId: "copilot", modelId: "model-1" }, ownerId: "admin",
   };
   const message = {
-    eventId: "event-1", messageId: "message-1", conversationId: "private:user-1",
-    conversationLabel: "QQ 私聊 user-1", senderId: "user-1", text: "执行任务",
-    target: { platform: "qq", kind: "private", id: "user-1" } as const,
+    eventId: "event-1", messageId: "message-1", conversationId: "chat:chat-1",
+    conversationLabel: "飞书私聊 chat-1", senderId: "user-1", text: "执行任务",
+    target: { platform: "feishu", kind: "chat", id: "chat-1" } as const,
   };
 
   await manager.applySettings([config]);
@@ -368,9 +368,9 @@ test("启用的连接器必须关联所有者自己的工作区", async (t) => {
   t.after(() => manager.shutdown());
 
   const config: ConnectorConfig = {
-    id: "qq-1",
-    name: "QQ 助手",
-    platform: "qq",
+    id: "feishu-1",
+    name: "飞书助手",
+    platform: "feishu",
     enabled: true,
     appId: "app",
     appSecret: "secret",
@@ -379,6 +379,19 @@ test("启用的连接器必须关联所有者自己的工作区", async (t) => {
     ownerId: "other-user",
   };
   await assert.rejects(manager.applySettings([config]), /工作区与所有者不匹配/);
+
+  // QQ 连接器直连个人助手，无需关联工作区即可启动
+  const qqConfig: ConnectorConfig = {
+    id: "qq-bot-no-ws",
+    name: "QQ 个人助手",
+    platform: "qq",
+    enabled: true,
+    appId: "app",
+    appSecret: "secret",
+    model: { providerId: "copilot", modelId: "model-1" },
+    ownerId: "other-user",
+  };
+  await manager.applySettings([qqConfig]);
 });
 
 function randomId(): string {

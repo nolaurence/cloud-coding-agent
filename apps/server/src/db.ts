@@ -128,6 +128,22 @@ const MYSQL_CREATE_TABLES = [
     KEY bot_cron_jobs_user (user_id),
     KEY bot_cron_jobs_due (enabled, next_run_at)
   ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+  `CREATE TABLE IF NOT EXISTS qq_bot_threads (
+    id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL PRIMARY KEY,
+    connector_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    connector_name VARCHAR(191) NOT NULL,
+    chat_kind VARCHAR(32) NOT NULL,
+    peer_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    title VARCHAR(255) NOT NULL,
+    owner_id VARCHAR(191) COLLATE utf8mb4_bin NOT NULL,
+    last_sender_id VARCHAR(191) NULL,
+    last_message_preview VARCHAR(500) NULL,
+    message_count BIGINT NOT NULL DEFAULT 0,
+    created_at BIGINT NOT NULL,
+    updated_at BIGINT NOT NULL,
+    UNIQUE KEY qq_bot_threads_conn_peer (connector_id, chat_kind, peer_id),
+    KEY qq_bot_threads_updated (updated_at)
+  ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
 ];
 
 const SQLITE_CREATE_TABLES = `
@@ -223,6 +239,22 @@ const SQLITE_CREATE_TABLES = `
   );
   CREATE INDEX IF NOT EXISTS bot_cron_jobs_user ON bot_cron_jobs (user_id);
   CREATE INDEX IF NOT EXISTS bot_cron_jobs_due ON bot_cron_jobs (enabled, next_run_at);
+  CREATE TABLE IF NOT EXISTS qq_bot_threads (
+    id TEXT COLLATE BINARY NOT NULL PRIMARY KEY,
+    connector_id TEXT COLLATE BINARY NOT NULL,
+    connector_name TEXT NOT NULL,
+    chat_kind TEXT NOT NULL,
+    peer_id TEXT COLLATE BINARY NOT NULL,
+    title TEXT NOT NULL,
+    owner_id TEXT COLLATE BINARY NOT NULL,
+    last_sender_id TEXT NULL,
+    last_message_preview TEXT NULL,
+    message_count INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL,
+    updated_at INTEGER NOT NULL,
+    UNIQUE (connector_id, chat_kind, peer_id)
+  );
+  CREATE INDEX IF NOT EXISTS qq_bot_threads_updated ON qq_bot_threads (updated_at);
 `;
 
 let dialect: DbDialect | null = null;

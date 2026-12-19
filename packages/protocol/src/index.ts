@@ -110,7 +110,8 @@ export interface ConnectorConfig {
   preRelease?: boolean;
   appId: string;
   appSecret: string;
-  projectId: string;
+  /** 飞书连接器关联的工作区 ID；QQ 连接器直连个人助手，无需配置工作区。 */
+  projectId?: string;
   model: ModelRef;
   allowedUserIds?: string[];
   ownerId?: string;

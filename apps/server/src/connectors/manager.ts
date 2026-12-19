@@ -9,6 +9,7 @@ import type {
   ThreadMeta,
 } from "@cca/protocol";
 import type { CopilotManager } from "../copilot.js";
+import { qqBotService, type QqBotService } from "../bot/qqBot.js";
 import { store } from "../store.js";
 import { removeUploadedImages } from "../uploads.js";
 import { FeishuConnectorClient } from "./feishu.js";
@@ -68,6 +69,7 @@ export class ConnectorManager {
     private readonly onStatusesChanged: (statuses: ConnectorStatus[]) => void,
     private readonly onThreadsChanged: () => void,
     private readonly factories = DEFAULT_FACTORIES,
+    private readonly qqBot: QqBotService = qqBotService,
   ) {
     const removeSink = this.manager.onThreadEvent((threadId, event) => this.onThreadEvent(threadId, event));
     this.removeThreadEventSink = typeof removeSink === "function" ? removeSink : () => {};
@@ -91,6 +93,12 @@ export class ConnectorManager {
     }));
     for (const config of nextConfigs) {
       if (!config.enabled) continue;
+      if (config.platform === "qq") {
+        if (!config.ownerId) {
+          throw new Error(config.name + " 缺少所有者配置");
+        }
+        continue;
+      }
       const project = store.projects.find((candidate) => candidate.id === config.projectId);
       if (!config.ownerId || !project || project.ownerId !== config.ownerId) {
         throw new Error(config.name + " 关联的工作区与所有者不匹配");
@@ -231,6 +239,10 @@ export class ConnectorManager {
       this.discardAttachments(attachmentOwnerId, message);
       return;
     }
+    if (current.config.platform === "qq") {
+      await this.qqBot.handleInboundMessage(current.config, message, current.client);
+      return;
+    }
     let attachmentsAccepted = false;
     try {
       const thread = this.findOrCreateThread(current.config, message);
@@ -309,7 +321,7 @@ export class ConnectorManager {
     const now = Date.now();
     const thread: ThreadMeta = {
       id: randomUUID(),
-      projectId: config.projectId,
+      projectId: config.projectId ?? "",
       title: `${config.name} · ${message.conversationLabel}`.slice(0, 80),
       model: { ...config.model },
       modelProviderId: config.model.providerId,

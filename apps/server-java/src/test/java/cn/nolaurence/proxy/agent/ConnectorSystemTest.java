@@ -1,5 +1,6 @@
 package cn.nolaurence.proxy.agent;
 
+import cn.nolaurence.proxy.agent.bot.QqBotService;
 import cn.nolaurence.proxy.agent.connector.ConnectorClient;
 import cn.nolaurence.proxy.agent.connector.ConnectorManagerService;
 import cn.nolaurence.proxy.agent.connector.FeishuConnectorClient;
@@ -46,6 +47,7 @@ class ConnectorSystemTest {
     @Autowired private AppStoreService store;
     @Autowired private WorkspaceProjectService workspaceProjectService;
     @Autowired private ConnectorManagerService connectorManagerService;
+    @Autowired private QqBotService qqBotService;
     @Autowired private UploadService uploadService;
     @Autowired private ObjectMapper objectMapper;
 
@@ -351,9 +353,10 @@ class ConnectorSystemTest {
         });
 
         try {
+            // QQ 连接器直连个人助手：无需绑定工作区，入站消息应生成独立 QQ 线程而非工作区 ThreadMeta
             SettingsModels.ConnectorConfig cfg = new SettingsModels.ConnectorConfig(
                     "conn-qq-1", "QQ 助手", "qq", true, false,
-                    "10001", "secret-1", project.id(),
+                    "10001", "secret-1", "",
                     new SettingsModels.ModelRef("missing-provider", "missing-model", null),
                     List.of("allowed-user"), "admin"
             );
@@ -378,7 +381,7 @@ class ConnectorSystemTest {
                     new ConnectorClient.ConnectorTarget("qq", "private", "other")
             ));
 
-            // 允许的用户发送消息（因模型提供方不存在，启动引擎失败后会把错误回传给用户且创建绑定 connector 的会话）
+            // 允许的用户发送消息（因模型提供方不存在，个人助手会把错误回传给用户且创建独立的 QQ 私聊线程）
             ConnectorClient.InboundConnectorMessage inbound = new ConnectorClient.InboundConnectorMessage(
                     "evt-ok-1", "m-ok-1", "private:allowed-user", "QQ 私聊 allowed-user", "allowed-user", "你好", null,
                     new ConnectorClient.ConnectorTarget("qq", "private", "allowed-user")
@@ -391,12 +394,12 @@ class ConnectorSystemTest {
             assertThat(replies).hasSize(1);
             assertThat(replies.get(0)).startsWith("处理消息失败：");
 
-            // 验证已为该外部会话持久化了带 connector 绑定的 ThreadMeta
-            List<WorkspaceModels.ThreadMeta> matchedThreads = store.listThreads().stream()
+            // 验证已为该 QQ 私聊持久化了独立的 QqBotThread，而不是工作区 ThreadMeta
+            String expectedQqThreadId = QqBotService.computeThreadId("conn-qq-1", "private", "allowed-user");
+            assertThat(qqBotService.getThread(expectedQqThreadId)).isNotNull();
+            assertThat(store.listThreads().stream()
                     .filter(t -> t.getConnector() != null && "conn-qq-1".equals(t.getConnector().connectorId()))
-                    .toList();
-            assertThat(matchedThreads).hasSize(1);
-            assertThat(matchedThreads.get(0).getConnector().conversationId()).isEqualTo("private:allowed-user");
+                    .count()).isZero();
 
             // 停用连接器：停止客户端并置 disabled
             SettingsModels.ConnectorConfig disabled = new SettingsModels.ConnectorConfig(
@@ -410,19 +413,17 @@ class ConnectorSystemTest {
             assertThat(connectorManagerService.getStatusesForOwner("admin"))
                     .anyMatch(st -> "conn-qq-1".equals(st.id()) && "disabled".equals(st.state()));
 
-            // 工作区与所有者不匹配应拒绝
+            // 飞书连接器工作区与所有者不匹配应拒绝
             SettingsModels.ConnectorConfig wrongOwner = new SettingsModels.ConnectorConfig(
-                    "conn-bad", "Bad", "qq", true, false,
+                    "conn-bad", "Bad", "feishu", true, false,
                     "10002", "secret-2", project.id(), cfg.model(), List.of(), "another-admin"
             );
             assertThatThrownBy(() -> connectorManagerService.applySettings(List.of(wrongOwner)))
                     .isInstanceOf(IllegalArgumentException.class)
                     .hasMessageContaining("工作区与所有者不匹配");
 
-            // 清理创建的测试会话
-            for (WorkspaceModels.ThreadMeta t : matchedThreads) {
-                store.removeThread(t.getId());
-            }
+            // 清理创建的测试 QQ 线程
+            qqBotService.deleteThread(expectedQqThreadId);
         } finally {
             store.removeProject(project.id());
         }

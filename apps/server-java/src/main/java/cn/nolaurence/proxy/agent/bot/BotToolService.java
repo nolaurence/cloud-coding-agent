@@ -16,6 +16,7 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 个人助手内置工具执行器（联网搜索/网页抓取、个人历史聊天原文检索、跨工作区会话检索、Coding Agent 派发、
@@ -121,6 +122,25 @@ public class BotToolService {
             case "toggle_cron_job", "delete_cron_job" -> "正在调整你的定时提醒…";
             default -> "正在处理…";
         };
+    }
+
+    private static final Set<String> QQ_BOT_TOOL_NAMES = Set.of(
+            "web_search",
+            "web_fetch",
+            "search_chat_history",
+            "memory_search",
+            "memory_save",
+            "memory_update",
+            "memory_forget"
+    );
+
+    /**
+     * QQ 个人助手工具集（联网搜索/读取、本线程历史原文检索与隔离的长期记忆治理；不暴露内部工作区与定时任务修改）。
+     */
+    public List<BotLlmService.ToolDefinition> getQqToolDefinitions() {
+        return getToolDefinitions(true).stream()
+                .filter(def -> QQ_BOT_TOOL_NAMES.contains(def.name()))
+                .toList();
     }
 
     public List<BotLlmService.ToolDefinition> getToolDefinitions(boolean allowMutation) {

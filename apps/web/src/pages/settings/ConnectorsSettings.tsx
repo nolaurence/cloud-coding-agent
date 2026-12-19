@@ -124,15 +124,20 @@ export function ConnectorsSettings() {
 
   const submit = () => {
     if (!editing) return;
+    const requiresWorkspace = editing.platform !== "qq";
     if (
       !editing.name.trim() ||
       !editing.appId.trim() ||
       !editing.appSecret.trim() ||
-      !editing.projectId ||
+      (requiresWorkspace && !editing.projectId) ||
       !editing.model.providerId ||
       !editing.model.modelId
     ) {
-      setError("名称、App ID（AK）、App Secret（AS）、工作区和模型必填");
+      setError(
+        requiresWorkspace
+          ? "名称、App ID（AK）、App Secret（AS）、工作区和模型必填"
+          : "名称、App ID（AK）、App Secret（AS）和模型必填",
+      );
       return;
     }
     const next: ConnectorConfig = {
@@ -140,6 +145,7 @@ export function ConnectorsSettings() {
       name: editing.name.trim(),
       appId: editing.appId.trim(),
       appSecret: editing.appSecret.trim(),
+      projectId: editing.platform === "qq" ? "" : (editing.projectId ?? ""),
       allowedUserIds: [...new Set(allowedUsers.split(/[\n,]/).map((value) => value.trim()).filter(Boolean))],
     };
     const exists = settings.connectors.some((connector) => connector.id === next.id);
@@ -155,7 +161,7 @@ export function ConnectorsSettings() {
       <div className="mb-4 flex items-center justify-between gap-3">
         <div>
           <h2 className="text-base">消息连接器</h2>
-          <p className="text-xs text-zinc-500">接入 QQ 或飞书，每个外部聊天使用独立 Agent 会话</p>
+          <p className="text-xs text-zinc-500">QQ 连接个人助手（每人/每群独立线程且全员可见）；飞书连接工作区 Coding Agent</p>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button
@@ -204,7 +210,9 @@ export function ConnectorsSettings() {
                     </Badge>
                   </div>
                   <div className="truncate text-xs text-zinc-500">
-                    {project?.name ?? "工作区不存在"} · {model?.label ?? connector.model.modelId}
+                    {connector.platform === "qq"
+                      ? "个人助手（QQ 会话）"
+                      : (project?.name ?? "工作区不存在")} · {model?.label ?? connector.model.modelId}
                   </div>
                 </div>
                 <Switch
@@ -312,17 +320,23 @@ export function ConnectorsSettings() {
                 autoComplete="new-password"
               />
             </LabeledField>
-            <LabeledField label="工作区">
-              <Select
-                value={editing.projectId}
-                onValueChange={(projectId) => setEditing({ ...editing, projectId })}
-              >
-                <SelectTrigger className="w-full" aria-label="工作区"><SelectValue placeholder="选择工作区" /></SelectTrigger>
-                <SelectContent>
-                  {projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
-                </SelectContent>
-              </Select>
-            </LabeledField>
+            {editing.platform === "qq" ? (
+              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
+                QQ 连接器直连<strong className="font-medium text-foreground">个人助手</strong>，无需绑定工作区。每位私聊用户和每个 QQ 群会自动创建独立对话线程与记忆，所有用户均可在「QQ 会话」标签页查看。
+              </div>
+            ) : (
+              <LabeledField label="工作区">
+                <Select
+                  value={editing.projectId ?? ""}
+                  onValueChange={(projectId) => setEditing({ ...editing, projectId })}
+                >
+                  <SelectTrigger className="w-full" aria-label="工作区"><SelectValue placeholder="选择工作区" /></SelectTrigger>
+                  <SelectContent>
+                    {projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
+                  </SelectContent>
+                </Select>
+              </LabeledField>
+            )}
             <LabeledField label="模型">
               <Select
                 value={modelValue(editing.model)}

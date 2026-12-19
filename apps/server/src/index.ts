@@ -31,6 +31,7 @@ import { botStore } from "./bot/botStore.js";
 import { botCronStore, BotCronScheduler } from "./bot/botCron.js";
 import { executeBotCronJob } from "./bot/botEngine.js";
 import { registerBotRoutes } from "./bot/botRoutes.js";
+import { registerQqBotRoutes } from "./bot/qqBot.js";
 import { startBotCompactionScheduler, stopBotCompactionScheduler } from "./bot/botCompaction.js";
 import { initThreadShares } from "./threadShares.js";
 import { getThreadAccess } from "./threadAccess.js";
@@ -83,6 +84,7 @@ export async function startServer(options: { port?: number; host?: string; insta
     codingBridge: botCodingBridge,
     cronScheduler: botCronScheduler,
   });
+  registerQqBotRoutes(app, authenticate);
 
   app.get("/health", async () => ({ ok: true }));
   app.get("/api/browser/status", async (req, reply) => {
