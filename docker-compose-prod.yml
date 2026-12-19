@@ -11,6 +11,7 @@ services:
       - /home/nolaurence/dev:/codeprojects
     environment:
       - PORT=8787
+      - TZ=${TZ:-Asia/Shanghai}
       # 只传配置路径；SSH 私钥和主机指纹存放在持久化 /data 卷中
       - CCA_DOCKER_SANDBOX_CONFIG=${CCA_DOCKER_SANDBOX_CONFIG:-}
       # 生产环境仅连接外部 MySQL

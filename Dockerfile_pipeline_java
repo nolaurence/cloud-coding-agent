@@ -47,6 +47,9 @@ COPY apps/web/dist ./apps/web/dist
 COPY plugins ./plugins
 COPY apps/server-java/target/agent-server-*.jar ./agent-server.jar
 
+ENV TZ=Asia/Shanghai
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai"
+
 EXPOSE 8787
 VOLUME ["/data"]
 CMD ["sh", "-c", "exec java $JAVA_OPTS -jar /app/agent-server.jar"]

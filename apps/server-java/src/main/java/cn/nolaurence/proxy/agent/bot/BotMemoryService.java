@@ -59,9 +59,9 @@ public class BotMemoryService {
     private static final int MAX_EPISODE_INDEX_ITEMS = 5;
     private static final Pattern LATIN_TOKEN_PATTERN = Pattern.compile("[a-z0-9][a-z0-9_.-]{1,40}");
     private static final DateTimeFormatter SHORT_DATE_FMT =
-            DateTimeFormatter.ofPattern("MM-dd").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("MM-dd").withZone(BotLlmService.resolveAppZone());
     private static final DateTimeFormatter DATE_TIME_FMT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BotLlmService.resolveAppZone());
 
     private final BotMemoryMapper memoryMapper;
     private final BotMemoryEpisodeMapper episodeMapper;

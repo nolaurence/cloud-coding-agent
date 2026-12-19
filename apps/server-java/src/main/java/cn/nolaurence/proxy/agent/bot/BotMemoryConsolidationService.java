@@ -35,9 +35,9 @@ public class BotMemoryConsolidationService {
     private static final int MAX_TRANSCRIPT_CHARS = 18_000;
     private static final int SINGLE_PASS_ACTIVE_LIMIT = 60;
     private static final DateTimeFormatter TS_FMT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BotLlmService.resolveAppZone());
     private static final DateTimeFormatter SHORT_DATE_FMT =
-            DateTimeFormatter.ofPattern("MM-dd").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("MM-dd").withZone(BotLlmService.resolveAppZone());
 
     private final BotStoreService botStore;
     private final BotMemoryService memoryService;

@@ -23,6 +23,7 @@ import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
 import java.util.UUID;
@@ -40,8 +41,28 @@ public class BotLlmService {
     private static final int MAX_CONTEXT_MESSAGES = 40;
     private static final int MAX_CONTEXT_CHARS = 36_000;
     private static final int MAX_TOOL_ROUNDS = 5;
+    private static final String DEFAULT_TIME_ZONE = "Asia/Shanghai";
+    private static final ZoneId APP_ZONE = resolveAppZone();
     private static final DateTimeFormatter NOW_FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy年MM月dd日 EEEE HH:mm").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("yyyy年MM月dd日 EEEE HH:mm", Locale.CHINA).withZone(APP_ZONE);
+
+    /**
+     * 解析应用默认时区：优先读取 CCA_TIMEZONE，其次 TZ，未配置时默认 Asia/Shanghai（北京时间 UTC+8），
+     * 避免容器默认 UTC 导致助手报时和定时任务差 8 小时。
+     */
+    public static ZoneId resolveAppZone() {
+        for (String key : new String[]{"CCA_TIMEZONE", "TZ"}) {
+            String raw = System.getenv(key);
+            if (raw != null && !raw.isBlank()) {
+                try {
+                    return ZoneId.of(raw.trim());
+                } catch (Exception ignored) {
+                    // ignore invalid zone id and fall back
+                }
+            }
+        }
+        return ZoneId.of(DEFAULT_TIME_ZONE);
+    }
 
     private final AppStoreService store;
     private final ObjectMapper objectMapper;
@@ -267,7 +288,7 @@ public class BotLlmService {
         // 仅单次定时任务把当前时间写入系统提示；日常聊天把动态时间与距上次对话间隔附在最新用户消息侧，
         // 保持系统提示词前缀字节级稳定以命中大模型 Prompt Prefix Cache。
         if (isCronRun) {
-            sections.add("当前时间：" + NOW_FORMATTER.format(Instant.now()));
+            sections.add("当前时间：" + NOW_FORMATTER.format(Instant.now()) + "（" + APP_ZONE.getId() + "）");
         }
 
         List<String> styleRules = new ArrayList<>(List.of(
@@ -538,7 +559,7 @@ public class BotLlmService {
                 gapNote = "；距上次聊天已过 " + formatDurationZh(gapMs);
             }
         }
-        return "[当前时间：" + nowText + gapNote + "]";
+        return "[当前时间：" + nowText + "（" + APP_ZONE.getId() + "）" + gapNote + "]";
     }
 
     private static String formatDurationZh(long ms) {

@@ -127,11 +127,26 @@ function formatDurationZh(ms: number): string {
   return `${Math.floor(hours / 24)} 天`;
 }
 
+export function resolveBotTimeZone(env: NodeJS.ProcessEnv = process.env): string {
+  const candidate = env.CCA_TIMEZONE?.trim() || env.TZ?.trim();
+  if (candidate) {
+    try {
+      new Intl.DateTimeFormat("zh-CN", { timeZone: candidate });
+      return candidate;
+    } catch {
+      // fall back to default
+    }
+  }
+  return "Asia/Shanghai";
+}
+
 export function formatDynamicTimeNote(messages: readonly BotMessage[], nowMs = Date.now()): string {
+  const timeZone = resolveBotTimeZone();
   const nowText = new Intl.DateTimeFormat("zh-CN", {
     dateStyle: "full",
     timeStyle: "short",
     hour12: false,
+    timeZone,
   }).format(new Date(nowMs));
   let gapNote = "";
   if (messages.length >= 2) {
@@ -143,7 +158,7 @@ export function formatDynamicTimeNote(messages: readonly BotMessage[], nowMs = D
       gapNote = `；距上次聊天已过 ${formatDurationZh(gapMs)}`;
     }
   }
-  return `[当前时间：${nowText}${gapNote}]`;
+  return `[当前时间：${nowText}（${timeZone}）${gapNote}]`;
 }
 
 export function buildBotSystemPrompt(
@@ -163,10 +178,12 @@ export function buildBotSystemPrompt(
   } = {},
 ): string {
   const now = options.now ?? Date.now();
+  const timeZone = resolveBotTimeZone();
   const nowText = new Intl.DateTimeFormat("zh-CN", {
     dateStyle: "full",
     timeStyle: "short",
     hour12: false,
+    timeZone,
   }).format(new Date(now));
 
   const persona = normalizeBotPersona(options.persona ?? DEFAULT_BOT_PERSONA);
@@ -260,7 +277,7 @@ export function buildBotSystemPrompt(
 
   const sections: string[] = [
     presetMeta.promptSnippet,
-    ...(options.isCronRun ? [`当前时间：${nowText}`] : []),
+    ...(options.isCronRun ? [`当前时间：${nowText}（${timeZone}）`] : []),
     styleRules.join("\n"),
     ...(persona.customPrompt
       ? [`【用户自定义人设与说话方式（优先遵从）】\n${persona.customPrompt}`]

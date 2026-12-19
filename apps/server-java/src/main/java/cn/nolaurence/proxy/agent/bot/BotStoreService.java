@@ -414,7 +414,7 @@ public class BotStoreService {
         }
         try {
             CronExpression expr = CronExpression.parse(springExpr);
-            ZonedDateTime base = Instant.ofEpochMilli(fromEpochMs).atZone(ZoneId.systemDefault());
+            ZonedDateTime base = Instant.ofEpochMilli(fromEpochMs).atZone(BotLlmService.resolveAppZone());
             ZonedDateTime next = expr.next(base);
             return next != null ? next.toInstant().toEpochMilli() : null;
         } catch (IllegalArgumentException ex) {

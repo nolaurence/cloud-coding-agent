@@ -26,7 +26,7 @@ import java.util.Set;
 public class BotToolService {
 
     private static final DateTimeFormatter HISTORY_TIME_FMT =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(ZoneId.systemDefault());
+            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm").withZone(BotLlmService.resolveAppZone());
 
     private static final Map<String, String> TOOL_LABELS = Map.ofEntries(
             Map.entry("web_search", "联网搜索"),

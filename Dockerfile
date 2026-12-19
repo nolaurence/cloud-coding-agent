@@ -27,6 +27,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /data \
     && git config --system --add safe.directory '*'
+ENV TZ=Asia/Shanghai
 EXPOSE 8787
 VOLUME ["/data"]
 CMD ["npm", "run", "start", "-w", "@cca/server"]
