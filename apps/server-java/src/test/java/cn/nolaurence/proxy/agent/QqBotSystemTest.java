@@ -188,12 +188,22 @@ class QqBotSystemTest {
             List<BotStoreService.BotMessageDto> groupMsgs = (List<BotStoreService.BotMessageDto>) detail.get("messages");
             assertThat(groupMsgs).hasSize(4);
 
-            // 普通用户可重命名线程，但不能删除
+            // 验证 syncDefaultThreadTitles 可为默认名称的群聊回填真实群名称
+            int synced = qqBotService.syncDefaultThreadTitles("qq-bot-main", (kind, peer) ->
+                    "group".equals(kind) && "group_alpha".equals(peer) ? "真实研发群名称" : null);
+            assertThat(synced).isEqualTo(1);
+            assertThat(qqBotService.getThread(groupThread.id()).title()).isEqualTo("真实研发群名称");
+
+            // 普通用户可手动重命名线程，且后续同步不会覆盖手动名称
             Map<String, Object> renamed = qqBotController.renameThread(
                     normalBearer, groupThread.id(), new QqBotController.RenameThreadPayload("研发交流群")
             );
             QqBotService.QqThreadDto renamedDto = (QqBotService.QqThreadDto) renamed.get("thread");
             assertThat(renamedDto.title()).isEqualTo("研发交流群");
+
+            int syncedAfterRename = qqBotService.syncDefaultThreadTitles("qq-bot-main", (kind, peer) -> "另一个群名");
+            assertThat(syncedAfterRename).isZero();
+            assertThat(qqBotService.getThread(groupThread.id()).title()).isEqualTo("研发交流群");
 
             assertThatThrownBy(() -> qqBotController.deleteThread(normalBearer, groupThread.id()))
                     .isInstanceOf(ApiException.class)

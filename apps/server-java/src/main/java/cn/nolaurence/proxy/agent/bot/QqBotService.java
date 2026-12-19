@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.BiFunction;
 import java.util.function.Consumer;
 
 /**
@@ -237,7 +238,7 @@ public class QqBotService {
         String senderId = message.senderId() != null ? message.senderId().trim() : peerId;
         String ownerId = config.ownerId() != null && !config.ownerId().isBlank() ? config.ownerId().trim() : "admin";
 
-        QqBotThreadEntity thread = findOrCreateThread(config, chatKind, peerId, senderId);
+        QqBotThreadEntity thread = findOrCreateThread(config, chatKind, peerId, senderId, message.conversationLabel());
         String threadId = thread.getId();
 
         String incomingText = buildIncomingText(message);
@@ -328,7 +329,8 @@ public class QqBotService {
                     false,
                     null,
                     qqPersona,
-                    workingContext.size()
+                    workingContext.size(),
+                    true
             );
 
             List<BotLlmService.ToolDefinition> tools = toolService.getQqToolDefinitions();
@@ -493,18 +495,65 @@ public class QqBotService {
         return botLlm.resolveTarget(savedModel, null);
     }
 
+    /**
+     * 尝试为指定 QQ 连接器下仍使用默认标题的群聊/频道线程回填真实名称（不会覆盖用户手动重命名的标题）。
+     */
+    public int syncDefaultThreadTitles(String connectorId, BiFunction<String, String, String> nameResolver) {
+        if (connectorId == null || connectorId.isBlank() || nameResolver == null) {
+            return 0;
+        }
+        int updated = 0;
+        for (QqBotThreadEntity entity : threadMapper.selectAllOrdered()) {
+            if (!connectorId.equals(entity.getConnectorId())) {
+                continue;
+            }
+            String chatKind = entity.getChatKind();
+            if (!"group".equals(chatKind) && !"channel".equals(chatKind)) {
+                continue;
+            }
+            if (!isDefaultThreadTitle(entity.getTitle(), chatKind, entity.getPeerId())) {
+                continue;
+            }
+            try {
+                String resolved = extractResolvedTitle(chatKind, entity.getPeerId(),
+                        nameResolver.apply(chatKind, entity.getPeerId()));
+                if (resolved != null && !resolved.equals(entity.getTitle())) {
+                    entity.setTitle(resolved);
+                    threadMapper.upsert(entity);
+                    publishLive(Map.of("type", "thread_updated", "thread", toDto(entity)));
+                    updated += 1;
+                }
+            } catch (Exception ex) {
+                log.debug("[qq-bot] 同步线程标题失败 ({}): {}", entity.getId(), ex.getMessage());
+            }
+        }
+        return updated;
+    }
+
     private synchronized QqBotThreadEntity findOrCreateThread(
             SettingsModels.ConnectorConfig config,
             String chatKind,
             String peerId,
-            String senderId
+            String senderId,
+            String incomingLabel
     ) {
+        String resolvedTitle = extractResolvedTitle(chatKind, peerId, incomingLabel);
         QqBotThreadEntity existing = threadMapper.selectByConnectorAndPeer(config.id(), chatKind, peerId);
         if (existing != null) {
+            boolean changed = false;
             String nextConnName = config.name() != null && !config.name().isBlank() ? config.name().trim() : config.id();
             if (!nextConnName.equals(existing.getConnectorName())) {
                 existing.setConnectorName(nextConnName);
+                changed = true;
+            }
+            if (resolvedTitle != null && isDefaultThreadTitle(existing.getTitle(), chatKind, peerId)
+                    && !resolvedTitle.equals(existing.getTitle())) {
+                existing.setTitle(resolvedTitle);
+                changed = true;
+            }
+            if (changed) {
                 threadMapper.upsert(existing);
+                publishLive(Map.of("type", "thread_updated", "thread", toDto(existing)));
             }
             return existing;
         }
@@ -515,7 +564,7 @@ public class QqBotService {
         created.setConnectorName(config.name() != null && !config.name().isBlank() ? config.name().trim() : config.id());
         created.setChatKind(chatKind);
         created.setPeerId(peerId);
-        created.setTitle(defaultThreadTitle(chatKind, peerId));
+        created.setTitle(resolvedTitle != null ? resolvedTitle : defaultThreadTitle(chatKind, peerId));
         created.setOwnerId(config.ownerId() != null && !config.ownerId().isBlank() ? config.ownerId().trim() : "admin");
         created.setLastSenderId(senderId);
         created.setLastMessagePreview("");
@@ -581,16 +630,17 @@ public class QqBotService {
 
     private static String buildQqSceneContext(String chatKind, String title, String currentSenderId) {
         if ("group".equals(chatKind)) {
-            return "【当前对话场景：QQ 群聊】\n"
+            return "【当前场景：QQ 群聊】\n"
                     + "你正在 QQ 群「" + title + "」里和群友聊天（群友 @你 时触发回复）。"
-                    + "消息前缀 `[QQ成员 xxx]` 标识了不同的发言人，请注意区分是谁在提问，回复简短自然，适合 QQ 群聊阅读。";
+                    + "消息前缀 `[QQ成员 xxx]` 只是用来区分群里谁在说话，回复时不要把前缀原样念出来。"
+                    + "像群里熟悉的活人朋友一样接话：短句、松弛、口语化，日常 1～2 句说完，别写分段小作文或自我检讨。";
         }
         if ("channel".equals(chatKind)) {
-            return "【当前对话场景：QQ 频道】\n"
-                    + "你正在 QQ 频道「" + title + "」里回复消息，请保持简洁自然。";
+            return "【当前场景：QQ 频道】\n"
+                    + "你正在 QQ 频道「" + title + "」里聊天，保持活人朋友的松弛口语，简短直接。";
         }
-        return "【当前对话场景：QQ 私聊】\n"
-                + "你正在 QQ 私聊里和用户（" + shortId(currentSenderId) + "）一对一聊天，回复保持自然简短，适合手机 QQ 阅读。";
+        return "【当前场景：QQ 私聊】\n"
+                + "你正在 QQ 私聊里和好友（" + shortId(currentSenderId) + "）一对一聊天，像微信/QQ 熟人一样短句自然聊，别写长篇报告或 AI 官话。";
     }
 
     private static String buildIncomingText(ConnectorClient.InboundConnectorMessage message) {
@@ -629,6 +679,33 @@ public class QqBotService {
             case "channel" -> "QQ 频道 · " + shortPeer;
             default -> "QQ 私聊 · " + shortPeer;
         };
+    }
+
+    private static boolean isDefaultThreadTitle(String title, String chatKind, String peerId) {
+        if (title == null || title.isBlank()) {
+            return true;
+        }
+        String trimmed = title.trim();
+        if (trimmed.equals(defaultThreadTitle(chatKind, peerId))) {
+            return true;
+        }
+        String cleanPeer = peerId != null ? peerId.trim() : "";
+        return trimmed.equals("QQ群 " + cleanPeer)
+                || trimmed.equals("QQ 群聊 " + cleanPeer)
+                || trimmed.equals("QQ 私聊 " + cleanPeer)
+                || trimmed.equals("QQ 频道 " + cleanPeer)
+                || trimmed.equals("QQ频道 " + cleanPeer);
+    }
+
+    private static String extractResolvedTitle(String chatKind, String peerId, String rawLabel) {
+        if (rawLabel == null || rawLabel.isBlank()) {
+            return null;
+        }
+        String clean = rawLabel.trim();
+        if (isDefaultThreadTitle(clean, chatKind, peerId)) {
+            return null;
+        }
+        return clean.length() > MAX_TITLE_CHARS ? clean.substring(0, MAX_TITLE_CHARS) : clean;
     }
 
     private static String shortId(String id) {

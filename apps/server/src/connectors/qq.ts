@@ -237,6 +237,7 @@ export class QQConnectorClient implements ConnectorClient {
   private accessToken = "";
   private tokenExpiresAt = 0;
   private readonly receivedMessages = new Map<string, { data: QQMessageData; receivedAt: number }>();
+  private readonly peerNameCache = new Map<string, { name: string | null; expiresAt: number }>();
   private sequence: number | null = null;
   private sessionId = "";
   private heartbeatTimer: NodeJS.Timeout | null = null;
@@ -266,6 +267,7 @@ export class QQConnectorClient implements ConnectorClient {
   async stop(): Promise<void> {
     this.stopped = true;
     this.receivedMessages.clear();
+    this.peerNameCache.clear();
     if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
     if (this.heartbeatTimer) clearInterval(this.heartbeatTimer);
     this.reconnectTimer = null;
@@ -318,11 +320,50 @@ export class QQConnectorClient implements ConnectorClient {
     }
   }
 
+  async resolvePeerName(kind: "private" | "group" | "channel", peerId: string): Promise<string | null> {
+    const cleanId = peerId.trim();
+    if (!cleanId || (kind !== "group" && kind !== "channel")) return null;
+    const cacheKey = `${kind}:${cleanId}`;
+    const now = Date.now();
+    const cached = this.peerNameCache.get(cacheKey);
+    if (cached && now < cached.expiresAt) {
+      return cached.name;
+    }
+    let resolved: string | null = null;
+    try {
+      if (kind === "group") {
+        const info = (await this.api(`/v2/groups/${encodeURIComponent(cleanId)}/info`, { method: "GET" })) as
+          | { group_name?: string; name?: string }
+          | undefined;
+        resolved = info?.group_name?.trim() || info?.name?.trim() || null;
+      } else {
+        const info = (await this.api(`/channels/${encodeURIComponent(cleanId)}`, { method: "GET" })) as
+          | { name?: string }
+          | undefined;
+        resolved = info?.name?.trim() || null;
+      }
+    } catch (error) {
+      console.info(`[connector:${this.config.id}] 获取 QQ ${kind} 名称失败 (${cleanId})，将保留默认名称: ${errorMessage(error)}`);
+    }
+    if (this.peerNameCache.size >= 500) {
+      this.peerNameCache.clear();
+    }
+    const ttl = resolved ? 30 * 60_000 : 10 * 60_000;
+    this.peerNameCache.set(cacheKey, { name: resolved, expiresAt: now + ttl });
+    return resolved;
+  }
+
   private async receiveMessage(type: string, data: QQMessageData): Promise<void> {
     const message = normalizeQQMessage(type, data);
     if (!message) return;
 
     if (this.config.allowedUserIds?.length && !this.config.allowedUserIds.includes(message.senderId)) return;
+    if (message.target.platform === "qq" && (message.target.kind === "group" || message.target.kind === "channel")) {
+      const resolvedName = await this.resolvePeerName(message.target.kind, message.target.id);
+      if (resolvedName) {
+        message.conversationLabel = resolvedName;
+      }
+    }
     const now = Date.now();
     for (const [key, entry] of this.receivedMessages) {
       if (now - entry.receivedAt > 10 * 60_000) this.receivedMessages.delete(key);

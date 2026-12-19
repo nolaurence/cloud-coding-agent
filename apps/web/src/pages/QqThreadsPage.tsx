@@ -101,12 +101,12 @@ function ToolTraceList({ tools }: { tools: BotToolTrace[] }) {
       {open && (
         <div className="mt-1 space-y-1 border-l-2 border-border pl-2.5 text-xs text-muted-foreground">
           {tools.map((t, idx) => (
-            <div key={`${t.name}-${idx}`} className="flex items-center gap-1.5">
-              <span className={t.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive"}>
+            <div key={`${t.name}-${idx}`} className="flex min-w-0 items-center gap-1.5">
+              <span className={cn("shrink-0", t.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>
                 {t.ok ? "✓" : "✕"}
               </span>
-              <span className="font-medium text-foreground/80">{t.label}</span>
-              <span className="truncate">{t.summary}</span>
+              <span className="shrink-0 font-medium text-foreground/80">{t.label}</span>
+              <span className="min-w-0 truncate">{t.summary}</span>
             </div>
           ))}
         </div>
@@ -128,7 +128,7 @@ function ReasoningCollapse({ text }: { text: string }) {
         {open ? <ChevronDown className="size-3.5" /> : <ChevronRight className="size-3.5" />}
       </button>
       {open && (
-        <div className="mt-1 whitespace-pre-wrap border-l-2 border-border pl-2.5 text-xs leading-5 text-muted-foreground">
+        <div className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] border-l-2 border-border pl-2.5 text-xs leading-5 text-muted-foreground">
           {text}
         </div>
       )}
@@ -558,7 +558,7 @@ export function QqThreadsPage() {
       {/* 右侧对话详情区 */}
       <main
         className={cn(
-          "flex min-w-0 flex-1 flex-col bg-background",
+          "flex min-w-0 flex-1 flex-col overflow-hidden bg-background",
           activeThread ? "flex" : "hidden md:flex",
         )}
       >
@@ -595,14 +595,14 @@ export function QqThreadsPage() {
                       e.preventDefault();
                       void commitRename();
                     }}
-                    className="flex items-center gap-1.5"
+                    className="flex min-w-0 flex-1 items-center gap-1.5"
                   >
                     <Input
                       autoFocus
                       value={renameDraft}
                       onChange={(e) => setRenameDraft(e.target.value)}
                       maxLength={80}
-                      className="h-7 w-48 text-xs sm:w-64"
+                      className="h-7 min-w-0 flex-1 max-w-64 text-xs"
                     />
                     <Button type="submit" size="sm" className="h-7 px-2 text-xs" disabled={renameSaving}>
                       <Check className="size-3.5" />
@@ -666,8 +666,8 @@ export function QqThreadsPage() {
               </div>
             </header>
 
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-              <div className="mx-auto flex max-w-3xl flex-col gap-4">
+            <div className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto px-3 py-4 sm:px-4">
+              <div className="mx-auto flex w-full min-w-0 max-w-3xl flex-col gap-4">
                 {detailError && (
                   <div className="rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
                     {detailError}
@@ -691,9 +691,9 @@ export function QqThreadsPage() {
                     return (
                       <div
                         key={msg.id}
-                        className={cn("flex flex-col", isUser ? "items-end" : "items-start")}
+                        className={cn("flex w-full min-w-0 flex-col", isUser ? "items-end" : "items-start")}
                       >
-                        <div className="mb-1 flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                        <div className="mb-1 flex max-w-full flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-muted-foreground">
                           {isUser ? (
                             <>
                               {activeThread.chatKind !== "private" && senderId && (
@@ -705,7 +705,7 @@ export function QqThreadsPage() {
                             </>
                           ) : (
                             <>
-                              <Bot className="size-3.5 text-blue-500" />
+                              <Bot className="size-3.5 shrink-0 text-blue-500" />
                               <span>个人助手</span>
                               {msg.modelLabel && (
                                 <span className="text-[10.5px] opacity-75">· {msg.modelLabel}</span>
@@ -716,11 +716,11 @@ export function QqThreadsPage() {
                         </div>
 
                         {isUser ? (
-                          <div className="max-w-[82%] whitespace-pre-wrap rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-[13.5px] leading-6 text-primary-foreground">
+                          <div className="max-w-[85%] min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-[13.5px] leading-6 text-primary-foreground">
                             {msg.content}
                           </div>
                         ) : (
-                          <div className="max-w-[88%] rounded-2xl rounded-tl-sm border border-border bg-card px-4 py-2.5 text-[13.5px] leading-6 text-card-foreground">
+                          <div className="max-w-[90%] min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] rounded-2xl rounded-tl-sm border border-border bg-card px-4 py-2.5 text-[13.5px] leading-6 text-card-foreground">
                             {msg.reasoning && <ReasoningCollapse text={msg.reasoning} />}
                             {tools.length > 0 && <ToolTraceList tools={tools} />}
                             <Markdown>{msg.content}</Markdown>
@@ -742,8 +742,8 @@ export function QqThreadsPage() {
               </div>
             </div>
 
-            <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/20 px-4 py-2 text-[11.5px] text-muted-foreground">
-              <span>
+            <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-2 text-[11.5px] text-muted-foreground sm:px-4">
+              <span className="min-w-0 truncate sm:whitespace-normal">
                 来自连接器「{activeThread.connectorName}」· 实时同步 QQ 与个人助手的对话流（所有用户可见）
               </span>
               <span className="shrink-0 tabular-nums">共 {activeMessages.length} 条消息</span>

@@ -488,3 +488,68 @@ test("QQ sends stored images as native media in private and group conversations 
   assert.equal((calls[0]?.init?.headers as Record<string,string>)["Content-Type"], undefined);
   await assert.rejects(client.send({ platform: "qq", kind: "private", id: "target" }, "", "original", [{ ...attachment, ownerId: "someone-else" }]), /所有者无效/);
 });
+
+test("QQ resolves real group names via /v2/groups/{id}/info with cache and falls back gracefully on 11253", async (t) => {
+  const messages: InboundConnectorMessage[] = [];
+  let infoCalls = 0;
+  const client = new QQConnectorClient(
+    {
+      id: "qq-group-name",
+      name: "QQ",
+      platform: "qq",
+      enabled: true,
+      appId: "app",
+      appSecret: "secret",
+      model: { providerId: "provider", modelId: "chat" },
+      ownerId: "admin",
+    },
+    {
+      async onMessage(message) {
+        messages.push(message);
+      },
+      onStatus() {},
+    },
+    async (input) => {
+      const url = String(input);
+      if (url.includes("getAppAccessToken")) {
+        return new Response(JSON.stringify({ access_token: "tok", expires_in: 7200 }));
+      }
+      if (url.endsWith("/v2/groups/group-ok/info")) {
+        infoCalls += 1;
+        return new Response(JSON.stringify({ group_openid: "group-ok", group_name: "前端交流群" }));
+      }
+      if (url.endsWith("/v2/groups/group-denied/info")) {
+        infoCalls += 1;
+        return new Response(JSON.stringify({ code: 11253, message: "no permission" }), { status: 403 });
+      }
+      return new Response("{}", { status: 404 });
+    },
+  );
+  t.after(async () => {
+    await client.stop();
+  });
+
+  await client["receiveMessage"]("GROUP_AT_MESSAGE_CREATE", {
+    id: "m1",
+    group_openid: "group-ok",
+    author: { member_openid: "u1" },
+    content: "hello",
+  });
+  await client["receiveMessage"]("GROUP_AT_MESSAGE_CREATE", {
+    id: "m2",
+    group_openid: "group-ok",
+    author: { member_openid: "u2" },
+    content: "world",
+  });
+  assert.equal(messages[0]?.conversationLabel, "前端交流群");
+  assert.equal(messages[1]?.conversationLabel, "前端交流群");
+  assert.equal(infoCalls, 1, "group name should be cached after first lookup");
+
+  await client["receiveMessage"]("GROUP_AT_MESSAGE_CREATE", {
+    id: "m3",
+    group_openid: "group-denied",
+    author: { member_openid: "u1" },
+    content: "fallback",
+  });
+  assert.equal(messages[2]?.conversationLabel, "QQ群 group-denied");
+});

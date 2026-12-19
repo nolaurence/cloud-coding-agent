@@ -90,6 +90,30 @@ function defaultThreadTitle(chatKind: QqChatKind, peerId: string): string {
   return `QQ 私聊 · ${shortPeer}`;
 }
 
+function isDefaultThreadTitle(title: string | undefined | null, chatKind: QqChatKind, peerId: string): boolean {
+  const trimmed = title?.trim() ?? "";
+  if (!trimmed) return true;
+  if (trimmed === defaultThreadTitle(chatKind, peerId)) return true;
+  const cleanPeer = peerId.trim();
+  return (
+    trimmed === `QQ群 ${cleanPeer}` ||
+    trimmed === `QQ 群聊 ${cleanPeer}` ||
+    trimmed === `QQ 私聊 ${cleanPeer}` ||
+    trimmed === `QQ 频道 ${cleanPeer}` ||
+    trimmed === `QQ频道 ${cleanPeer}`
+  );
+}
+
+function extractResolvedTitle(
+  chatKind: QqChatKind,
+  peerId: string,
+  rawLabel: string | undefined | null,
+): string | null {
+  const clean = rawLabel?.trim() ?? "";
+  if (!clean || isDefaultThreadTitle(clean, chatKind, peerId)) return null;
+  return clean.slice(0, MAX_TITLE_CHARS);
+}
+
 function clipPreview(text: string): string {
   const single = text.replace(/\s+/g, " ").trim();
   return single.length > MAX_PREVIEW_CHARS ? `${single.slice(0, MAX_PREVIEW_CHARS)}…` : single;
@@ -259,19 +283,57 @@ export class QqBotService {
     }
   }
 
+  async syncDefaultThreadTitles(
+    connectorId: string,
+    resolver: (kind: "group" | "channel", peerId: string) => Promise<string | null>,
+  ): Promise<number> {
+    if (!connectorId.trim()) return 0;
+    const threads = await this.listThreads();
+    let updatedCount = 0;
+    for (const thread of threads) {
+      if (thread.connectorId !== connectorId) continue;
+      if (thread.chatKind !== "group" && thread.chatKind !== "channel") continue;
+      if (!isDefaultThreadTitle(thread.title, thread.chatKind, thread.peerId)) continue;
+      try {
+        const raw = await resolver(thread.chatKind, thread.peerId);
+        const resolved = extractResolvedTitle(thread.chatKind, thread.peerId, raw);
+        if (resolved && resolved !== thread.title) {
+          const next: Omit<QqBotThread, "running"> = { ...thread, title: resolved };
+          await this.upsertThread(next);
+          this.publishLive({ type: "thread_updated", thread: this.toDto(next) });
+          updatedCount += 1;
+        }
+      } catch {
+        // ignore name lookup failure
+      }
+    }
+    return updatedCount;
+  }
+
   private async findOrCreateThread(
     config: ConnectorConfig,
     chatKind: QqChatKind,
     peerId: string,
     senderId: string,
+    incomingLabel?: string,
   ): Promise<Omit<QqBotThread, "running">> {
+    const resolvedTitle = extractResolvedTitle(chatKind, peerId, incomingLabel);
     const id = computeQqThreadId(config.id, chatKind, peerId);
     const existing = await this.getThread(id);
     if (existing) {
       const nextName = config.name.trim() || config.id;
-      if (existing.connectorName !== nextName) {
-        const updated = { ...existing, connectorName: nextName };
+      const shouldUpgradeTitle =
+        Boolean(resolvedTitle) &&
+        isDefaultThreadTitle(existing.title, chatKind, peerId) &&
+        resolvedTitle !== existing.title;
+      if (existing.connectorName !== nextName || shouldUpgradeTitle) {
+        const updated: Omit<QqBotThread, "running"> = {
+          ...existing,
+          connectorName: nextName,
+          title: shouldUpgradeTitle ? resolvedTitle! : existing.title,
+        };
         await this.upsertThread(updated);
+        this.publishLive({ type: "thread_updated", thread: this.toDto(updated) });
         return updated;
       }
       return existing;
@@ -283,7 +345,7 @@ export class QqBotService {
       connectorName: config.name.trim() || config.id,
       chatKind,
       peerId,
-      title: defaultThreadTitle(chatKind, peerId),
+      title: resolvedTitle ?? defaultThreadTitle(chatKind, peerId),
       ownerId: config.ownerId?.trim() || "admin",
       lastSenderId: senderId,
       lastMessagePreview: "",
@@ -307,7 +369,13 @@ export class QqBotService {
     const senderId = message.senderId.trim() || peerId;
     const ownerId = config.ownerId?.trim() || "admin";
 
-    const thread = await this.findOrCreateThread(config, chatKind, peerId, senderId);
+    const thread = await this.findOrCreateThread(
+      config,
+      chatKind,
+      peerId,
+      senderId,
+      message.conversationLabel,
+    );
     const threadId = thread.id;
 
     let incomingText = message.text.trim();
@@ -370,12 +438,20 @@ export class QqBotService {
       const history = await this.botStoreInstance.listMessages(threadId);
       const mem0Cfg = resolveMem0Config();
       const mem0Memories = mem0Cfg.active ? await searchMem0Memories(threadId, incomingText) : [];
+      const qqSceneContext =
+        chatKind === "group"
+          ? `【当前场景：QQ 群聊】\n你正在 QQ 群「${thread.title}」里和群友聊天（群友 @你 时触发回复）。像群里熟悉的活人朋友一样接话：短句、松弛、口语化，日常 1～2 句说完，别写分段小作文或自我检讨。`
+          : chatKind === "channel"
+            ? `【当前场景：QQ 频道】\n你正在 QQ 频道「${thread.title}」里聊天，保持活人朋友的松弛口语，简短直接。`
+            : `【当前场景：QQ 私聊】\n你正在 QQ 私聊里和好友（${shortId(senderId)}）一对一聊天，像微信/QQ 熟人一样短句自然聊，别写长篇报告或 AI 官话。`;
       const llmMessages = buildLlmMessages(conv.summary, history, {
         now,
         hasCodingBridge: false,
         mem0Active: mem0Cfg.active,
         mem0Memories,
         persona: qqPersona,
+        qqMode: true,
+        qqSceneContext,
       });
 
       const turn = await runBotToolLoop(

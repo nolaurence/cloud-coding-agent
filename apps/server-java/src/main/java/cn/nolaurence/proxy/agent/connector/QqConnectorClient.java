@@ -32,6 +32,7 @@ import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
@@ -62,6 +63,9 @@ public class QqConnectorClient implements ConnectorClient {
     private static final Set<Integer> AUTH_ERROR_CODES = Set.of(4004, 4006, 4007);
     private static final long RECEIVED_MSG_TTL_MS = 10 * 60_000L;
     private static final int RECEIVED_MSG_MAX_SIZE = 500;
+    private static final long PEER_NAME_HIT_TTL_MS = 30 * 60_000L;
+    private static final long PEER_NAME_MISS_TTL_MS = 10 * 60_000L;
+    private static final int PEER_NAME_CACHE_MAX_SIZE = 500;
     private static final int CHUNK_SIZE = 1_500;
     private static final Duration HTTP_TIMEOUT = Duration.ofSeconds(15);
 
@@ -79,6 +83,7 @@ public class QqConnectorClient implements ConnectorClient {
     private final Object tokenLock = new Object();
     private final Object receivedLock = new Object();
     private final LinkedHashMap<String, ReceivedEntry> receivedMessages = new LinkedHashMap<>();
+    private final ConcurrentHashMap<String, CachedPeerName> peerNameCache = new ConcurrentHashMap<>();
 
     private volatile String accessToken = "";
     private volatile long tokenExpiresAt = 0L;
@@ -93,6 +98,9 @@ public class QqConnectorClient implements ConnectorClient {
     private final AtomicBoolean connecting = new AtomicBoolean(false);
 
     private record ReceivedEntry(JsonNode data, long receivedAt) {
+    }
+
+    private record CachedPeerName(String name, long expiresAt) {
     }
 
     public record QqImageAttachment(String contentType, String filename, Long size, String url) {
@@ -163,6 +171,7 @@ public class QqConnectorClient implements ConnectorClient {
         synchronized (receivedLock) {
             receivedMessages.clear();
         }
+        peerNameCache.clear();
         cancelTask(reconnectTask);
         reconnectTask = null;
         cancelTask(heartbeatTask);
@@ -253,6 +262,47 @@ public class QqConnectorClient implements ConnectorClient {
             }
             apiJson("POST", path, mediaBody, true);
         }
+    }
+
+    @Override
+    public String resolvePeerName(String kind, String peerId) {
+        if (kind == null || peerId == null || peerId.isBlank()) {
+            return null;
+        }
+        if (!"group".equals(kind) && !"channel".equals(kind)) {
+            return null;
+        }
+        String cleanId = peerId.trim();
+        String cacheKey = kind + ":" + cleanId;
+        long now = System.currentTimeMillis();
+        CachedPeerName cached = peerNameCache.get(cacheKey);
+        if (cached != null && now < cached.expiresAt()) {
+            return cached.name();
+        }
+
+        String resolved = null;
+        try {
+            if ("group".equals(kind)) {
+                JsonNode info = apiJson("GET", "/v2/groups/" + encodePath(cleanId) + "/info", null, true);
+                resolved = textOrNull(info, "group_name");
+                if (resolved == null) {
+                    resolved = textOrNull(info, "name");
+                }
+            } else {
+                JsonNode info = apiJson("GET", "/channels/" + encodePath(cleanId), null, true);
+                resolved = textOrNull(info, "name");
+            }
+        } catch (Exception ex) {
+            log.info("[connector:{}] 获取 QQ {} 名称失败 ({})，将保留默认名称: {}",
+                    config.id(), kind, cleanId, errorMessage(ex));
+        }
+
+        if (peerNameCache.size() >= PEER_NAME_CACHE_MAX_SIZE) {
+            peerNameCache.clear();
+        }
+        long ttl = resolved != null ? PEER_NAME_HIT_TTL_MS : PEER_NAME_MISS_TTL_MS;
+        peerNameCache.put(cacheKey, new CachedPeerName(resolved, now + ttl));
+        return resolved;
     }
 
     // --- Static normalization & formatting helpers (also unit-tested directly) ---
@@ -677,6 +727,13 @@ public class QqConnectorClient implements ConnectorClient {
         if (config.allowedUserIds() != null && !config.allowedUserIds().isEmpty()
                 && !config.allowedUserIds().contains(message.senderId())) {
             return;
+        }
+
+        if ("group".equals(message.target().kind()) || "channel".equals(message.target().kind())) {
+            String resolvedName = resolvePeerName(message.target().kind(), message.target().id());
+            if (resolvedName != null && !resolvedName.isBlank()) {
+                message = message.withConversationLabel(resolvedName);
+            }
         }
 
         long now = System.currentTimeMillis();

@@ -162,6 +162,10 @@ export class ConnectorManager {
       onStatus: (state: ConnectorConnectionState, message?: string) => {
         if (client && this.running.get(config.id)?.client === client) {
           this.setStatus(config.id, state, message);
+          if (config.platform === "qq" && state === "connected" && client.resolvePeerName) {
+            const resolver = client.resolvePeerName.bind(client);
+            void qqBotService.syncDefaultThreadTitles(config.id, (kind, peerId) => resolver(kind, peerId)).catch(() => {});
+          }
         }
       },
     };

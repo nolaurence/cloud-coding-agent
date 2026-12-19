@@ -29,6 +29,7 @@ export interface ConnectorClient {
   start(): Promise<void>;
   stop(): Promise<void>;
   send(target: ConnectorTarget, text: string, replyToMessageId?: string, attachments?: MessageAttachment[]): Promise<void>;
+  resolvePeerName?(kind: "private" | "group" | "channel", peerId: string): Promise<string | null>;
 }
 
 export type ConnectorClientFactory = (

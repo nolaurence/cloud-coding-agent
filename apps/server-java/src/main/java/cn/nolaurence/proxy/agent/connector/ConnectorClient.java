@@ -23,6 +23,13 @@ public interface ConnectorClient {
     ) throws Exception;
 
     /**
+     * 可选：查询外部群聊/频道的真实显示名称（失败或无权限时返回 null）。
+     */
+    default String resolvePeerName(String kind, String peerId) {
+        return null;
+    }
+
+    /**
      * 发送目标：QQ 支持 private / group / channel；飞书支持 chat。
      */
     record ConnectorTarget(String platform, String kind, String id) {
@@ -50,6 +57,19 @@ public interface ConnectorClient {
                     senderId,
                     nextText,
                     nextAttachments,
+                    target
+            );
+        }
+
+        public InboundConnectorMessage withConversationLabel(String nextLabel) {
+            return new InboundConnectorMessage(
+                    eventId,
+                    messageId,
+                    conversationId,
+                    nextLabel,
+                    senderId,
+                    text,
+                    attachments,
                     target
             );
         }

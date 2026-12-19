@@ -290,6 +290,16 @@ public class ConnectorManagerService {
                 RunningConnector active = running.get(config.id());
                 if (holder[0] != null && active != null && active.client() == holder[0]) {
                     setStatus(config.id(), state, message, true);
+                    if ("qq".equals(config.platform()) && "connected".equals(state)) {
+                        ConnectorClient connectedClient = holder[0];
+                        messageExecutor.submit(() -> {
+                            try {
+                                qqBotService.syncDefaultThreadTitles(config.id(), connectedClient::resolvePeerName);
+                            } catch (Exception ex) {
+                                log.debug("[connector:{}] 同步 QQ 群名称异常: {}", config.id(), ex.getMessage());
+                            }
+                        });
+                    }
                 }
             }
         };
