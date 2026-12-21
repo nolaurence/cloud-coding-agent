@@ -312,16 +312,24 @@ public class QqBotService {
             );
 
             List<BotStoreService.BotMessageDto> allMessages = botStore.listMessages(threadId);
-            List<BotStoreService.BotMessageDto> workingContext = BotLlmService.selectWorkingContextMessages(allMessages);
+            List<BotStoreService.BotMessageDto> workingContext =
+                    BotLlmService.selectWorkingContextMessages(allMessages, conv.getCompactedUntilAt());
             if ("group".equals(chatKind) || "channel".equals(chatKind)) {
                 workingContext = annotateGroupSenders(workingContext);
             }
 
             String memoryContext = memoryService.buildMemoryPromptContext(threadId, incomingText, conv.getSummary());
+            String recentTaskContext = BotLlmService.buildRecentTaskContext(allMessages, conv.getCompactedUntilAt());
             String sceneContext = buildQqSceneContext(chatKind, thread.getTitle(), senderId);
-            String combinedContext = (memoryContext != null && !memoryContext.isBlank())
-                    ? sceneContext + "\n\n" + memoryContext
-                    : sceneContext;
+            List<String> contextParts = new ArrayList<>();
+            contextParts.add(sceneContext);
+            if (memoryContext != null && !memoryContext.isBlank()) {
+                contextParts.add(memoryContext.trim());
+            }
+            if (recentTaskContext != null && !recentTaskContext.isBlank()) {
+                contextParts.add(recentTaskContext.trim());
+            }
+            String combinedContext = String.join("\n\n", contextParts);
 
             String systemPrompt = BotLlmService.buildBotSystemPrompt(
                     combinedContext,
@@ -335,13 +343,22 @@ public class QqBotService {
 
             List<BotLlmService.ToolDefinition> tools = toolService.getQqToolDefinitions();
             AtomicBoolean cancelled = new AtomicBoolean(false);
+            BotCodingBridgeService.TaskEventListener taskEventListener =
+                    (eventKind, savedMsg, task) -> handleCodingTaskEvent(
+                            threadId,
+                            eventKind,
+                            savedMsg,
+                            message.target(),
+                            message.messageId(),
+                            replyClient
+                    );
 
             BotLlmService.ToolTurnResult result = botLlm.streamTurnWithTools(
                     target,
                     systemPrompt,
                     workingContext,
                     tools,
-                    call -> toolService.executeTool(threadId, call),
+                    call -> toolService.executeTool(threadId, ownerId, call, taskEventListener),
                     new BotLlmService.TurnCallbacks() {
                         @Override
                         public void onDelta(String delta) {
@@ -384,6 +401,9 @@ public class QqBotService {
                             ev.put("label", label);
                             ev.put("ok", ok);
                             ev.put("summary", summary);
+                            if (dispatchedTask != null) {
+                                ev.put("dispatchedTask", dispatchedTask);
+                            }
                             publishLive(ev);
                         }
                     },
@@ -402,6 +422,9 @@ public class QqBotService {
             if (result.tools() != null && !result.tools().isEmpty()) {
                 assistantMeta.put("tools", result.tools());
             }
+            if (result.tasks() != null && !result.tasks().isEmpty()) {
+                assistantMeta.put("tasks", result.tasks());
+            }
 
             long replyTs = Math.max(System.currentTimeMillis(), userMsg.createdAt() + 1);
             BotStoreService.BotMessageDto assistantMsg = botStore.appendMessage(
@@ -414,9 +437,13 @@ public class QqBotService {
                     replyTs
             );
 
+            QqBotThreadEntity latestAfterTurn = threadMapper.selectById(threadId);
+            if (latestAfterTurn != null) {
+                thread = latestAfterTurn;
+            }
             thread.setLastMessagePreview(clipPreview(replyText));
             thread.setMessageCount(thread.getMessageCount() + 1);
-            thread.setUpdatedAt(replyTs);
+            thread.setUpdatedAt(Math.max(thread.getUpdatedAt(), replyTs));
             threadMapper.upsert(thread);
 
             publishLive(Map.of(
@@ -451,9 +478,13 @@ public class QqBotService {
                     errMeta,
                     errTs
             );
+            QqBotThreadEntity latestOnError = threadMapper.selectById(threadId);
+            if (latestOnError != null) {
+                thread = latestOnError;
+            }
             thread.setLastMessagePreview(clipPreview(errText));
             thread.setMessageCount(thread.getMessageCount() + 1);
-            thread.setUpdatedAt(errTs);
+            thread.setUpdatedAt(Math.max(thread.getUpdatedAt(), errTs));
             threadMapper.upsert(thread);
             publishLive(Map.of(
                     "type", "message_appended",
@@ -471,11 +502,64 @@ public class QqBotService {
             }
         } finally {
             runningThreadIds.remove(threadId);
+            QqBotThreadEntity latestOnEnd = threadMapper.selectById(threadId);
             publishLive(Map.of(
                     "type", "turn_end",
                     "threadId", threadId,
-                    "thread", toDto(thread)
+                    "thread", toDto(latestOnEnd != null ? latestOnEnd : thread)
             ));
+        }
+    }
+
+    private void handleCodingTaskEvent(
+            String threadId,
+            String eventKind,
+            BotStoreService.BotMessageDto savedMsg,
+            ConnectorClient.ConnectorTarget replyTarget,
+            String replyMessageId,
+            ConnectorClient replyClient
+    ) {
+        if (savedMsg == null) {
+            return;
+        }
+        QqBotThreadEntity latest = threadMapper.selectById(threadId);
+        if (latest != null) {
+            latest.setLastMessagePreview(clipPreview(savedMsg.content()));
+            latest.setMessageCount(latest.getMessageCount() + 1);
+            latest.setUpdatedAt(Math.max(latest.getUpdatedAt(), savedMsg.createdAt()));
+            threadMapper.upsert(latest);
+            publishLive(Map.of(
+                    "type", "message_appended",
+                    "threadId", threadId,
+                    "message", savedMsg,
+                    "thread", toDto(latest)
+            ));
+        } else {
+            publishLive(Map.of(
+                    "type", "message_appended",
+                    "threadId", threadId,
+                    "message", savedMsg
+            ));
+        }
+
+        if ("task_result".equals(eventKind)
+                && replyClient != null
+                && savedMsg.content() != null
+                && !savedMsg.content().isBlank()) {
+            try {
+                replyClient.send(replyTarget, savedMsg.content(), replyMessageId, List.of());
+            } catch (Exception ex) {
+                if (replyMessageId != null && !replyMessageId.isBlank()) {
+                    try {
+                        replyClient.send(replyTarget, savedMsg.content(), null, List.of());
+                        return;
+                    } catch (Exception fallbackEx) {
+                        log.error("[qq-bot:{}] 回推 Coding Agent 任务结果到 QQ 失败: {}", threadId, fallbackEx.getMessage());
+                        return;
+                    }
+                }
+                log.error("[qq-bot:{}] 回推 Coding Agent 任务结果到 QQ 失败: {}", threadId, ex.getMessage());
+            }
         }
     }
 

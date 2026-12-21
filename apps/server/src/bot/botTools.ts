@@ -14,7 +14,7 @@ import {
   updateMem0Memory,
   type BotMem0Dependencies,
 } from "./botMem0.js";
-import type { BotCodingBridge } from "./botCodingBridge.js";
+import type { BotCodingBridge, DispatchCodingTaskInput } from "./botCodingBridge.js";
 import { botCronStore, type BotCronStore } from "./botCron.js";
 import type { BotToolDefinition } from "./botLlm.js";
 import { botStore, type BotStore } from "./botStore.js";
@@ -23,8 +23,10 @@ import { runBotWebFetch, runBotWebSearch } from "./botWebTools.js";
 
 export interface BotToolContext {
   userId: string;
+  workspaceUserId?: string;
   botStore?: BotStore;
   codingBridge?: BotCodingBridge;
+  onCodingTaskEvent?: DispatchCodingTaskInput["onTaskEvent"];
   cronStore?: BotCronStore;
   threadSearchDeps?: ThreadSearchDependencies;
   webFetchImpl?: typeof fetch;
@@ -549,10 +551,12 @@ export async function executeBotTool(
       };
     }
 
+    const workspaceUserId = ctx.workspaceUserId?.trim() || ctx.userId;
+
     if (name === "search_threads") {
       const q = typeof args.query === "string" ? args.query.trim() : "";
       const res = await searchAccessibleThreads(
-        ctx.userId,
+        workspaceUserId,
         {
           query: q,
           projectId: typeof args.projectId === "string" ? args.projectId : undefined,
@@ -573,9 +577,9 @@ export async function executeBotTool(
     }
 
     if (name === "list_threads") {
-      const workspaces = listAccessibleWorkspaces(ctx.userId, ctx.threadSearchDeps);
+      const workspaces = listAccessibleWorkspaces(workspaceUserId, ctx.threadSearchDeps);
       const threads = listAccessibleThreads(
-        ctx.userId,
+        workspaceUserId,
         {
           projectId: typeof args.projectId === "string" ? args.projectId : undefined,
           includeArchived: args.includeArchived === true,
@@ -597,7 +601,7 @@ export async function executeBotTool(
     if (name === "read_thread") {
       const threadId = typeof args.threadId === "string" ? args.threadId.trim() : "";
       const res = await readAccessibleThread(
-        ctx.userId,
+        workspaceUserId,
         {
           threadId,
           offset: typeof args.offset === "number" ? args.offset : undefined,
@@ -620,12 +624,12 @@ export async function executeBotTool(
 
     if (name === "list_workspaces") {
       const workspaces = ctx.codingBridge
-        ? ctx.codingBridge.listWorkspaces(ctx.userId).map((ws) => ({
+        ? ctx.codingBridge.listWorkspaces(workspaceUserId).map((ws) => ({
             id: ws.id,
             name: ws.name,
             owned: true,
           }))
-        : listAccessibleWorkspaces(ctx.userId, ctx.threadSearchDeps);
+        : listAccessibleWorkspaces(workspaceUserId, ctx.threadSearchDeps);
       return {
         output: JSON.stringify({ workspaces }, null, 2),
         trace: {
@@ -655,18 +659,20 @@ export async function executeBotTool(
           ? (args.runtime as AgentRuntime)
           : undefined;
       const taskRef = await ctx.codingBridge.dispatchTask({
-        userId: ctx.userId,
+        userId: workspaceUserId,
+        conversationUserId: ctx.userId,
         projectId,
         prompt,
         title,
         runtime,
+        onTaskEvent: ctx.onCodingTaskEvent,
       });
       return {
         output: JSON.stringify(
           {
             dispatched: true,
             task: taskRef,
-            note: "任务已在后台启动，完成后会自动将结果摘要回传到当前个人对话流。",
+            note: "任务已在后台启动，完成后会自动将结果摘要回传到当前对话流。",
           },
           null,
           2,

@@ -55,15 +55,29 @@ public class BotCodingBridgeService {
         }
     }
 
+    @FunctionalInterface
+    public interface TaskEventListener {
+        void onTaskEvent(String kind, BotStoreService.BotMessageDto message, DispatchedTaskRef task);
+    }
+
     private static final class ActiveWatch {
-        final String userId;
+        final String workspaceUserId;
+        final String conversationUserId;
         final DispatchedTaskRef taskRef;
+        final TaskEventListener onTaskEvent;
         final List<String> messages = Collections.synchronizedList(new ArrayList<>());
         volatile ScheduledFuture<?> timeoutFuture;
 
-        ActiveWatch(String userId, DispatchedTaskRef taskRef) {
-            this.userId = userId;
+        ActiveWatch(
+                String workspaceUserId,
+                String conversationUserId,
+                DispatchedTaskRef taskRef,
+                TaskEventListener onTaskEvent
+        ) {
+            this.workspaceUserId = workspaceUserId;
+            this.conversationUserId = conversationUserId;
             this.taskRef = taskRef;
+            this.onTaskEvent = onTaskEvent;
         }
     }
 
@@ -129,8 +143,20 @@ public class BotCodingBridgeService {
             String rawTitle,
             String rawRuntime
     ) {
+        return dispatchTask(userId, userId, projectIdOrName, rawPrompt, rawTitle, rawRuntime, null);
+    }
+
+    public DispatchedTaskRef dispatchTask(
+            String workspaceUserId,
+            String conversationUserId,
+            String projectIdOrName,
+            String rawPrompt,
+            String rawTitle,
+            String rawRuntime,
+            TaskEventListener onTaskEvent
+    ) {
         String targetRef = projectIdOrName != null ? projectIdOrName.trim() : "";
-        WorkspaceModels.Project project = resolveAccessibleProject(userId, targetRef);
+        WorkspaceModels.Project project = resolveAccessibleProject(workspaceUserId, targetRef);
         if (project == null) {
             throw new IllegalArgumentException("目标工作区不存在或无权访问，请先向用户确认可用的工作区");
         }
@@ -146,7 +172,7 @@ public class BotCodingBridgeService {
         }
 
         WorkspaceModels.ThreadMeta thread = coordinator.createThread(
-                userId,
+                workspaceUserId,
                 project,
                 runtime,
                 model,
@@ -166,7 +192,12 @@ public class BotCodingBridgeService {
                 "running"
         );
 
-        ActiveWatch watch = new ActiveWatch(userId, taskRef);
+        String targetConversationId =
+                (conversationUserId != null && !conversationUserId.isBlank())
+                        ? conversationUserId.trim()
+                        : workspaceUserId;
+
+        ActiveWatch watch = new ActiveWatch(workspaceUserId, targetConversationId, taskRef, onTaskEvent);
         watch.timeoutFuture = timeoutScheduler.schedule(
                 () -> finishWatch(thread.getId(), "failed", "任务等待超时（30 分钟），可点击任务卡片查看最新进度"),
                 TASK_TIMEOUT_MS,
@@ -175,7 +206,7 @@ public class BotCodingBridgeService {
         watches.put(thread.getId(), watch);
 
         try {
-            coordinator.startTurn(thread, userId, new RuntimeModels.TurnInput(prompt, null));
+            coordinator.startTurn(thread, workspaceUserId, new RuntimeModels.TurnInput(prompt, null));
         } catch (Exception ex) {
             ActiveWatch removed = watches.remove(thread.getId());
             if (removed != null && removed.timeoutFuture != null) {
@@ -189,11 +220,16 @@ public class BotCodingBridgeService {
             throw ex;
         }
 
-        appendTaskDispatchedMessage(userId, taskRef, prompt);
+        appendTaskDispatchedMessage(targetConversationId, taskRef, prompt, onTaskEvent);
         return taskRef;
     }
 
-    private void appendTaskDispatchedMessage(String userId, DispatchedTaskRef taskRef, String prompt) {
+    private void appendTaskDispatchedMessage(
+            String conversationUserId,
+            DispatchedTaskRef taskRef,
+            String prompt,
+            TaskEventListener onTaskEvent
+    ) {
         String headline = "已向工作区「" + taskRef.projectName() + "」提交新任务：**" + taskRef.title() + "**";
         String normalizedPrompt = prompt != null ? prompt.replaceAll("\\s+", " ").trim() : "";
         if (normalizedPrompt.length() > 160) {
@@ -209,14 +245,21 @@ public class BotCodingBridgeService {
 
         try {
             BotStoreService.BotMessageDto saved = botStore.appendMessage(
-                    userId,
+                    conversationUserId,
                     "assistant",
                     content,
                     null,
                     null,
                     meta
             );
-            botStore.publishLive(userId, Map.of("type", "message_appended", "message", saved));
+            botStore.publishLive(conversationUserId, Map.of("type", "message_appended", "message", saved));
+            if (onTaskEvent != null) {
+                try {
+                    onTaskEvent.onTaskEvent("task_dispatched", saved, taskRef);
+                } catch (Exception cbEx) {
+                    log.warn("[cca-bot] 派发任务事件回调失败 ({}): {}", taskRef.threadId(), cbEx.getMessage());
+                }
+            }
         } catch (Exception ex) {
             log.warn("[cca-bot] 写入 Coding Agent 派发消息失败 ({}): {}", taskRef.threadId(), ex.getMessage());
         }
@@ -272,7 +315,7 @@ public class BotCodingBridgeService {
         }
 
         DispatchedTaskRef finalTask = watch.taskRef.withStatus(status);
-        String content = summarizeTaskResultOrally(watch.userId, finalTask, status, bodyText);
+        String content = summarizeTaskResultOrally(watch.conversationUserId, finalTask, status, bodyText);
 
         Map<String, Object> meta = new LinkedHashMap<>();
         meta.put("kind", "task_result");
@@ -280,14 +323,21 @@ public class BotCodingBridgeService {
 
         try {
             BotStoreService.BotMessageDto saved = botStore.appendMessage(
-                    watch.userId,
+                    watch.conversationUserId,
                     "assistant",
                     content,
                     null,
                     null,
                     meta
             );
-            botStore.publishLive(watch.userId, Map.of("type", "message_appended", "message", saved));
+            botStore.publishLive(watch.conversationUserId, Map.of("type", "message_appended", "message", saved));
+            if (watch.onTaskEvent != null) {
+                try {
+                    watch.onTaskEvent.onTaskEvent("task_result", saved, finalTask);
+                } catch (Exception cbEx) {
+                    log.warn("[cca-bot] 回写任务结果事件回调失败 ({}): {}", threadId, cbEx.getMessage());
+                }
+            }
         } catch (Exception ex) {
             log.error("[cca-bot] 回写 Coding Agent 任务结果失败 ({}): {}", threadId, ex.getMessage());
         }

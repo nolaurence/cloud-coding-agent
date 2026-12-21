@@ -7,6 +7,7 @@ import {
   ChevronDown,
   ChevronRight,
   Copy,
+  ExternalLink,
   Hash,
   Loader2,
   MessageCircle,
@@ -14,13 +15,14 @@ import {
   RefreshCw,
   Search,
   Settings,
+  Terminal,
   Trash2,
   User,
   Users,
   X,
 } from "lucide-react";
 import { useApp } from "../lib/store";
-import type { BotMessage, BotToolTrace } from "../lib/botClient";
+import type { BotDispatchedTaskRef, BotMessage, BotToolTrace } from "../lib/botClient";
 import {
   deleteQqThread,
   fetchQqThreadDetail,
@@ -132,6 +134,51 @@ function ReasoningCollapse({ text }: { text: string }) {
           {text}
         </div>
       )}
+    </div>
+  );
+}
+
+function QqTaskCards({
+  tasks,
+  statusOverrides,
+}: {
+  tasks: BotDispatchedTaskRef[];
+  statusOverrides: Map<string, BotDispatchedTaskRef["status"]>;
+}) {
+  if (tasks.length === 0) return null;
+  return (
+    <div className="mt-2 flex flex-col gap-1.5">
+      {tasks.map((task) => {
+        const status = statusOverrides.get(task.threadId) ?? task.status;
+        const statusLabel =
+          status === "completed" ? "已完成" : status === "failed" ? "执行失败" : "运行中";
+        const statusClass =
+          status === "completed"
+            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+            : status === "failed"
+              ? "bg-destructive/15 text-destructive"
+              : "bg-blue-500/15 text-blue-700 dark:text-blue-400";
+        const href = task.link || `/thread/${encodeURIComponent(task.threadId)}`;
+        return (
+          <Link
+            key={`${task.threadId}-${status}`}
+            to={href}
+            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs transition-colors hover:bg-accent"
+          >
+            <div className="flex min-w-0 items-center gap-1.5">
+              <Terminal className="size-3.5 shrink-0 text-blue-500" strokeWidth={1.8} />
+              <span className="shrink-0 font-medium text-foreground/80">[{task.projectName}]</span>
+              <span className="min-w-0 truncate text-foreground">{task.title}</span>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <span className={cn("rounded-full px-1.5 py-0.5 text-[10px] font-medium", statusClass)}>
+                {statusLabel}
+              </span>
+              <ExternalLink className="size-3 text-muted-foreground" />
+            </div>
+          </Link>
+        );
+      })}
     </div>
   );
 }
@@ -273,7 +320,10 @@ export function QqThreadsPage() {
       onToolEnd: (ev) => {
         setLiveActivityByThread((prev) => ({
           ...prev,
-          [ev.threadId]: "正在组织回复…",
+          [ev.threadId]:
+            ev.name === "dispatch_coding_task"
+              ? "任务已交给后台，正在回复…"
+              : "正在组织回复…",
         }));
       },
       onTurnEnd: ({ threadId, thread }) => {
@@ -290,6 +340,29 @@ export function QqThreadsPage() {
       },
     });
   }, [navigate]);
+
+  const { latestTaskStatusByThreadId, dispatchedCardThreadIds } = useMemo(() => {
+    const statusMap = new Map<string, BotDispatchedTaskRef["status"]>();
+    const dispatchedIds = new Set<string>();
+    for (const msg of activeMessages) {
+      if (msg.meta?.kind === "task_dispatched") {
+        for (const task of msg.meta.tasks ?? []) {
+          dispatchedIds.add(task.threadId);
+          if (!statusMap.has(task.threadId)) {
+            statusMap.set(task.threadId, task.status);
+          }
+        }
+      } else if (msg.meta?.kind === "task_result") {
+        for (const task of msg.meta.tasks ?? []) {
+          statusMap.set(task.threadId, task.status);
+        }
+      }
+    }
+    return {
+      latestTaskStatusByThreadId: statusMap,
+      dispatchedCardThreadIds: dispatchedIds,
+    };
+  }, [activeMessages]);
 
   const counts = useMemo(() => {
     let privateCount = 0;
@@ -688,6 +761,13 @@ export function QqThreadsPage() {
                     const isUser = msg.role === "user";
                     const senderId = isUser ? extractQqSender(msg) : null;
                     const tools = msg.meta?.tools ?? [];
+                    const rawTasks = msg.meta?.tasks ?? [];
+                    const isTaskDispatched = msg.meta?.kind === "task_dispatched";
+                    const isTaskResult = msg.meta?.kind === "task_result";
+                    const visibleTasks =
+                      isTaskDispatched || isTaskResult
+                        ? rawTasks
+                        : rawTasks.filter((t) => !dispatchedCardThreadIds.has(t.threadId));
                     return (
                       <div
                         key={msg.id}
@@ -705,8 +785,18 @@ export function QqThreadsPage() {
                             </>
                           ) : (
                             <>
-                              <Bot className="size-3.5 shrink-0 text-blue-500" />
-                              <span>个人助手</span>
+                              {isTaskDispatched || isTaskResult ? (
+                                <Terminal className="size-3.5 shrink-0 text-blue-500" />
+                              ) : (
+                                <Bot className="size-3.5 shrink-0 text-blue-500" />
+                              )}
+                              <span>
+                                {isTaskDispatched
+                                  ? "已提交 Coding Agent 任务"
+                                  : isTaskResult
+                                    ? "Coding Agent 任务回传"
+                                    : "个人助手"}
+                              </span>
                               {msg.modelLabel && (
                                 <span className="text-[10.5px] opacity-75">· {msg.modelLabel}</span>
                               )}
@@ -724,6 +814,12 @@ export function QqThreadsPage() {
                             {msg.reasoning && <ReasoningCollapse text={msg.reasoning} />}
                             {tools.length > 0 && <ToolTraceList tools={tools} />}
                             <Markdown>{msg.content}</Markdown>
+                            {visibleTasks.length > 0 && (
+                              <QqTaskCards
+                                tasks={visibleTasks}
+                                statusOverrides={latestTaskStatusByThreadId}
+                              />
+                            )}
                           </div>
                         )}
                       </div>

@@ -21,12 +21,20 @@ export interface BotCodingWorkspace {
   path: string;
 }
 
+export interface BotCodingTaskEvent {
+  kind: "task_dispatched" | "task_result";
+  message: BotMessage;
+  task: BotDispatchedTaskRef;
+}
+
 export interface DispatchCodingTaskInput {
   userId: string;
+  conversationUserId?: string;
   projectId: string;
   prompt: string;
   title?: string;
   runtime?: AgentRuntime;
+  onTaskEvent?: (event: BotCodingTaskEvent) => void | Promise<void>;
 }
 
 export interface BotCodingBridge {
@@ -37,10 +45,12 @@ export interface BotCodingBridge {
 
 interface ActiveWatch {
   userId: string;
+  conversationUserId: string;
   taskRef: BotDispatchedTaskRef;
   messages: string[];
   timer: ReturnType<typeof setTimeout>;
   subscribed: boolean;
+  onTaskEvent?: (event: BotCodingTaskEvent) => void | Promise<void>;
 }
 
 function chooseCodingModel(runtime: AgentRuntime): ModelRef | undefined {
@@ -113,7 +123,7 @@ export function createBotCodingBridge(options: {
 
     const msg: BotMessage = {
       id: `bot_msg_${crypto.randomUUID()}`,
-      userId: watch.userId,
+      userId: watch.conversationUserId,
       role: "assistant",
       content,
       meta: {
@@ -123,9 +133,16 @@ export function createBotCodingBridge(options: {
       createdAt: Date.now(),
     };
 
-    void targetBotStore.appendMessage(msg, { notifyLive: true }).catch((error) => {
-      console.error(`[cca-bot] 回写 Coding Agent 任务结果失败 (${threadId})`, error);
-    });
+    void targetBotStore
+      .appendMessage(msg, { notifyLive: true })
+      .then(async (saved) => {
+        if (watch.onTaskEvent) {
+          await watch.onTaskEvent({ kind: "task_result", message: saved, task: finalTask });
+        }
+      })
+      .catch((error) => {
+        console.error(`[cca-bot] 回写 Coding Agent 任务结果失败 (${threadId})`, error);
+      });
   };
 
   const removeSink = manager.onThreadEvent((threadId: string, event: ThreadEvent) => {
@@ -144,7 +161,7 @@ export function createBotCodingBridge(options: {
   return {
     listWorkspaces(userId: string): BotCodingWorkspace[] {
       return store.projects
-        .filter((project) => project.ownerId === userId)
+        .filter((project) => project.ownerId === userId || !project.ownerId)
         .map((project) => ({
           id: project.id,
           name: project.name,
@@ -204,6 +221,8 @@ export function createBotCodingBridge(options: {
         status: "running",
       };
 
+      const conversationUserId = input.conversationUserId?.trim() || input.userId;
+
       const timer = setTimeout(() => {
         finishWatch(thread.id, "failed", "任务等待超时（30 分钟），可点击任务卡片查看最新进度");
       }, TASK_TIMEOUT_MS);
@@ -211,10 +230,12 @@ export function createBotCodingBridge(options: {
 
       const watch: ActiveWatch = {
         userId: input.userId,
+        conversationUserId,
         taskRef,
         messages: [],
         timer,
         subscribed: false,
+        onTaskEvent: input.onTaskEvent,
       };
       watches.set(thread.id, watch);
 
@@ -239,7 +260,7 @@ export function createBotCodingBridge(options: {
         clippedPrompt && clippedPrompt !== taskRef.title ? `${headline}\n\n${clippedPrompt}` : headline;
       const dispatchedMsg: BotMessage = {
         id: `bot_msg_${crypto.randomUUID()}`,
-        userId: input.userId,
+        userId: conversationUserId,
         role: "assistant",
         content,
         meta: {
@@ -249,7 +270,10 @@ export function createBotCodingBridge(options: {
         createdAt: Date.now(),
       };
       try {
-        await targetBotStore.appendMessage(dispatchedMsg, { notifyLive: true });
+        const saved = await targetBotStore.appendMessage(dispatchedMsg, { notifyLive: true });
+        if (input.onTaskEvent) {
+          await input.onTaskEvent({ kind: "task_dispatched", message: saved, task: taskRef });
+        }
       } catch (error) {
         console.error(`[cca-bot] 写入 Coding Agent 派发消息失败 (${thread.id})`, error);
       }

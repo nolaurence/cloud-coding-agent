@@ -128,6 +128,11 @@ public class BotToolService {
             "web_search",
             "web_fetch",
             "search_chat_history",
+            "list_threads",
+            "search_threads",
+            "read_thread",
+            "list_workspaces",
+            "dispatch_coding_task",
             "memory_search",
             "memory_save",
             "memory_update",
@@ -135,7 +140,7 @@ public class BotToolService {
     );
 
     /**
-     * QQ 个人助手工具集（联网搜索/读取、本线程历史原文检索与隔离的长期记忆治理；不暴露内部工作区与定时任务修改）。
+     * QQ 个人助手工具集（联网搜索/读取、本线程历史原文检索、跨工作区会话查询、Coding Agent 任务派发与隔离长期记忆；不暴露定时任务修改与网页端快捷按钮）。
      */
     public List<BotLlmService.ToolDefinition> getQqToolDefinitions() {
         return getToolDefinitions(true).stream()
@@ -451,6 +456,19 @@ public class BotToolService {
     }
 
     public BotLlmService.ToolExecutionResult executeTool(String userId, BotLlmService.ToolCall call) {
+        return executeTool(userId, userId, call, null);
+    }
+
+    public BotLlmService.ToolExecutionResult executeTool(
+            String conversationUserId,
+            String workspaceUserId,
+            BotLlmService.ToolCall call,
+            BotCodingBridgeService.TaskEventListener taskEventListener
+    ) {
+        String effectiveWorkspaceUser =
+                (workspaceUserId != null && !workspaceUserId.isBlank())
+                        ? workspaceUserId.trim()
+                        : conversationUserId;
         String name = call.name();
         String label = toolLabel(name);
         try {
@@ -458,21 +476,27 @@ public class BotToolService {
             return switch (name) {
                 case "web_search" -> handleWebSearch(args, label);
                 case "web_fetch" -> handleWebFetch(args, label);
-                case "search_chat_history" -> handleSearchChatHistory(userId, args, label);
+                case "search_chat_history" -> handleSearchChatHistory(conversationUserId, args, label);
                 case "ask_user" -> handleAskUser(args, label);
-                case "search_threads" -> handleSearchThreads(userId, args, label);
-                case "list_threads" -> handleListThreads(userId, args, label);
-                case "read_thread" -> handleReadThread(userId, args, label);
-                case "memory_save" -> handleMemorySave(userId, args, label);
-                case "memory_search" -> handleMemorySearch(userId, args, label);
-                case "memory_update" -> handleMemoryUpdate(userId, args, label);
-                case "memory_forget" -> handleMemoryForget(userId, args, label);
-                case "list_workspaces" -> handleListWorkspaces(userId, label);
-                case "dispatch_coding_task" -> handleDispatchCodingTask(userId, args, label);
-                case "list_cron_jobs" -> handleListCronJobs(userId, label);
-                case "create_cron_job" -> handleCreateCronJob(userId, args, label);
-                case "toggle_cron_job" -> handleToggleCronJob(userId, args, label);
-                case "delete_cron_job" -> handleDeleteCronJob(userId, args, label);
+                case "search_threads" -> handleSearchThreads(effectiveWorkspaceUser, args, label);
+                case "list_threads" -> handleListThreads(effectiveWorkspaceUser, args, label);
+                case "read_thread" -> handleReadThread(effectiveWorkspaceUser, args, label);
+                case "memory_save" -> handleMemorySave(conversationUserId, args, label);
+                case "memory_search" -> handleMemorySearch(conversationUserId, args, label);
+                case "memory_update" -> handleMemoryUpdate(conversationUserId, args, label);
+                case "memory_forget" -> handleMemoryForget(conversationUserId, args, label);
+                case "list_workspaces" -> handleListWorkspaces(effectiveWorkspaceUser, label);
+                case "dispatch_coding_task" -> handleDispatchCodingTask(
+                        effectiveWorkspaceUser,
+                        conversationUserId,
+                        args,
+                        label,
+                        taskEventListener
+                );
+                case "list_cron_jobs" -> handleListCronJobs(conversationUserId, label);
+                case "create_cron_job" -> handleCreateCronJob(conversationUserId, args, label);
+                case "toggle_cron_job" -> handleToggleCronJob(conversationUserId, args, label);
+                case "delete_cron_job" -> handleDeleteCronJob(conversationUserId, args, label);
                 default -> errorResult(name, label, "未知工具: " + name);
             };
         } catch (Exception ex) {
@@ -794,7 +818,13 @@ public class BotToolService {
         );
     }
 
-    private BotLlmService.ToolExecutionResult handleDispatchCodingTask(String userId, JsonNode args, String label) throws Exception {
+    private BotLlmService.ToolExecutionResult handleDispatchCodingTask(
+            String workspaceUserId,
+            String conversationUserId,
+            JsonNode args,
+            String label,
+            BotCodingBridgeService.TaskEventListener taskEventListener
+    ) throws Exception {
         String projectId = textArg(args, "projectId");
         String prompt = textArg(args, "prompt");
         String title = textArg(args, "title");
@@ -804,11 +834,13 @@ public class BotToolService {
         }
 
         BotCodingBridgeService.DispatchedTaskRef task = codingBridge.dispatchTask(
-                userId,
+                workspaceUserId,
+                conversationUserId,
                 projectId,
                 prompt,
                 title,
-                runtime
+                runtime,
+                taskEventListener
         );
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("dispatched", true);

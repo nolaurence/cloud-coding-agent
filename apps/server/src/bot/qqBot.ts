@@ -5,12 +5,13 @@ import { databaseDialect, query, usingDatabase, type DbQuery } from "../db.js";
 import { store } from "../store.js";
 import { removeUploadedImages } from "../uploads.js";
 import type { ConnectorClient, InboundConnectorMessage } from "../connectors/types.js";
+import type { BotCodingBridge, BotCodingTaskEvent } from "./botCodingBridge.js";
 import { compactExpiredBotMessages } from "./botCompaction.js";
 import { buildLlmMessages, runBotToolLoop } from "./botEngine.js";
-import { resolveBotTarget } from "./botLlm.js";
+import { resolveBotTarget, type BotLlmDependencies } from "./botLlm.js";
 import { addMem0Messages, resolveMem0Config, searchMem0Memories } from "./botMem0.js";
 import { botStore, type BotStore } from "./botStore.js";
-import type { BotMessage, BotMessageMeta } from "./botTypes.js";
+import type { BotDispatchedTaskRef, BotMessage, BotMessageMeta } from "./botTypes.js";
 
 export type QqChatKind = "private" | "group" | "channel";
 
@@ -41,6 +42,7 @@ export interface QqLiveEvent {
   activity?: string;
   ok?: boolean;
   summary?: string;
+  dispatchedTask?: BotDispatchedTaskRef;
 }
 
 interface QqThreadRow {
@@ -123,11 +125,20 @@ export class QqBotService {
   private readonly memThreads = new Map<string, Omit<QqBotThread, "running">>();
   private readonly runningThreadIds = new Set<string>();
   private readonly listeners = new Set<(event: QqLiveEvent) => void>();
+  private codingBridge?: BotCodingBridge;
 
   constructor(
     private readonly botStoreInstance: BotStore = botStore,
     private readonly dbQuery: DbQuery = query,
-  ) {}
+    codingBridge?: BotCodingBridge,
+    private readonly llmDeps?: BotLlmDependencies,
+  ) {
+    this.codingBridge = codingBridge;
+  }
+
+  setCodingBridge(bridge: BotCodingBridge | undefined): void {
+    this.codingBridge = bridge;
+  }
 
   private useDb(): boolean {
     return this.dbQuery !== query || usingDatabase();
@@ -427,7 +438,7 @@ export class QqBotService {
         config.model?.providerId && config.model?.modelId
           ? { providerId: config.model.providerId, modelId: config.model.modelId }
           : null;
-      const target = resolveBotTarget(requested, conv.model);
+      const target = resolveBotTarget(requested, conv.model, this.llmDeps);
       if (!target) {
         throw new Error("尚未配置可用的个人助手模型，请先在「设置 → 模型」中配置");
       }
@@ -444,12 +455,14 @@ export class QqBotService {
           : chatKind === "channel"
             ? `【当前场景：QQ 频道】\n你正在 QQ 频道「${thread.title}」里聊天，保持活人朋友的松弛口语，简短直接。`
             : `【当前场景：QQ 私聊】\n你正在 QQ 私聊里和好友（${shortId(senderId)}）一对一聊天，像微信/QQ 熟人一样短句自然聊，别写长篇报告或 AI 官话。`;
+      const hasCodingBridge = Boolean(this.codingBridge);
       const llmMessages = buildLlmMessages(conv.summary, history, {
         now,
-        hasCodingBridge: false,
+        hasCodingBridge,
         mem0Active: mem0Cfg.active,
         mem0Memories,
         persona: qqPersona,
+        compactedUntilAt: conv.compactedUntilAt,
         qqMode: true,
         qqSceneContext,
       });
@@ -459,9 +472,14 @@ export class QqBotService {
         llmMessages,
         {
           userId: threadId,
+          workspaceUserId: ownerId,
+          botStore: this.botStoreInstance,
+          codingBridge: this.codingBridge,
+          onCodingTaskEvent: (event) =>
+            this.handleCodingTaskEvent(threadId, event, message.target, message.messageId, replyClient),
           mem0Active: mem0Cfg.active,
           allowCronMutation: false,
-          allowCodingDispatch: false,
+          allowCodingDispatch: hasCodingBridge,
         },
         {
           onToolStart: (ev) => {
@@ -476,8 +494,12 @@ export class QqBotService {
               label: ev.label,
               ok: ev.ok,
               summary: ev.summary,
+              ...(ev.dispatchedTask ? { dispatchedTask: ev.dispatchedTask } : {}),
             });
           },
+        },
+        {
+          fetchImpl: this.llmDeps?.fetchImpl,
         },
       );
 
@@ -493,14 +515,17 @@ export class QqBotService {
         meta: {
           kind: "chat",
           ...(turn.tools.length > 0 ? { tools: turn.tools } : {}),
+          ...(turn.tasks.length > 0 ? { tasks: turn.tasks } : {}),
           qq: qqMeta,
         } as BotMessageMeta,
         createdAt: replyTs,
       };
       await this.botStoreInstance.appendMessage(assistantMsg);
+      const latestAfterTurn = (await this.getThread(threadId)) ?? thread;
+      thread.title = latestAfterTurn.title;
       thread.lastMessagePreview = clipPreview(replyText);
-      thread.messageCount += 1;
-      thread.updatedAt = replyTs;
+      thread.messageCount = latestAfterTurn.messageCount + 1;
+      thread.updatedAt = Math.max(latestAfterTurn.updatedAt, replyTs);
       await this.upsertThread(thread);
 
       this.publishLive({
@@ -536,9 +561,11 @@ export class QqBotService {
         createdAt: errTs,
       };
       await this.botStoreInstance.appendMessage(errMsg);
+      const latestOnError = (await this.getThread(threadId)) ?? thread;
+      thread.title = latestOnError.title;
       thread.lastMessagePreview = clipPreview(errText);
-      thread.messageCount += 1;
-      thread.updatedAt = errTs;
+      thread.messageCount = latestOnError.messageCount + 1;
+      thread.updatedAt = Math.max(latestOnError.updatedAt, errTs);
       await this.upsertThread(thread);
       this.publishLive({
         type: "message_appended",
@@ -551,7 +578,67 @@ export class QqBotService {
       }
     } finally {
       this.runningThreadIds.delete(threadId);
-      this.publishLive({ type: "turn_end", threadId, thread: this.toDto(thread) });
+      const latestOnEnd = (await this.getThread(threadId)) ?? thread;
+      this.publishLive({ type: "turn_end", threadId, thread: this.toDto(latestOnEnd) });
+    }
+  }
+
+  private async handleCodingTaskEvent(
+    threadId: string,
+    event: BotCodingTaskEvent,
+    replyTarget: InboundConnectorMessage["target"],
+    replyMessageId: string | undefined,
+    replyClient: ConnectorClient | undefined,
+  ): Promise<void> {
+    const latest = await this.getThread(threadId);
+    if (latest) {
+      const next: Omit<QqBotThread, "running"> = {
+        id: latest.id,
+        connectorId: latest.connectorId,
+        connectorName: latest.connectorName,
+        chatKind: latest.chatKind,
+        peerId: latest.peerId,
+        title: latest.title,
+        ownerId: latest.ownerId,
+        lastSenderId: latest.lastSenderId,
+        lastMessagePreview: clipPreview(event.message.content),
+        messageCount: latest.messageCount + 1,
+        createdAt: latest.createdAt,
+        updatedAt: Math.max(latest.updatedAt, event.message.createdAt),
+      };
+      await this.upsertThread(next);
+      this.publishLive({
+        type: "message_appended",
+        threadId,
+        message: event.message,
+        thread: this.toDto(next),
+      });
+    } else {
+      this.publishLive({
+        type: "message_appended",
+        threadId,
+        message: event.message,
+      });
+    }
+
+    if (event.kind === "task_result" && replyClient && event.message.content.trim()) {
+      try {
+        await replyClient.send(replyTarget, event.message.content, replyMessageId);
+      } catch (error) {
+        if (replyMessageId) {
+          try {
+            await replyClient.send(replyTarget, event.message.content);
+            return;
+          } catch (fallbackError) {
+            console.error(
+              `[qq-bot:${threadId}] 回推 Coding Agent 任务结果到 QQ 失败`,
+              fallbackError,
+            );
+            return;
+          }
+        }
+        console.error(`[qq-bot:${threadId}] 回推 Coding Agent 任务结果到 QQ 失败`, error);
+      }
     }
   }
 }

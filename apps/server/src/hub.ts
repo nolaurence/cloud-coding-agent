@@ -104,6 +104,7 @@ import { previewProjectDocument } from "./documentPreview.js";
 import { runtimeResourceSampler } from "./runtimeResources.js";
 import { validateThreadOverview } from "./threadOverview.js";
 import { createBotCodingBridge, type BotCodingBridge } from "./bot/botCodingBridge.js";
+import { qqBotService } from "./bot/qqBot.js";
 
 interface ClientConn {
   socket: WebSocket;
@@ -117,6 +118,7 @@ export class Hub {
   private clients = new Set<ClientConn>();
   private provisionalThreads = new Map<string, ClientConn | null>();
   private manager = new CopilotManager();
+  private botCodingBridge: BotCodingBridge;
   private connectors = new ConnectorManager(
     this.manager,
     (statuses) => this.broadcastConnectorStatuses(statuses),
@@ -132,6 +134,11 @@ export class Hub {
   private nativeModelsRefresh: Promise<ModelOption[]> | null = null;
 
   constructor() {
+    this.botCodingBridge = createBotCodingBridge({
+      manager: this.manager,
+      onThreadsChanged: () => this.broadcastShell(),
+    });
+    qqBotService.setCodingBridge(this.botCodingBridge);
     this.manager.onThreadEvent((threadId, event) => {
       this.broadcastThread(threadId, event);
     });
@@ -153,10 +160,7 @@ export class Hub {
   }
 
   createBotCodingBridge(): BotCodingBridge {
-    return createBotCodingBridge({
-      manager: this.manager,
-      onThreadsChanged: () => this.broadcastShell(),
-    });
+    return this.botCodingBridge;
   }
 
   handleConnection(socket: WebSocket, token: string | undefined) {
@@ -1720,6 +1724,8 @@ export class Hub {
       clearInterval(this.archiveSweepTimer);
       this.archiveSweepTimer = null;
     }
+    this.botCodingBridge.shutdown();
+    qqBotService.setCodingBridge(undefined);
     this.terminals.shutdown();
     await this.connectors.shutdown();
     await this.manager.shutdown();

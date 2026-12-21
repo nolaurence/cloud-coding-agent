@@ -854,3 +854,222 @@ test("search_chat_history and ask_user tools work with compacted chat history an
   );
 });
 
+test("QqBotService can list owner workspaces, dispatch Coding Agent tasks, and push task results back to QQ", async (t) => {
+  const { createBotCodingBridge } = await import("./botCodingBridge.js");
+  const { QqBotService } = await import("./qqBot.js");
+  const { store } = await import("../store.js");
+
+  const dir = makeTempDir("cca-qq-dispatch-");
+  const previousProjects = store.projects;
+  const previousThreads = store.threads;
+  const previousUpsertThread = store.upsertThread;
+  const previousDeleteThread = store.deleteThread;
+
+  store.projects = [
+    { id: "ws-qq-1", name: "CloudAgent", path: dir, ownerId: "admin" },
+    { id: "ws-other", name: "OtherRepo", path: dir, ownerId: "someone-else" },
+  ];
+  store.threads = [];
+  store.upsertThread = (thread) => {
+    const idx = store.threads.findIndex((item) => item.id === thread.id);
+    if (idx >= 0) store.threads[idx] = thread;
+    else store.threads.push(thread);
+  };
+  store.deleteThread = (threadId) => {
+    store.threads = store.threads.filter((item) => item.id !== threadId);
+  };
+
+  let threadEventSink: ((threadId: string, event: any) => void) | undefined;
+  let dispatchedThreadId = "";
+  let dispatchedActor = "";
+  let dispatchedPrompt = "";
+  const fakeCopilotManager = {
+    onThreadEvent(sink: typeof threadEventSink) {
+      threadEventSink = sink;
+      return () => {
+        threadEventSink = undefined;
+      };
+    },
+    async subscribe() {
+      return { kind: "snapshot", messages: [], activities: [], running: false };
+    },
+    unsubscribe() {},
+    async sendMessage(threadId: string, prompt: string, _attachments: unknown, actor: string) {
+      dispatchedThreadId = threadId;
+      dispatchedPrompt = prompt;
+      dispatchedActor = actor;
+    },
+  };
+
+  const bStore = new BotStore(path.join(dir, "bot.json"));
+  await bStore.init();
+  const codingBridge = createBotCodingBridge({
+    manager: fakeCopilotManager as any,
+    onThreadsChanged: () => {},
+    botStoreInstance: bStore,
+  });
+
+  t.after(() => {
+    codingBridge.shutdown();
+    store.projects = previousProjects;
+    store.threads = previousThreads;
+    store.upsertThread = previousUpsertThread;
+    store.deleteThread = previousDeleteThread;
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const provider: ModelProviderConfig = {
+    id: "mock-qq-provider",
+    name: "Mock QQ Provider",
+    type: "openai",
+    baseUrl: "https://mock.local/v1",
+    apiKey: "sk-test",
+    wireApi: "completions",
+    models: [{ id: "mock-chat" }],
+  };
+
+  const llmRequests: Array<{ tools?: Array<{ function?: { name?: string } }>; messages?: Array<{ role?: string; content?: string }> }> = [];
+  let llmRound = 0;
+  const fetchImpl: typeof fetch = async (_input, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as {
+      tools?: Array<{ function?: { name?: string } }>;
+      messages?: Array<{ role?: string; content?: string }>;
+    };
+    llmRequests.push(body);
+    llmRound += 1;
+    if (llmRound === 1) {
+      return sseResponse([
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_ws","type":"function","function":{"name":"list_workspaces","arguments":"{}"}}]}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    }
+    if (llmRound === 2) {
+      return sseResponse([
+        'data: {"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_dispatch","type":"function","function":{"name":"dispatch_coding_task","arguments":"{\\"projectId\\":\\"CloudAgent\\",\\"prompt\\":\\"修一下 QQ 派发任务的 bug\\",\\"title\\":\\"修复 QQ 派发\\"}"}}]}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    }
+    return sseResponse([
+      'data: {"choices":[{"delta":{"content":"好嘞，已经在 CloudAgent 派给后台去修了，搞定我把结果发回来。"}}]}\n\n',
+      "data: [DONE]\n\n",
+    ]);
+  };
+
+  const qqService = new QqBotService(
+    bStore,
+    undefined,
+    codingBridge,
+    {
+      getProviders: () => [provider],
+      getDefaultModel: () => ({ providerId: provider.id, modelId: "mock-chat" }),
+      fetchImpl,
+    },
+  );
+
+  const liveEvents: Array<{ type: string; threadId?: string; message?: any }> = [];
+  const unsubscribe = qqService.subscribeLive((ev) => {
+    liveEvents.push({ type: ev.type, threadId: ev.threadId, message: ev.message });
+  });
+  t.after(() => unsubscribe());
+
+  const sentToQq: Array<{ text: string; replyTo?: string }> = [];
+  let failNextPassiveReply = false;
+  const fakeReplyClient = {
+    async start() {},
+    async stop() {},
+    async send(_target: any, text: string, replyToMessageId?: string) {
+      if (failNextPassiveReply && replyToMessageId) {
+        failNextPassiveReply = false;
+        throw new Error("QQ API 请求失败 (HTTP 400): msg_id expired");
+      }
+      sentToQq.push({ text, replyTo: replyToMessageId });
+    },
+  };
+
+  await qqService.handleInboundMessage(
+    {
+      id: "qq-main",
+      name: "QQ 助手",
+      platform: "qq",
+      enabled: true,
+      appId: "app-1",
+      appSecret: "sec-1",
+      model: { providerId: provider.id, modelId: "mock-chat" },
+      ownerId: "admin",
+    },
+    {
+      eventId: "ev-qq-dispatch-1",
+      messageId: "msg-qq-1",
+      conversationId: "group:grp-1",
+      conversationLabel: "研发测试群",
+      senderId: "member-1",
+      text: "帮我在 CloudAgent 工作区修一下 QQ 派发任务的 bug",
+      target: { platform: "qq", kind: "group", id: "grp-1" },
+    },
+    fakeReplyClient,
+  );
+
+  // 1. Tool list exposed to LLM includes list_workspaces & dispatch_coding_task, and prompt allows dispatch
+  const offeredTools = (llmRequests[0]?.tools ?? []).map((item) => item.function?.name);
+  assert.ok(offeredTools.includes("list_workspaces"));
+  assert.ok(offeredTools.includes("dispatch_coding_task"));
+  assert.ok(llmRequests[0]?.messages?.[0]?.content?.includes("dispatch_coding_task"));
+
+  // 2. list_workspaces resolved admin's workspace (NOT empty from qq_t_... userId)
+  const listWsToolResult = llmRequests[1]?.messages?.find((m) => m.role === "tool")?.content ?? "";
+  assert.ok(listWsToolResult.includes("ws-qq-1"));
+  assert.ok(listWsToolResult.includes("CloudAgent"));
+  assert.ok(!listWsToolResult.includes("ws-other"));
+
+  // 3. Coding Agent thread was created & started under connector ownerId ("admin")
+  assert.ok(dispatchedThreadId);
+  assert.equal(dispatchedActor, "admin");
+  assert.equal(dispatchedPrompt, "修一下 QQ 派发任务的 bug");
+  assert.equal(store.threads.length, 1);
+  assert.equal(store.threads[0]?.userId, "admin");
+  assert.equal(store.threads[0]?.projectId, "ws-qq-1");
+
+  // 4. First QQ reply was sent with passive replyToMessageId
+  assert.equal(sentToQq.length, 1);
+  assert.ok(sentToQq[0]?.text.includes("CloudAgent"));
+  assert.equal(sentToQq[0]?.replyTo, "msg-qq-1");
+
+  // 5. Simulate Coding Agent finishing later after msg_id expired -> falls back to proactive send
+  failNextPassiveReply = true;
+  threadEventSink?.(dispatchedThreadId, {
+    kind: "assistant.message",
+    message: {
+      id: "agent-m1",
+      role: "assistant",
+      text: "已修复 QQ 通道的 Coding Agent 任务派发问题并通过全部测试。",
+      turnId: "turn-1",
+      createdAt: Date.now(),
+    },
+  });
+  threadEventSink?.(dispatchedThreadId, { kind: "turn.end", turnId: "turn-1" });
+
+  // Wait briefly for async finishWatch promise chain
+  for (let i = 0; i < 30 && sentToQq.length < 2; i += 1) {
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+
+  assert.equal(sentToQq.length, 2);
+  assert.ok(sentToQq[1]?.text.includes("CloudAgent"));
+  assert.ok(sentToQq[1]?.text.includes("已修复 QQ 通道的 Coding Agent 任务派发问题"));
+  assert.equal(sentToQq[1]?.replyTo, undefined);
+
+  // 6. Both task_dispatched and task_result were stored in the QQ thread (NOT admin's personal stream)
+  const qqThreads = await qqService.listThreads();
+  assert.equal(qqThreads.length, 1);
+  const qqThreadId = qqThreads[0]!.id;
+  const qqMessages = await bStore.listMessages(qqThreadId);
+  assert.equal(qqMessages.some((m) => m.meta?.kind === "task_dispatched"), true);
+  assert.equal(qqMessages.some((m) => m.meta?.kind === "task_result"), true);
+  assert.equal((await bStore.listMessages("admin")).length, 0);
+  assert.equal(
+    liveEvents.some((ev) => ev.type === "message_appended" && ev.message?.meta?.kind === "task_result"),
+    true,
+  );
+});
+
+

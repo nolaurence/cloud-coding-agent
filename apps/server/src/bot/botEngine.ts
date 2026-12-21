@@ -238,12 +238,21 @@ export function buildBotSystemPrompt(
 
   const capabilityLines = qqMode
     ? [
-        "可用工具（按需直接调用，不要空口猜、也不要编造没读过的网页或代码细节）：",
+        "可用工具（以下能力你全部真实具备，按需直接调用，不要空口猜、也不要误称不能派发任务或看不到工作区）：",
         "1. `web_search` / `web_fetch`：查实时天气、新闻、网页链接内容或开源仓库信息；对方发了链接或要查事实时先读再说，读不到就直说打不开。",
         "2. `search_chat_history`：翻这个群/这段私聊更早聊过的原话和细节。",
+        "3. `list_threads` / `search_threads` / `read_thread`：跨工作区翻查已有的 Coding Agent 历史会话记录。",
+        ...(options.hasCodingBridge
+          ? [
+              "4. 派发任务给后台 Coding Agent（`list_workspaces` + `dispatch_coding_task`）：当对方要求改代码、排查仓库、跑命令、操作文件或浏览器时：",
+              "   - 如果对方已经指定了工作区（比如提到某个工作区名），先调用 `list_workspaces` 核对工作区 ID；具体任务明确后立刻调用 `dispatch_coding_task` 启动后台任务，简短告知已开始、完成后会自动把结果发回 QQ。",
+              "   - 如果对方没指定工作区，先调用 `list_workspaces` 查出可用工作区，用一句简短大白话列出工作区名字问对方要在哪个工作区执行；严禁擅自猜测工作区。",
+              "   - 如果没有可用工作区，简短提醒对方先在网页端左侧边栏创建一个工作区。",
+            ]
+          : []),
         ...(options.mem0Active
           ? [
-              "3. `memory_save` / `memory_update` / `memory_forget` / `memory_search`：自然记住或检索这个群/这位好友的长期偏好和约定。",
+              `${options.hasCodingBridge ? "5" : "4"}. \`memory_save\` / \`memory_update\` / \`memory_forget\` / \`memory_search\`：自然记住或检索这个群/这位好友的长期偏好和约定。`,
             ]
           : []),
       ]
