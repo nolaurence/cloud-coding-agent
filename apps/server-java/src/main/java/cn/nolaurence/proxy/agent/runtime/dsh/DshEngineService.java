@@ -1,5 +1,6 @@
 package cn.nolaurence.proxy.agent.runtime.dsh;
 
+import cn.nolaurence.proxy.agent.git.AuthenticatedGitService;
 import cn.nolaurence.proxy.agent.persistence.entity.ThreadRuntimeStateEntity;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
@@ -53,19 +54,22 @@ public class DshEngineService {
     private final RuntimeStateSnapshotService snapshotService;
     private final ThreadEventStoreService eventStoreService;
     private final HtmlRenderService htmlRenderService;
+    private final AuthenticatedGitService authenticatedGitService;
 
     public DshEngineService(
             ObjectMapper objectMapper,
             DshConfigGenerator configGenerator,
             RuntimeStateSnapshotService snapshotService,
             ThreadEventStoreService eventStoreService,
-            HtmlRenderService htmlRenderService
+            HtmlRenderService htmlRenderService,
+            AuthenticatedGitService authenticatedGitService
     ) {
         this.objectMapper = objectMapper;
         this.configGenerator = configGenerator;
         this.snapshotService = snapshotService;
         this.eventStoreService = eventStoreService;
         this.htmlRenderService = htmlRenderService;
+        this.authenticatedGitService = authenticatedGitService;
     }
 
     public AgentSession openSession(AgentSession.SessionStartOptions options) {
@@ -168,6 +172,7 @@ public class DshEngineService {
         private volatile Process process;
         private volatile BufferedWriter stdin;
         private volatile HtmlRenderService.McpServerHandle htmlRenderServer;
+        private volatile AuthenticatedGitService.McpServerHandle gitMcpServer;
         private volatile String activeTurnId;
         private volatile String activeMessageId;
         private volatile SettingsModels.ModelRef currentModel;
@@ -217,6 +222,13 @@ public class DshEngineService {
                             () -> "full".equals(this.permissionMode)
                     );
                 }
+                if (this.gitMcpServer == null && options.ownerUserId() != null && !options.ownerUserId().isBlank()) {
+                    this.gitMcpServer = authenticatedGitService.startAuthenticatedGitMcpServer(
+                            options.threadId(),
+                            options.ownerUserId(),
+                            cwdPath
+                    );
+                }
 
                 List<SettingsModels.McpServerConfig> mcpServers = new ArrayList<>();
                 mcpServers.add(new SettingsModels.McpServerConfig(
@@ -233,10 +245,29 @@ public class DshEngineService {
                         null,
                         120_000
                 ));
+                if (this.gitMcpServer != null) {
+                    mcpServers.add(new SettingsModels.McpServerConfig(
+                            "cca-authenticated-git",
+                            AuthenticatedGitService.CCA_GIT_MCP_SERVER_NAME,
+                            true,
+                            "http",
+                            null,
+                            null,
+                            null,
+                            null,
+                            this.gitMcpServer.url(),
+                            Map.of("Authorization", "Bearer " + this.gitMcpServer.token()),
+                            null,
+                            130_000
+                    ));
+                }
                 if (options.settings() != null && options.settings().getMcpServers() != null) {
                     mcpServers.addAll(options.settings().getMcpServers());
                 }
 
+                String systemInstructions = AuthenticatedGitService.AUTHENTICATED_GIT_SYSTEM_INSTRUCTIONS
+                        + "\n"
+                        + HtmlRenderService.HTML_RENDER_SYSTEM_INSTRUCTIONS;
                 Path patchFile = configGenerator.prepareHomeAndPatch(
                         tempHome,
                         cwdPath.toString(),
@@ -244,7 +275,7 @@ public class DshEngineService {
                         provider,
                         currentModel,
                         mcpServers,
-                        HtmlRenderService.HTML_RENDER_SYSTEM_INSTRUCTIONS
+                        systemInstructions
                 );
 
                 List<String> cmd = new ArrayList<>(DshConfigGenerator.resolveDshCommand());
@@ -288,6 +319,7 @@ public class DshEngineService {
                 log.error("DSH runtime startup failed for thread {}", options.threadId(), ex);
                 destroyProcess();
                 closeHtmlRenderServer();
+                closeGitMcpServer();
                 String detail = unwrapMessage(ex);
                 throw new IllegalStateException("启动 DSH 运行时失败: " + (detail != null && !detail.isBlank() ? detail : ex.getClass().getSimpleName()), ex);
             }
@@ -736,12 +768,21 @@ public class DshEngineService {
             }
         }
 
+        private void closeGitMcpServer() {
+            AuthenticatedGitService.McpServerHandle git = this.gitMcpServer;
+            this.gitMcpServer = null;
+            if (git != null) {
+                git.close();
+            }
+        }
+
         @Override
         public void close() {
             running.set(false);
             persistSnapshot();
             destroyProcess();
             closeHtmlRenderServer();
+            closeGitMcpServer();
         }
     }
 

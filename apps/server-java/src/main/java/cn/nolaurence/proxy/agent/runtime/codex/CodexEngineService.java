@@ -1,6 +1,7 @@
 package cn.nolaurence.proxy.agent.runtime.codex;
 
 import cn.nolaurence.proxy.agent.config.CcaProperties;
+import cn.nolaurence.proxy.agent.git.AuthenticatedGitService;
 import cn.nolaurence.proxy.agent.persistence.entity.ThreadRuntimeStateEntity;
 import cn.nolaurence.proxy.agent.protocol.model.RuntimeModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
@@ -47,6 +48,7 @@ public class CodexEngineService {
     private final LlmGatewayService gatewayService;
     private final RuntimeStateSnapshotService snapshotService;
     private final HtmlRenderService htmlRenderService;
+    private final AuthenticatedGitService authenticatedGitService;
     private final CcaProperties properties;
 
     public CodexEngineService(
@@ -54,12 +56,14 @@ public class CodexEngineService {
             LlmGatewayService gatewayService,
             RuntimeStateSnapshotService snapshotService,
             HtmlRenderService htmlRenderService,
+            AuthenticatedGitService authenticatedGitService,
             CcaProperties properties
     ) {
         this.objectMapper = objectMapper;
         this.gatewayService = gatewayService;
         this.snapshotService = snapshotService;
         this.htmlRenderService = htmlRenderService;
+        this.authenticatedGitService = authenticatedGitService;
         this.properties = properties;
     }
 
@@ -117,6 +121,7 @@ public class CodexEngineService {
         private final Map<String, RuntimeModels.ToolActivity> activeToolsById = new ConcurrentHashMap<>();
         private LlmGatewayService.GatewayHandle gateway;
         private HtmlRenderService.McpServerHandle htmlRenderServer;
+        private AuthenticatedGitService.McpServerHandle gitMcpServer;
         private volatile String nativeThreadId;
         private volatile String activeTurnId;
         private volatile String activeMessageId;
@@ -167,6 +172,13 @@ public class CodexEngineService {
                         cwdPath,
                         () -> "full".equals(this.permissionMode)
                 );
+                if (options.ownerUserId() != null && !options.ownerUserId().isBlank()) {
+                    this.gitMcpServer = authenticatedGitService.startAuthenticatedGitMcpServer(
+                            options.threadId(),
+                            options.ownerUserId(),
+                            cwdPath
+                    );
+                }
 
                 // 必须写入 $CODEX_HOME/config.toml，Codex 0.167+ 按此选择 model_provider 与本地网关，不会读取 OPENAI_BASE_URL
                 Files.writeString(tempHome.resolve("config.toml"), codexConfigToml(this.gateway), StandardCharsets.UTF_8);
@@ -314,6 +326,13 @@ public class CodexEngineService {
                 ccaUi.put("tool_timeout_sec", 120.0);
                 ccaUi.putObject("http_headers").put("Authorization", "Bearer " + htmlRenderServer.token());
             }
+            if (gitMcpServer != null) {
+                ObjectNode ccaGit = mcpServers.putObject(AuthenticatedGitService.CCA_GIT_MCP_SERVER_NAME);
+                ccaGit.put("enabled", true);
+                ccaGit.put("url", gitMcpServer.url());
+                ccaGit.put("tool_timeout_sec", 130.0);
+                ccaGit.putObject("http_headers").put("Authorization", "Bearer " + gitMcpServer.token());
+            }
 
             if (gateway != null) {
                 overrides.put("model_provider", "cca");
@@ -348,7 +367,12 @@ public class CodexEngineService {
             common.put("sandbox", sandbox);
             common.put("approvalsReviewer", approvalsReviewer);
             common.set("config", overrides);
-            common.put("developerInstructions", HtmlRenderService.HTML_RENDER_SYSTEM_INSTRUCTIONS);
+            common.put(
+                    "developerInstructions",
+                    AuthenticatedGitService.AUTHENTICATED_GIT_SYSTEM_INSTRUCTIONS
+                            + "\n"
+                            + HtmlRenderService.HTML_RENDER_SYSTEM_INSTRUCTIONS
+            );
             if (gateway != null) {
                 common.put("modelProvider", "cca");
             }
@@ -704,6 +728,10 @@ public class CodexEngineService {
             if (htmlRenderServer != null) {
                 htmlRenderServer.close();
                 htmlRenderServer = null;
+            }
+            if (gitMcpServer != null) {
+                gitMcpServer.close();
+                gitMcpServer = null;
             }
             if (gateway != null) {
                 gateway.close();

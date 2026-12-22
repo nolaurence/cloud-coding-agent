@@ -6,11 +6,9 @@ import org.springframework.stereotype.Service;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Base64;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
@@ -42,11 +40,11 @@ public class GitWorkspaceService {
             "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ASKPASS", "SSH_ASKPASS"
     );
 
-    private final GitBindingService bindingService;
+    private final AuthenticatedGitService authenticatedGitService;
     private final Map<String, ReentrantLock> repoLocks = new ConcurrentHashMap<>();
 
-    public GitWorkspaceService(GitBindingService bindingService) {
-        this.bindingService = bindingService;
+    public GitWorkspaceService(AuthenticatedGitService authenticatedGitService) {
+        this.authenticatedGitService = authenticatedGitService;
     }
 
     public record CommandOutput(int exitCode, String stdout, String stderr, boolean truncated) {
@@ -330,24 +328,54 @@ public class GitWorkspaceService {
     public String pull(Path root, String ownerId) {
         return withLock(root, () -> {
             ensureGitRepo(root);
-            List<String> args = buildAuthenticatedRemoteArgs(root, ownerId, List.of("pull", "--ff-only"));
-            CommandOutput out = execGit(root, args, MAX_OUTPUT_BYTES, true, null);
-            if (out.exitCode() != 0) {
-                throw new IllegalStateException("Git Pull 失败：" + firstError(out));
-            }
-            return (out.stdout() + "\n" + out.stderr()).trim();
+            GitRemoteTarget target = resolvePullTarget(root);
+            return authenticatedGitService.runAuthenticatedGit(
+                    ownerId,
+                    root,
+                    new AuthenticatedGitService.AuthenticatedGitArgs(
+                            "pull",
+                            target.remote(),
+                            null,
+                            null,
+                            null,
+                            null,
+                            target.branch(),
+                            "ff-only",
+                            null,
+                            null,
+                            null,
+                            null,
+                            null,
+                            null
+                    )
+            );
         });
     }
 
     public String push(Path root, String ownerId) {
         return withLock(root, () -> {
             ensureGitRepo(root);
-            List<String> args = buildAuthenticatedRemoteArgs(root, ownerId, List.of("push"));
-            CommandOutput out = execGit(root, args, MAX_OUTPUT_BYTES, true, null);
-            if (out.exitCode() != 0) {
-                throw new IllegalStateException("Git Push 失败：" + firstError(out));
-            }
-            return (out.stdout() + "\n" + out.stderr()).trim();
+            GitRemoteTarget target = resolvePushTarget(root);
+            return authenticatedGitService.runAuthenticatedGit(
+                    ownerId,
+                    root,
+                    new AuthenticatedGitService.AuthenticatedGitArgs(
+                            "push",
+                            target.remote(),
+                            null,
+                            null,
+                            null,
+                            null,
+                            target.branch(),
+                            null,
+                            null,
+                            target.setUpstream(),
+                            null,
+                            null,
+                            null,
+                            null
+                    )
+            );
         });
     }
 
@@ -372,42 +400,59 @@ public class GitWorkspaceService {
         return new FileGitModels.GitCommitMessageResult(summary, staged.truncated());
     }
 
-    private List<String> buildAuthenticatedRemoteArgs(Path root, String ownerId, List<String> subCommand) {
-        List<String> args = new ArrayList<>();
-        CommandOutput remoteOut = execGit(root, List.of("remote", "get-url", "origin"), 4096, false, null);
-        if (remoteOut.exitCode() == 0) {
-            String remoteUrl = remoteOut.stdout().trim();
-            String provider = detectProviderFromUrl(remoteUrl);
-            if (provider != null) {
-                GitBindingService.GitCredential cred = bindingService.getCredential(ownerId, provider);
-                if (cred != null) {
-                    String basic = Base64.getEncoder().encodeToString(
-                            (cred.username() + ":" + cred.token()).getBytes(StandardCharsets.UTF_8)
-                    );
-                    String scope = "github".equals(provider) ? "https://github.com/" : "https://gitee.com/";
-                    args.add("-c");
-                    args.add("http." + scope + ".extraHeader=Authorization: Basic " + basic);
-                }
-            }
-        }
-        args.addAll(subCommand);
-        return args;
+    private record GitRemoteTarget(String remote, String branch, boolean setUpstream) {
     }
 
-    private static String detectProviderFromUrl(String remoteUrl) {
-        try {
-            URI uri = URI.create(remoteUrl);
-            String host = uri.getHost();
-            if ("github.com".equalsIgnoreCase(host)) {
-                return "github";
-            }
-            if ("gitee.com".equalsIgnoreCase(host)) {
-                return "gitee";
-            }
-        } catch (Exception ignored) {
-            // ssh or malformed URL
+    private GitRemoteTarget resolvePullTarget(Path root) {
+        CommandOutput branchOut = execGit(root, List.of("branch", "--show-current"), 4096, false, null);
+        if (branchOut.exitCode() != 0) {
+            throw new IllegalStateException("读取 Git 分支失败：" + firstError(branchOut));
         }
-        return null;
+        String branch = branchOut.stdout().trim();
+        if (branch.isEmpty()) {
+            throw new IllegalStateException("当前处于 detached HEAD，无法拉取分支");
+        }
+        CommandOutput upstreamOut = execGit(
+                root,
+                List.of("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
+                4096,
+                false,
+                null
+        );
+        if (upstreamOut.exitCode() == 0) {
+            String value = upstreamOut.stdout().trim();
+            int separator = value.indexOf('/');
+            if (separator > 0 && separator < value.length() - 1) {
+                return new GitRemoteTarget(value.substring(0, separator), value.substring(separator + 1), false);
+            }
+        }
+        return new GitRemoteTarget("origin", branch, false);
+    }
+
+    private GitRemoteTarget resolvePushTarget(Path root) {
+        CommandOutput branchOut = execGit(root, List.of("branch", "--show-current"), 4096, false, null);
+        if (branchOut.exitCode() != 0) {
+            throw new IllegalStateException("读取 Git 推送目标失败：" + firstError(branchOut));
+        }
+        String branch = branchOut.stdout().trim();
+        if (branch.isEmpty()) {
+            throw new IllegalStateException("当前处于 detached HEAD，无法推送分支");
+        }
+        CommandOutput upstreamOut = execGit(
+                root,
+                List.of("rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"),
+                4096,
+                false,
+                null
+        );
+        if (upstreamOut.exitCode() == 0) {
+            String value = upstreamOut.stdout().trim();
+            int separator = value.indexOf('/');
+            if (separator > 0) {
+                return new GitRemoteTarget(value.substring(0, separator), branch, false);
+            }
+        }
+        return new GitRemoteTarget("origin", branch, true);
     }
 
     private void assertVersion(Path root, String expectedHead, String expectedIndexTree) {

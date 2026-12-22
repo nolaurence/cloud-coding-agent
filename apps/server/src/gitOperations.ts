@@ -72,7 +72,7 @@ interface GitRunResult {
 
 export type GitRunner = (args: string[], options: GitRunOptions) => Promise<GitRunResult>;
 
-interface GitOperationDependencies {
+export interface GitOperationDependencies {
   getCredential?: (ownerId: string, provider: GitProvider) => GitCredential | null;
   runGit?: GitRunner;
   baseEnv?: NodeJS.ProcessEnv;
@@ -119,9 +119,9 @@ export function normalizeGitRemote(
     };
   }
 
-  const scpMatch = /^git@(github\.com|gitee\.com):(.+)$/.exec(value);
+  const scpMatch = /^git@(github\.com|gitee\.com):(.+)$/i.exec(value);
   if (scpMatch) {
-    const host = scpMatch[1]!;
+    const host = scpMatch[1]!.toLowerCase();
     const provider = providerForHost(host)!;
     return {
       provider,
@@ -582,14 +582,35 @@ export async function runAuthenticatedGit(
     const overrides = ["-c", `url.${remote.url}.insteadOf=${remoteUrl}`];
     if (args.action === "push") {
       if (args.setUpstream && !branch) throw new Error("设置上游分支时必须提供分支名称");
+      let effectiveBranch = branch;
+      let effectiveSetUpstream = Boolean(args.setUpstream);
+      if (!effectiveBranch) {
+        try {
+          await runGit(
+            ["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{upstream}"],
+            gitOptions(commandCwd, baseEnv),
+          );
+        } catch {
+          try {
+            const current = await runGit(["branch", "--show-current"], gitOptions(commandCwd, baseEnv));
+            const currentBranch = current.stdout.trim();
+            if (currentBranch) {
+              effectiveBranch = currentBranch;
+              effectiveSetUpstream = true;
+            }
+          } catch {
+            // fall back to bare git push
+          }
+        }
+      }
       command = [
         ...overrides,
         "push",
         ...(args.forceWithLease ? ["--force-with-lease"] : []),
-        ...(args.setUpstream ? ["--set-upstream"] : []),
+        ...(effectiveSetUpstream ? ["--set-upstream"] : []),
         "--no-verify",
         remoteName,
-        ...(branch ? [branch] : []),
+        ...(effectiveBranch ? [effectiveBranch] : []),
       ];
     } else if (args.action === "pull") {
       const strategy = args.strategy ?? "ff-only";
@@ -638,7 +659,10 @@ export async function runAuthenticatedGit(
   }
 }
 
-const TOOL_PARAMETERS = {
+export const AUTHENTICATED_GIT_TOOL_DESCRIPTION =
+  "在宿主工作区执行 Git。沙箱不同步 .git，run_code 改动的文件会回写宿主；提交与推送必须用本工具，不要在沙箱 git init/commit/bundle，也不要让用户在宿主终端导入 bundle。commit 提交当前工作区；push/fetch/pull/clone 使用绑定的 GitHub 或 Gitee 账号；工作区还不是仓库时用 init（需 repository）或 clone；会话里已有 .bundle 时用 import_bundle。不要索取或输出访问令牌。";
+
+export const AUTHENTICATED_GIT_TOOL_PARAMETERS = {
   type: "object",
   additionalProperties: false,
   required: ["action"],
@@ -676,9 +700,8 @@ const TOOL_PARAMETERS = {
 
 export function createAuthenticatedGitTool(ownerId: string | undefined, cwd: string): Tool<AuthenticatedGitArgs> {
   return defineTool<AuthenticatedGitArgs>("authenticated_git", {
-    description:
-      "在宿主工作区执行 Git。沙箱不同步 .git，run_code 改动的文件会回写宿主；提交与推送必须用本工具，不要在沙箱 git init/commit/bundle，也不要让用户在宿主终端导入 bundle。commit 提交当前工作区；push/fetch/pull/clone 使用绑定的 GitHub 或 Gitee 账号；工作区还不是仓库时用 init（需 repository）或 clone；会话里已有 .bundle 时用 import_bundle。不要索取或输出访问令牌。",
-    parameters: TOOL_PARAMETERS,
+    description: AUTHENTICATED_GIT_TOOL_DESCRIPTION,
+    parameters: AUTHENTICATED_GIT_TOOL_PARAMETERS,
     defer: "never",
     handler: async (args) => {
       if (!ownerId) throw new Error("旧会话没有关联用户,无法使用已绑定的代码托管账号");

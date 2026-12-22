@@ -65,6 +65,7 @@ import { McpAppModelContextStore } from "./mcpApps.js";
 import { usingDatabase } from "./db.js";
 import { readThreadEvents } from "./threadEvents.js";
 import { CCA_THREAD_SEARCH_MCP_SERVER_NAME } from "./threadSearchMcp.js";
+import { CCA_GIT_MCP_SERVER_NAME } from "./gitOperationsMcp.js";
 
 interface ThreadRuntime {
   threadId: string;
@@ -799,7 +800,12 @@ export class CopilotManager {
       includeSubAgentStreamingEvents: true,
       workingDirectory: project.path,
       onPermissionRequest: createWorkspacePermissionHandler(
-        new Set([...Object.keys(mcpServers), CCA_UI_MCP_SERVER_NAME, CCA_THREAD_SEARCH_MCP_SERVER_NAME]),
+        new Set([
+          ...Object.keys(mcpServers),
+          CCA_UI_MCP_SERVER_NAME,
+          CCA_THREAD_SEARCH_MCP_SERVER_NAME,
+          CCA_GIT_MCP_SERVER_NAME,
+        ]),
       ),
       enableConfigDiscovery: false,
       requestExtensions: false,

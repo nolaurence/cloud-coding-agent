@@ -15,6 +15,7 @@ public interface AgentSession extends AutoCloseable {
 
     record SessionStartOptions(
             String threadId,
+            String ownerUserId,
             String runtime,
             String cwd,
             SettingsModels.ModelProviderConfig provider,

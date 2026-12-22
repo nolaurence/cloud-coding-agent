@@ -463,3 +463,102 @@ test("import_bundle rejects paths outside the workspace", async (t) => {
     /项目目录内/,
   );
 });
+
+test("push auto-sets upstream when branch is omitted and no upstream is configured", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cca-git-auto-upstream-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await initRepo(root);
+  const calls: string[][] = [];
+  const runGit: GitRunner = async (args) => {
+    calls.push(args);
+    if (args[0] === "remote") return { stdout: "git@GitHub.com:acme/widgets.git\n", stderr: "" };
+    if (args[0] === "rev-parse") throw Object.assign(new Error("no upstream"), { stderr: "fatal: no upstream" });
+    if (args[0] === "branch") return { stdout: "feat/new-branch\n", stderr: "" };
+    return { stdout: "pushed", stderr: "" };
+  };
+
+  const result = await runAuthenticatedGit(
+    "alice",
+    root,
+    { action: "push" },
+    {
+      runGit,
+      getCredential: () => ({ username: "alice", token: "ghp_test_token" }),
+    },
+  );
+  assert.equal(result, "pushed");
+  assert.deepEqual(calls.at(-1), [
+    "-c",
+    "url.https://github.com/acme/widgets.git.insteadOf=git@GitHub.com:acme/widgets.git",
+    "push",
+    "--set-upstream",
+    "--no-verify",
+    "origin",
+    "feat/new-branch",
+  ]);
+});
+
+test("cca_git MCP server requires auth, lists authenticated_git, and executes push with bound PAT", async (t) => {
+  const { startAuthenticatedGitMcpServer } = await import("./gitOperationsMcp.js");
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cca-git-mcp-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await initRepo(root);
+
+  const calls: Array<{ args: string[]; env: NodeJS.ProcessEnv }> = [];
+  const mcp = await startAuthenticatedGitMcpServer({
+    ownerId: "alice",
+    cwd: root,
+    deps: {
+      getCredential: () => ({ username: "alice", token: "ghp_mcp_secret" }),
+      runGit: async (args, options) => {
+        calls.push({ args, env: options.env });
+        if (args[0] === "remote") return { stdout: "git@github.com:acme/widgets.git\n", stderr: "" };
+        return { stdout: "Everything up-to-date", stderr: "" };
+      },
+    },
+  });
+  t.after(() => mcp.close());
+
+  const unauth = await fetch(mcp.url, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list" }),
+  });
+  assert.equal(unauth.status, 401);
+
+  const listRes = await fetch(mcp.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${mcp.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list" }),
+  });
+  assert.equal(listRes.status, 200);
+  const listJson = (await listRes.json()) as { result: { tools: Array<{ name: string }> } };
+  assert.equal(listJson.result.tools[0]?.name, "authenticated_git");
+
+  const callRes = await fetch(mcp.url, {
+    method: "POST",
+    headers: {
+      authorization: `Bearer ${mcp.token}`,
+      "content-type": "application/json",
+    },
+    body: JSON.stringify({
+      jsonrpc: "2.0",
+      id: 3,
+      method: "tools/call",
+      params: {
+        name: "authenticated_git",
+        arguments: { action: "push", branch: "main" },
+      },
+    }),
+  });
+  assert.equal(callRes.status, 200);
+  const callJson = (await callRes.json()) as {
+    result: { isError: boolean; content: Array<{ text: string }> };
+  };
+  assert.equal(callJson.result.isError, false);
+  assert.equal(callJson.result.content[0]?.text, "Everything up-to-date");
+  assert.match(calls.at(-1)?.env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /);
+});

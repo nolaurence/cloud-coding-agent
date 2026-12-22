@@ -42,6 +42,11 @@ import {
   startThreadSearchMcpServer,
   type ThreadSearchMcpServerHandle,
 } from "../threadSearchMcp.js";
+import {
+  CCA_GIT_MCP_SERVER_NAME,
+  startAuthenticatedGitMcpServer,
+  type AuthenticatedGitMcpServerHandle,
+} from "../gitOperationsMcp.js";
 import { McpAppsClientPool, snapshotMcpAppDocumentAsync } from "../mcpApps.js";
 import { usingDatabase } from "../db.js";
 import { COPILOT_HOME, DATA_DIR } from "../env.js";
@@ -172,6 +177,7 @@ export class DshSession implements AgentSession {
   private sandboxServer: Awaited<ReturnType<typeof startDockerSandboxServer>>;
   private htmlRenderServer: HtmlRenderMcpServerHandle | undefined;
   private threadSearchServer: ThreadSearchMcpServerHandle | undefined;
+  private authenticatedGitServer: AuthenticatedGitMcpServerHandle | undefined;
   readonly mcpApps: McpAppsClientPool;
   private mcpCallInfo = new Map<string, { server: string; tool: string }>();
   private listeners = new Set<(event: SessionEvent) => void>();
@@ -811,22 +817,25 @@ export class DshSession implements AgentSession {
       try {
         try { await this.mcpApps.close(); }
         finally {
-          try { await this.threadSearchServer?.close(); }
+          try { await this.authenticatedGitServer?.close(); }
           finally {
-            try { await this.htmlRenderServer?.close(); }
+            try { await this.threadSearchServer?.close(); }
             finally {
-              try { await this.sandboxServer?.close(); }
+              try { await this.htmlRenderServer?.close(); }
               finally {
-                let canCleanTemp = false;
-                try {
-                  await this.eventStore.flush();
-                  if (this.ephemeralHome) {
-                    await this.persistNativeState();
-                    canCleanTemp = this.nativePersisted;
-                  }
-                } finally {
-                  if (this.ephemeralHome && canCleanTemp) {
-                    cleanupRuntimeTempHome(this.home);
+                try { await this.sandboxServer?.close(); }
+                finally {
+                  let canCleanTemp = false;
+                  try {
+                    await this.eventStore.flush();
+                    if (this.ephemeralHome) {
+                      await this.persistNativeState();
+                      canCleanTemp = this.nativePersisted;
+                    }
+                  } finally {
+                    if (this.ephemeralHome && canCleanTemp) {
+                      cleanupRuntimeTempHome(this.home);
+                    }
                   }
                 }
               }

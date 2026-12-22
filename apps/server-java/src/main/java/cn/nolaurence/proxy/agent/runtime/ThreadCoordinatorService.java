@@ -492,8 +492,12 @@ public class ThreadCoordinatorService {
                         .findFirst()
                         .orElse(null);
             }
+            String ownerUserId = (thread.getUserId() != null && !thread.getUserId().isBlank())
+                    ? thread.getUserId()
+                    : project.ownerId();
             AgentSession.SessionStartOptions opts = new AgentSession.SessionStartOptions(
                     thread.getId(),
+                    ownerUserId,
                     thread.getRuntime() != null ? thread.getRuntime() : ProtocolUtils.DEFAULT_AGENT_RUNTIME,
                     project.path(),
                     provider,
