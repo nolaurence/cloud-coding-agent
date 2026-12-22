@@ -22,10 +22,14 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.function.BiConsumer;
 
 /**
@@ -37,6 +41,7 @@ public class ThreadCoordinatorService {
     private static final Logger log = LoggerFactory.getLogger(ThreadCoordinatorService.class);
     private static final long ARCHIVE_RETENTION_MS = 30L * 24 * 60 * 60 * 1000;
     private static final int THREAD_TITLE_MAX_LEN = 80;
+    private static final int MAX_QUEUED_TURNS = 20;
 
     private final AppStoreService store;
     private final ThreadEventStoreService eventStore;
@@ -51,10 +56,36 @@ public class ThreadCoordinatorService {
     private final Map<String, AgentSession> activeSessions = new ConcurrentHashMap<>();
     private final Map<String, PendingApproval> pendingPermissions = new ConcurrentHashMap<>();
     private final Map<String, LiveTurnState> liveTurns = new ConcurrentHashMap<>();
+    private final Map<String, List<QueuedEntry>> threadQueues = new ConcurrentHashMap<>();
+    private final Map<String, Object> threadControlLocks = new ConcurrentHashMap<>();
+    private final Set<String> suppressedAutoDrainThreads = ConcurrentHashMap.newKeySet();
+    private final ExecutorService queueDrainExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "cca-turn-queue-drain");
+        t.setDaemon(true);
+        return t;
+    });
     private final List<BiConsumer<String, Map<String, Object>>> eventListeners = new CopyOnWriteArrayList<>();
     private final List<Runnable> shellChangeListeners = new CopyOnWriteArrayList<>();
 
     private record PendingApproval(RuntimeModels.PermissionRequest request, CompletableFuture<String> future) {
+    }
+
+    private record QueuedEntry(
+            String id,
+            String text,
+            List<RuntimeModels.TurnAttachment> attachments,
+            String authorId,
+            long createdAt
+    ) {
+        RuntimeModels.QueuedTurnItem toPublic() {
+            return new RuntimeModels.QueuedTurnItem(
+                    id,
+                    text,
+                    attachments == null || attachments.isEmpty() ? null : List.copyOf(attachments),
+                    authorId,
+                    createdAt
+            );
+        }
     }
 
     private static final class LiveTurnState {
@@ -208,6 +239,9 @@ public class ThreadCoordinatorService {
         }
         pendingPermissions.remove(threadId);
         liveTurns.remove(threadId);
+        threadQueues.remove(threadId);
+        suppressedAutoDrainThreads.remove(threadId);
+        threadControlLocks.remove(threadId);
         browserPoolService.stopThread(threadId);
         eventStore.deleteEvents(threadId);
         snapshotService.deleteState(threadId);
@@ -217,26 +251,237 @@ public class ThreadCoordinatorService {
     }
 
     public void startTurn(WorkspaceModels.ThreadMeta thread, String actorUsername, RuntimeModels.TurnInput input) {
+        startTurn(thread, actorUsername, input, null);
+    }
+
+    public void startTurn(WorkspaceModels.ThreadMeta thread, String actorUsername, RuntimeModels.TurnInput input, String mode) {
         if (thread.isArchived()) {
             throw new IllegalArgumentException("会话已归档,请先在“设置 > 归档对话”中恢复");
-        }
-        if (isRunning(thread.getId())) {
-            throw new IllegalStateException("当前会话正在运行中，请等待完成或先中断");
         }
         WorkspaceModels.Project project = store.findProject(thread.getProjectId())
                 .orElseThrow(() -> new IllegalArgumentException("工作区不存在"));
 
-        // 附件校验与落盘进工作区 .uploads/，并构造传给引擎的工作区内路径输入
+        synchronized (controlLock(thread.getId())) {
+            if (isRunning(thread.getId())) {
+                if ("steer".equalsIgnoreCase(mode)) {
+                    steerTurnLocked(thread, project, actorUsername, input, null);
+                    return;
+                }
+                enqueueTurnLocked(thread.getId(), actorUsername, input);
+                return;
+            }
+            launchTurnLocked(thread, project, actorUsername, input);
+        }
+    }
+
+    public void steerTurn(
+            WorkspaceModels.ThreadMeta thread,
+            String actorUsername,
+            RuntimeModels.TurnInput input,
+            String queueItemId
+    ) {
+        if (thread.isArchived()) {
+            throw new IllegalArgumentException("会话已归档,请先在“设置 > 归档对话”中恢复");
+        }
+        WorkspaceModels.Project project = store.findProject(thread.getProjectId())
+                .orElseThrow(() -> new IllegalArgumentException("工作区不存在"));
+
+        synchronized (controlLock(thread.getId())) {
+            steerTurnLocked(thread, project, actorUsername, input, queueItemId);
+        }
+    }
+
+    public void removeQueuedTurn(String threadId, String itemId) {
+        List<RuntimeModels.QueuedTurnItem> updated;
+        synchronized (controlLock(threadId)) {
+            List<QueuedEntry> queue = threadQueues.get(threadId);
+            if (queue == null || queue.isEmpty()) {
+                return;
+            }
+            if (itemId == null || itemId.isBlank()) {
+                queue.clear();
+            } else {
+                queue.removeIf(item -> itemId.equals(item.id()));
+            }
+            if (queue.isEmpty()) {
+                threadQueues.remove(threadId);
+            }
+            updated = snapshotQueueLocked(threadId);
+        }
+        emitThreadEvent(threadId, Map.of("kind", "queue.update", "items", updated));
+    }
+
+    public List<RuntimeModels.QueuedTurnItem> getQueuedTurns(String threadId) {
+        synchronized (controlLock(threadId)) {
+            return snapshotQueueLocked(threadId);
+        }
+    }
+
+    private Object controlLock(String threadId) {
+        return threadControlLocks.computeIfAbsent(threadId, k -> new Object());
+    }
+
+    private List<RuntimeModels.QueuedTurnItem> snapshotQueueLocked(String threadId) {
+        List<QueuedEntry> queue = threadQueues.get(threadId);
+        if (queue == null || queue.isEmpty()) {
+            return List.of();
+        }
+        List<RuntimeModels.QueuedTurnItem> out = new ArrayList<>(queue.size());
+        for (QueuedEntry entry : queue) {
+            out.add(entry.toPublic());
+        }
+        return out;
+    }
+
+    private static boolean hasTurnContent(RuntimeModels.TurnInput input) {
+        if (input == null) {
+            return false;
+        }
+        boolean hasText = input.text() != null && !input.text().trim().isEmpty();
+        boolean hasAttachments = input.attachments() != null && !input.attachments().isEmpty();
+        return hasText || hasAttachments;
+    }
+
+    private void enqueueTurnLocked(String threadId, String actorUsername, RuntimeModels.TurnInput input) {
+        if (!hasTurnContent(input)) {
+            throw new IllegalArgumentException("请输入要发送的消息");
+        }
+        List<QueuedEntry> queue = threadQueues.computeIfAbsent(threadId, k -> new ArrayList<>());
+        if (queue.size() >= MAX_QUEUED_TURNS) {
+            throw new IllegalStateException("待发送队列已满（最多 " + MAX_QUEUED_TURNS + " 条）");
+        }
+        List<RuntimeModels.TurnAttachment> rawAttachments = input.attachments() != null && !input.attachments().isEmpty()
+                ? List.copyOf(input.attachments())
+                : null;
+        queue.add(new QueuedEntry(
+                UUID.randomUUID().toString(),
+                input.text() != null ? input.text() : "",
+                rawAttachments,
+                actorUsername,
+                System.currentTimeMillis()
+        ));
+        emitThreadEvent(threadId, Map.of("kind", "queue.update", "items", snapshotQueueLocked(threadId)));
+    }
+
+    private void steerTurnLocked(
+            WorkspaceModels.ThreadMeta thread,
+            WorkspaceModels.Project project,
+            String actorUsername,
+            RuntimeModels.TurnInput input,
+            String queueItemId
+    ) {
+        String threadId = thread.getId();
+        RuntimeModels.TurnInput resolvedInput = input;
+        String effectiveActor = actorUsername;
+        boolean queueChanged = false;
+
+        if (queueItemId != null && !queueItemId.isBlank()) {
+            List<QueuedEntry> queue = threadQueues.get(threadId);
+            QueuedEntry matched = null;
+            if (queue != null) {
+                for (int i = 0; i < queue.size(); i++) {
+                    if (queueItemId.equals(queue.get(i).id())) {
+                        matched = queue.remove(i);
+                        break;
+                    }
+                }
+                if (queue.isEmpty()) {
+                    threadQueues.remove(threadId);
+                }
+            }
+            if (matched == null) {
+                throw new IllegalArgumentException("待发送消息不存在或已发送");
+            }
+            resolvedInput = new RuntimeModels.TurnInput(matched.text(), matched.attachments());
+            if (matched.authorId() != null && !matched.authorId().isBlank()) {
+                effectiveActor = matched.authorId();
+            }
+            queueChanged = true;
+        } else if (!hasTurnContent(resolvedInput)) {
+            List<QueuedEntry> queue = threadQueues.remove(threadId);
+            if (queue == null || queue.isEmpty()) {
+                throw new IllegalArgumentException("请输入要发送的消息");
+            }
+            StringBuilder combinedText = new StringBuilder();
+            List<RuntimeModels.TurnAttachment> combinedAttachments = new ArrayList<>();
+            for (QueuedEntry item : queue) {
+                if (item.text() != null && !item.text().isBlank()) {
+                    if (!combinedText.isEmpty()) {
+                        combinedText.append('\n');
+                    }
+                    combinedText.append(item.text().trim());
+                }
+                if (item.attachments() != null) {
+                    combinedAttachments.addAll(item.attachments());
+                }
+                if (item.authorId() != null && !item.authorId().isBlank()) {
+                    effectiveActor = item.authorId();
+                }
+            }
+            resolvedInput = new RuntimeModels.TurnInput(
+                    combinedText.toString(),
+                    combinedAttachments.isEmpty() ? null : combinedAttachments
+            );
+            queueChanged = true;
+        }
+
+        if (queueChanged) {
+            emitThreadEvent(threadId, Map.of("kind", "queue.update", "items", snapshotQueueLocked(threadId)));
+        }
+
+        if (!isRunning(threadId)) {
+            launchTurnLocked(thread, project, effectiveActor, resolvedInput);
+            return;
+        }
+
+        AgentSession session = activeSessions.get(threadId);
+        if (session != null && session.isRunning() && session.supportsNativeSteer()) {
+            PreparedTurnAttachments prepared = prepareTurnAttachments(effectiveActor, project.path(), resolvedInput);
+            RuntimeModels.TurnInput engineInput = new RuntimeModels.TurnInput(
+                    resolvedInput.text(),
+                    prepared.resolvedAttachments().isEmpty() ? null : prepared.resolvedAttachments()
+            );
+            try {
+                session.steerTurn(engineInput).get(10, TimeUnit.SECONDS);
+                LiveTurnState live = liveTurns.get(threadId);
+                String activeTurnId = live != null ? live.turnId : UUID.randomUUID().toString();
+                recordUserMessage(thread, effectiveActor, resolvedInput.text(), prepared.msgAttachments(), activeTurnId, System.currentTimeMillis());
+                return;
+            } catch (Exception ex) {
+                log.info("Native steer failed for thread {}, falling back to interrupt+start: {}", threadId, ex.getMessage());
+                if (!isRunning(threadId)) {
+                    launchTurnLocked(thread, project, effectiveActor, resolvedInput);
+                    return;
+                }
+            }
+        }
+
+        // DSH 或原生 steer 回退路径：先平滑中断当前回合（保留会话持久化历史），再立刻以新引导消息续跑
+        interruptTurnInternal(threadId, true);
+        launchTurnLocked(thread, project, effectiveActor, resolvedInput);
+    }
+
+    private record PreparedTurnAttachments(
+            List<WorkspaceModels.MessageAttachment> msgAttachments,
+            List<RuntimeModels.TurnAttachment> resolvedAttachments
+    ) {
+    }
+
+    private PreparedTurnAttachments prepareTurnAttachments(
+            String actorUsername,
+            String projectPath,
+            RuntimeModels.TurnInput input
+    ) {
         List<WorkspaceModels.MessageAttachment> msgAttachments = new ArrayList<>();
         List<RuntimeModels.TurnAttachment> resolvedAttachments = new ArrayList<>();
-        if (input.attachments() != null) {
+        if (input != null && input.attachments() != null) {
             for (RuntimeModels.TurnAttachment att : input.attachments()) {
                 if (att == null) {
                     continue;
                 }
                 if (att.fileId() != null && !att.fileId().isBlank()) {
                     java.nio.file.Path target = uploadService.materializeFileIntoWorkspace(
-                            actorUsername, project.path(), att.fileId(), att.displayName()
+                            actorUsername, projectPath, att.fileId(), att.displayName()
                     );
                     String display = att.displayName() != null && !att.displayName().isBlank() ? att.displayName() : att.fileId();
                     msgAttachments.add(new WorkspaceModels.MessageAttachment(
@@ -255,25 +500,29 @@ public class ThreadCoordinatorService {
                             imagePath.toAbsolutePath().toString(), display, att.imageId(), null
                     ));
                 } else if (att.path() != null && !att.path().isBlank()) {
-                    java.nio.file.Path workspaceFile = uploadService.resolveWorkspaceAttachmentPath(project.path(), att.path());
+                    java.nio.file.Path workspaceFile = uploadService.resolveWorkspaceAttachmentPath(projectPath, att.path());
                     resolvedAttachments.add(new RuntimeModels.TurnAttachment(
                             workspaceFile.toAbsolutePath().toString(), att.displayName(), null, null
                     ));
                 }
             }
         }
-        RuntimeModels.TurnInput engineInput = new RuntimeModels.TurnInput(
-                input.text(),
-                resolvedAttachments.isEmpty() ? null : resolvedAttachments
-        );
+        return new PreparedTurnAttachments(msgAttachments, resolvedAttachments);
+    }
 
-        String turnId = UUID.randomUUID().toString();
-        long now = System.currentTimeMillis();
+    private RuntimeModels.ChatMessage recordUserMessage(
+            WorkspaceModels.ThreadMeta thread,
+            String actorUsername,
+            String rawText,
+            List<WorkspaceModels.MessageAttachment> msgAttachments,
+            String turnId,
+            long now
+    ) {
         String userMsgId = UUID.randomUUID().toString();
         RuntimeModels.ChatMessage userMessage = new RuntimeModels.ChatMessage(
                 userMsgId,
                 "user",
-                input.text() != null ? input.text() : "",
+                rawText != null ? rawText : "",
                 actorUsername,
                 msgAttachments.isEmpty() ? null : msgAttachments,
                 null,
@@ -282,8 +531,8 @@ public class ThreadCoordinatorService {
                 now
         );
 
-        if ("新会话".equals(thread.getTitle()) && input.text() != null && !input.text().isBlank()) {
-            String autoTitle = input.text().replaceAll("\\s+", " ").trim();
+        if ("新会话".equals(thread.getTitle()) && rawText != null && !rawText.isBlank()) {
+            String autoTitle = rawText.replaceAll("\\s+", " ").trim();
             if (autoTitle.length() > 40) {
                 autoTitle = autoTitle.substring(0, 40);
             }
@@ -316,9 +565,29 @@ public class ThreadCoordinatorService {
             persistedUserData.put("attachments", msgAttachments);
         }
         eventStore.appendEvent(thread.getId(), userMsgId, "user.message", persistedUserData);
+        emitThreadEvent(thread.getId(), Map.of("kind", "user.message", "message", userMessage));
+        return userMessage;
+    }
+
+    private void launchTurnLocked(
+            WorkspaceModels.ThreadMeta thread,
+            WorkspaceModels.Project project,
+            String actorUsername,
+            RuntimeModels.TurnInput input
+    ) {
+        suppressedAutoDrainThreads.remove(thread.getId());
+        PreparedTurnAttachments prepared = prepareTurnAttachments(actorUsername, project.path(), input);
+        RuntimeModels.TurnInput engineInput = new RuntimeModels.TurnInput(
+                input.text(),
+                prepared.resolvedAttachments().isEmpty() ? null : prepared.resolvedAttachments()
+        );
+
+        String turnId = UUID.randomUUID().toString();
+        long now = System.currentTimeMillis();
+
         liveTurns.put(thread.getId(), new LiveTurnState(turnId, now));
         emitThreadEvent(thread.getId(), Map.of("kind", "turn.start", "turnId", turnId, "startedAt", now));
-        emitThreadEvent(thread.getId(), Map.of("kind", "user.message", "message", userMessage));
+        recordUserMessage(thread, actorUsername, input.text(), prepared.msgAttachments(), turnId, now);
         notifyShellChanged();
 
         AgentSession session;
@@ -326,6 +595,7 @@ public class ThreadCoordinatorService {
             session = ensureActiveSession(thread, project);
         } catch (Exception ex) {
             liveTurns.remove(thread.getId());
+            suppressedAutoDrainThreads.add(thread.getId());
             String errMsg = ex.getMessage() != null && !ex.getMessage().isBlank() ? ex.getMessage() : "启动对话引擎失败";
             eventStore.appendEvent(thread.getId(), "session.error", Map.of("message", errMsg));
             eventStore.appendEvent(thread.getId(), "session.idle", Map.of("aborted", false));
@@ -337,6 +607,7 @@ public class ThreadCoordinatorService {
         session.sendTurn(turnId, engineInput).whenComplete((res, err) -> {
             if (err != null) {
                 liveTurns.remove(thread.getId());
+                suppressedAutoDrainThreads.add(thread.getId());
                 Throwable cause = err;
                 while (cause.getCause() != null && (cause instanceof java.util.concurrent.CompletionException
                         || cause instanceof java.util.concurrent.ExecutionException)) {
@@ -353,9 +624,22 @@ public class ThreadCoordinatorService {
     }
 
     public void interruptTurn(String threadId) {
+        synchronized (controlLock(threadId)) {
+            interruptTurnInternal(threadId, true);
+        }
+    }
+
+    private void interruptTurnInternal(String threadId, boolean suppressAutoDrain) {
+        if (suppressAutoDrain) {
+            suppressedAutoDrainThreads.add(threadId);
+        }
         AgentSession session = activeSessions.get(threadId);
         if (session != null) {
-            session.interrupt();
+            try {
+                session.interrupt().get(5, TimeUnit.SECONDS);
+            } catch (Exception ex) {
+                log.debug("Interrupt wait finished with {} for thread {}", ex.getMessage(), threadId);
+            }
         }
         PendingApproval pending = pendingPermissions.remove(threadId);
         if (pending != null) {
@@ -454,6 +738,10 @@ public class ThreadCoordinatorService {
         if (pending != null) {
             snap.put("pendingPermission", pending.request());
         }
+        List<RuntimeModels.QueuedTurnItem> queued = getQueuedTurns(threadId);
+        if (!queued.isEmpty()) {
+            snap.put("queuedMessages", queued);
+        }
         return snap;
     }
 
@@ -471,6 +759,7 @@ public class ThreadCoordinatorService {
 
     @PreDestroy
     public void shutdown() {
+        queueDrainExecutor.shutdownNow();
         for (AgentSession session : activeSessions.values()) {
             try {
                 session.close();
@@ -616,6 +905,7 @@ public class ThreadCoordinatorService {
                 }
             }
             case "error" -> {
+                suppressedAutoDrainThreads.add(threadId);
                 Object msgObj = event.get("message");
                 eventStore.appendEvent(threadId, "session.error", Map.of("message", msgObj != null ? String.valueOf(msgObj) : "执行失败"));
             }
@@ -629,6 +919,51 @@ public class ThreadCoordinatorService {
             }
         }
         emitThreadEvent(threadId, event);
+        if ("turn.end".equals(kind)) {
+            boolean suppressed = suppressedAutoDrainThreads.remove(threadId);
+            if (!suppressed) {
+                scheduleDrainNextQueuedTurn(threadId);
+            }
+        }
+    }
+
+    private void scheduleDrainNextQueuedTurn(String threadId) {
+        List<QueuedEntry> queue = threadQueues.get(threadId);
+        if (queue == null || queue.isEmpty()) {
+            return;
+        }
+        queueDrainExecutor.submit(() -> {
+            synchronized (controlLock(threadId)) {
+                if (isRunning(threadId)) {
+                    return;
+                }
+                List<QueuedEntry> currentQueue = threadQueues.get(threadId);
+                if (currentQueue == null || currentQueue.isEmpty()) {
+                    return;
+                }
+                WorkspaceModels.ThreadMeta thread = store.findThread(threadId).orElse(null);
+                if (thread == null || thread.isArchived()) {
+                    return;
+                }
+                WorkspaceModels.Project project = store.findProject(thread.getProjectId()).orElse(null);
+                if (project == null) {
+                    return;
+                }
+                QueuedEntry next = currentQueue.remove(0);
+                if (currentQueue.isEmpty()) {
+                    threadQueues.remove(threadId);
+                }
+                emitThreadEvent(threadId, Map.of("kind", "queue.update", "items", snapshotQueueLocked(threadId)));
+                try {
+                    String actor = (next.authorId() != null && !next.authorId().isBlank())
+                            ? next.authorId()
+                            : thread.getUserId();
+                    launchTurnLocked(thread, project, actor, new RuntimeModels.TurnInput(next.text(), next.attachments()));
+                } catch (Exception ex) {
+                    log.warn("Failed to auto-drain queued turn for thread {}: {}", threadId, ex.getMessage());
+                }
+            }
+        });
     }
 
     private Object parseArgsOrRaw(String args) {

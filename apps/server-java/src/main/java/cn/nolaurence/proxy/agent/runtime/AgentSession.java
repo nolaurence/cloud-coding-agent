@@ -36,6 +36,14 @@ public interface AgentSession extends AutoCloseable {
 
     CompletableFuture<Void> sendTurn(String turnId, RuntimeModels.TurnInput input);
 
+    default boolean supportsNativeSteer() {
+        return false;
+    }
+
+    default CompletableFuture<Void> steerTurn(RuntimeModels.TurnInput input) {
+        return CompletableFuture.failedFuture(new UnsupportedOperationException("当前引擎不支持原生实时插话"));
+    }
+
     CompletableFuture<Void> interrupt();
 
     CompletableFuture<RuntimeModels.ContextCompactionResult> compact();

@@ -39,6 +39,8 @@ public class ThreadWsHandler implements WsCommandHandler {
             "thread.trajectory.load",
             "runtime.resources",
             "turn.start",
+            "turn.steer",
+            "turn.queue.remove",
             "turn.interrupt",
             "thread.compact",
             "permission.respond",
@@ -209,7 +211,18 @@ public class ThreadWsHandler implements WsCommandHandler {
             case "turn.start" -> {
                 WorkspaceModels.ThreadMeta thread = requireWritableThread(username, msg.path("threadId").asText(""));
                 RuntimeModels.TurnInput input = objectMapper.treeToValue(msg, RuntimeModels.TurnInput.class);
-                coordinator.startTurn(thread, username, input);
+                coordinator.startTurn(thread, username, input, textOrNull(msg, "mode"));
+                yield null;
+            }
+            case "turn.steer" -> {
+                WorkspaceModels.ThreadMeta thread = requireWritableThread(username, msg.path("threadId").asText(""));
+                RuntimeModels.TurnInput input = objectMapper.treeToValue(msg, RuntimeModels.TurnInput.class);
+                coordinator.steerTurn(thread, username, input, textOrNull(msg, "queueItemId"));
+                yield null;
+            }
+            case "turn.queue.remove" -> {
+                WorkspaceModels.ThreadMeta thread = requireWritableThread(username, msg.path("threadId").asText(""));
+                coordinator.removeQueuedTurn(thread.getId(), textOrNull(msg, "itemId"));
                 yield null;
             }
             case "turn.interrupt" -> {

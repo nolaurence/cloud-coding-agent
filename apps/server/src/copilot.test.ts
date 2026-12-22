@@ -463,7 +463,8 @@ test("keeps a request running across assistant tool turns until session.idle", a
 
   await manager.sendMessage(threadId, "修改文件");
   assert.equal(manager.isRunning(threadId), true);
-  await assert.rejects(manager.sendMessage(threadId, "重复消息"), /仍在运行/);
+  await manager.sendMessage(threadId, "补充测试");
+  assert.equal(session.sent.length, 1);
 
   session.emit(sessionEvent("assistant.turn_start", { turnId: "0" }));
   session.emit(
@@ -489,10 +490,17 @@ test("keeps a request running across assistant tool turns until session.idle", a
   );
   session.emit(sessionEvent("session.idle", {}));
 
-  assert.equal(manager.isRunning(threadId), false);
   assert.equal(emitted.filter((event) => event.kind === "turn.end").length, 1);
   const toolComplete = emitted.find((event) => event.kind === "tool.complete");
   assert.equal(toolComplete?.kind === "tool.complete" ? toolComplete.activity.result : undefined, "updated src/index.ts");
+
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(session.sent.length, 2);
+  assert.equal((session.sent[1] as { prompt?: string })?.prompt, "补充测试");
+  assert.equal(manager.isRunning(threadId), true);
+
+  session.emit(sessionEvent("session.idle", {}));
+  assert.equal(manager.isRunning(threadId), false);
 });
 
 test("streams SDK subagent work without flattening child tools into the parent", async (t) => {
@@ -2135,3 +2143,139 @@ test("refuses to fork a running thread and cleans up if the engine copy fails", 
   assert.equal(client.deletedSessionIds.length, 1);
   assert.deepEqual(store.threads.map((thread) => thread.id), before);
 });
+
+test("queues messages while running, exposes them in snapshot, supports removal, and pauses auto-drain on interrupt", async (t) => {
+  const threadId = randomUUID();
+  setupStore(t, threadId);
+  const session = new FakeSession();
+  const client = new FakeClient(session);
+  const manager = new CopilotManager(() => client as unknown as CopilotClient);
+  const emitted: ThreadEvent[] = [];
+  manager.onThreadEvent((_id, event) => emitted.push(event));
+  t.after(() => manager.shutdown());
+
+  await manager.sendMessage(threadId, "第一条任务");
+  await manager.sendMessage(threadId, "排队任务 A");
+  await manager.sendMessage(threadId, "排队任务 B");
+
+  const snap1 = await manager.subscribe(threadId);
+  assert.equal(snap1.kind, "snapshot");
+  if (snap1.kind !== "snapshot") return;
+  assert.equal(snap1.queuedMessages?.length, 2);
+  assert.deepEqual(
+    snap1.queuedMessages?.map((item) => item.text),
+    ["排队任务 A", "排队任务 B"],
+  );
+
+  const firstQueuedId = snap1.queuedMessages![0]!.id;
+  manager.removeQueuedMessage(threadId, firstQueuedId);
+  const snap2 = await manager.subscribe(threadId);
+  assert.equal(snap2.kind, "snapshot");
+  if (snap2.kind !== "snapshot") return;
+  assert.deepEqual(
+    snap2.queuedMessages?.map((item) => item.text),
+    ["排队任务 B"],
+  );
+
+  // 手动停止应暂停自动消费队列，保留剩余排队消息由用户决定
+  await manager.interrupt(threadId);
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(manager.isRunning(threadId), false);
+  assert.equal(session.sent.length, 1);
+  const snap3 = await manager.subscribe(threadId);
+  assert.equal(snap3.kind, "snapshot");
+  if (snap3.kind !== "snapshot") return;
+  assert.deepEqual(
+    snap3.queuedMessages?.map((item) => item.text),
+    ["排队任务 B"],
+  );
+
+  // 暂停后点击立即发送（steerMessage 无文本）应直接发出剩余排队消息
+  await manager.steerMessage(threadId);
+  assert.equal(session.sent.length, 2);
+  assert.equal((session.sent[1] as { prompt?: string })?.prompt, "排队任务 B");
+  assert.equal(manager.isRunning(threadId), true);
+  session.emit(sessionEvent("session.idle", {}));
+  assert.equal(manager.isRunning(threadId), false);
+});
+
+test("uses native session.steer when available (Codex) without aborting the active turn", async (t) => {
+  const threadId = randomUUID();
+  setupStore(t, threadId);
+  class SteerableFakeSession extends FakeSession {
+    readonly steered: unknown[] = [];
+    async steer(options: unknown) {
+      this.steered.push(options);
+      this.emit(
+        sessionEvent("user.message", {
+          content: (options as { prompt?: string })?.prompt ?? "",
+        }),
+      );
+      return `steer-${this.steered.length}`;
+    }
+  }
+  const session = new SteerableFakeSession();
+  const client = new FakeClient(session);
+  const manager = new CopilotManager(() => client as unknown as CopilotClient);
+  t.after(() => manager.shutdown());
+
+  await manager.sendMessage(threadId, "初始任务");
+  assert.equal(manager.isRunning(threadId), true);
+
+  await manager.steerMessage(threadId, { text: "改用更简单的实现" });
+  assert.equal(session.abortCalls, 0);
+  assert.equal(session.sent.length, 1);
+  assert.equal(session.steered.length, 1);
+  assert.equal((session.steered[0] as { prompt?: string })?.prompt, "改用更简单的实现");
+  assert.equal(manager.isRunning(threadId), true);
+
+  session.emit(sessionEvent("session.idle", {}));
+  assert.equal(manager.isRunning(threadId), false);
+});
+
+test("falls back to abort + send when engine has no native steer (DSH) and supports steering a specific queued item", async (t) => {
+  const threadId = randomUUID();
+  setupStore(t, threadId);
+  store.threads[0]!.runtime = "dsh";
+  const dshSession = new FakeSession();
+  const dshClient = new FakeClient(dshSession);
+  const manager = new CopilotManager(
+    () => new FakeClient() as unknown as CopilotClient,
+    () => dshClient as unknown as CopilotClient,
+  );
+  t.after(() => manager.shutdown());
+
+  await manager.sendMessage(threadId, "分析仓库");
+  await manager.sendMessage(threadId, "排队一");
+  await manager.sendMessage(threadId, "排队二");
+
+  const snap = await manager.subscribe(threadId);
+  assert.equal(snap.kind, "snapshot");
+  if (snap.kind !== "snapshot") return;
+  const secondId = snap.queuedMessages![1]!.id;
+
+  // 插话指定队列中的第二条：应中断当前任务并立刻发送第二条，保留第一条在队列中
+  await manager.steerMessage(threadId, { queueItemId: secondId });
+  assert.equal(dshSession.abortCalls, 1);
+  assert.equal(dshSession.sent.length, 2);
+  assert.equal((dshSession.sent[1] as { prompt?: string })?.prompt, "排队二");
+  assert.equal(manager.isRunning(threadId), true);
+
+  const afterSteerSnap = await manager.subscribe(threadId);
+  assert.equal(afterSteerSnap.kind, "snapshot");
+  if (afterSteerSnap.kind !== "snapshot") return;
+  assert.deepEqual(
+    afterSteerSnap.queuedMessages?.map((item) => item.text),
+    ["排队一"],
+  );
+
+  // 当前插话回合自然完成后，应自动消费剩余的「排队一」
+  dshSession.emit(sessionEvent("session.idle", {}));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(dshSession.sent.length, 3);
+  assert.equal((dshSession.sent[2] as { prompt?: string })?.prompt, "排队一");
+
+  dshSession.emit(sessionEvent("session.idle", {}));
+  assert.equal(manager.isRunning(threadId), false);
+});
+

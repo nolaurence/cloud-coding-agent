@@ -36,6 +36,8 @@ export function ThreadPage() {
   );
   const defaultModel = useApp((s) => s.settings?.defaultModel);
   const sendMessage = useApp((s) => s.sendMessage);
+  const steerMessage = useApp((s) => s.steerMessage);
+  const removeQueuedMessage = useApp((s) => s.removeQueuedMessage);
   const interrupt = useApp((s) => s.interrupt);
   const compactContext = useApp((s) => s.compactContext);
   const setThreadModel = useApp((s) => s.setThreadModel);
@@ -50,6 +52,7 @@ export function ThreadPage() {
   const setShareDialogOpen = useApp((s) => s.setShareDialogOpen);
 
   const running = useThreadSelector(threadId, (s) => s.running);
+  const queuedMessages = useThreadSelector(threadId, (s) => s.queuedMessages);
   const contextUsage = useThreadSelector(threadId, (s) => s.contextUsage);
   const runtimeStats = useThreadSelector(threadId, (s) => s.runtimeStats);
   const pendingPermission = useThreadSelector(threadId, (s) => s.pendingPermission);
@@ -497,7 +500,14 @@ export function ThreadPage() {
                       contextUsage={contextUsage}
                       contextBreakdownEnabled={thread?.runtime === "dsh"}
                       running={running}
-                      onSend={(text, attachments) => sendMessage(threadId, text, attachments)}
+                      queuedMessages={queuedMessages}
+                      onSend={(text, attachments, _draftAttachments, mode) =>
+                        sendMessage(threadId, text, attachments, mode)
+                      }
+                      onSteer={(text, attachments, queueItemId) =>
+                        steerMessage(threadId, { text, attachments, queueItemId })
+                      }
+                      onRemoveQueued={(itemId) => removeQueuedMessage(threadId, itemId)}
                       onInterrupt={() => interrupt(threadId)}
                       onCompact={() => compactContext(threadId)}
                       footerError={canManageThread ? modelError : undefined}

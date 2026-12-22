@@ -43,6 +43,16 @@ public final class RuntimeModels {
     }
 
     @JsonInclude(JsonInclude.Include.NON_NULL)
+    public record QueuedTurnItem(
+            String id,
+            String text,
+            List<TurnAttachment> attachments,
+            String authorId,
+            long createdAt
+    ) {
+    }
+
+    @JsonInclude(JsonInclude.Include.NON_NULL)
     public record ChatMessage(
             String id,
             String role,

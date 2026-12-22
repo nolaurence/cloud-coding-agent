@@ -309,3 +309,31 @@ test("tool.complete preserves args and startedAt from tool.start when server omi
   assert.equal(completed.activities[0]?.endedAt, 2_500);
   assert.equal(completed.activities[0]?.status, "error");
 });
+
+test("snapshot and queue.update hydrate and replace queuedMessages", () => {
+  const fromSnapshot = applyThreadEvent(emptyState(), snapshot({
+    queuedMessages: [
+      { id: "q-1", text: "顺便跑下测试", createdAt: 10_000 },
+    ],
+  }));
+  assert.deepEqual(fromSnapshot.queuedMessages, [
+    { id: "q-1", text: "顺便跑下测试", createdAt: 10_000 },
+  ]);
+
+  const updated = applyThreadEvent(fromSnapshot, {
+    kind: "queue.update",
+    items: [
+      { id: "q-1", text: "顺便跑下测试", createdAt: 10_000 },
+      { id: "q-2", text: "补一下文档", createdAt: 11_000 },
+    ],
+  });
+  assert.equal(updated.queuedMessages?.length, 2);
+  assert.equal(updated.queuedMessages?.[1]?.text, "补一下文档");
+
+  const cleared = applyThreadEvent(updated, {
+    kind: "queue.update",
+    items: [],
+  });
+  assert.deepEqual(cleared.queuedMessages, []);
+});
+

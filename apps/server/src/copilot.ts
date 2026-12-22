@@ -39,6 +39,7 @@ import type {
   PermissionDecision,
   PermissionMode,
   PermissionRequest,
+  QueuedTurnItem,
   ReasoningEffort,
   ResourceScope,
   RuntimeStats,
@@ -48,6 +49,7 @@ import type {
   ThreadMeta,
   ToolActivity,
   TurnAttachment,
+  TurnSendMode,
 } from "@cca/protocol";
 import { COPILOT_HOME, DATA_DIR } from "./env.js";
 import { store } from "./store.js";
@@ -66,6 +68,10 @@ import { usingDatabase } from "./db.js";
 import { readThreadEvents } from "./threadEvents.js";
 import { CCA_THREAD_SEARCH_MCP_SERVER_NAME } from "./threadSearchMcp.js";
 import { CCA_GIT_MCP_SERVER_NAME } from "./gitOperationsMcp.js";
+
+interface QueuedTurnEntry extends QueuedTurnItem {
+  actorId: string;
+}
 
 interface ThreadRuntime {
   threadId: string;
@@ -97,6 +103,8 @@ interface ThreadRuntime {
     resolve: (decision: PermissionDecision) => void;
     timer: NodeJS.Timeout;
   }>;
+  queuedMessages: QueuedTurnEntry[];
+  suppressAutoDrain: boolean;
   sessionActorId: string;
   detachTimer: NodeJS.Timeout | null;
   subscribers: number;
@@ -110,6 +118,7 @@ export type ResourcesChangedSink = (scope: ResourceScope) => void;
 export type CopilotClientFactory = () => CopilotClient;
 
 const DETACH_IDLE_MS = 10 * 60 * 1000;
+const MAX_QUEUED_TURNS = 20;
 const MAX_TOOL_RESULT_CHARS = 16_000;
 const COMMIT_MESSAGE_TIMEOUT_MS = 60_000;
 const MAX_GENERATED_COMMIT_MESSAGE_LENGTH = 2_000;
@@ -457,6 +466,8 @@ export class CopilotManager {
         pendingUserAttachments: [],
         pendingUserAuthorId: "",
         pendingPermissions: new Map(),
+        queuedMessages: [],
+        suppressAutoDrain: false,
         sessionActorId: "",
         detachTimer: null,
         subscribers: 0,
@@ -976,6 +987,17 @@ export class CopilotManager {
     store.upsertThread({ ...thread, runtimeStats: rt.runtimeStats });
   }
 
+  private publicQueuedMessages(rt: ThreadRuntime): QueuedTurnItem[] {
+    return rt.queuedMessages.map(({ actorId: _actorId, ...item }) => ({
+      ...item,
+      ...(item.attachments ? { attachments: [...item.attachments] } : {}),
+    }));
+  }
+
+  private emitQueueUpdate(rt: ThreadRuntime) {
+    this.emit(rt.threadId, { kind: "queue.update", items: this.publicQueuedMessages(rt) });
+  }
+
   private finishTurn(rt: ThreadRuntime) {
     if (!rt.running) return;
     this.cancelPendingPermissions(rt);
@@ -997,6 +1019,25 @@ export class CopilotManager {
       });
     } else {
       this.scheduleDetach(rt, true);
+    }
+    const suppressDrain = rt.suppressAutoDrain || Boolean(rt.lastError);
+    rt.suppressAutoDrain = false;
+    if (!suppressDrain && rt.queuedMessages.length > 0 && !rt.compacting && !rt.reconfiguring) {
+      const next = rt.queuedMessages.shift()!;
+      this.emitQueueUpdate(rt);
+      queueMicrotask(() => {
+        if (rt.running || rt.compacting || rt.reconfiguring) return;
+        const thread = store.getThread(rt.threadId);
+        if (!thread || thread.archived) return;
+        void this.sendMessage(
+          rt.threadId,
+          next.text,
+          next.attachments,
+          next.actorId || thread.userId || "",
+        ).catch((error) => {
+          console.warn(`[cca] auto-drain queued turn failed thread=${rt.threadId}`, error);
+        });
+      });
     }
   }
 
@@ -1834,6 +1875,7 @@ export class CopilotManager {
           }
         : undefined,
       pendingPermission: rt.pendingPermissions.values().next().value?.request,
+      ...(rt.queuedMessages.length > 0 ? { queuedMessages: this.publicQueuedMessages(rt) } : {}),
     };
   }
 
@@ -1902,10 +1944,110 @@ export class CopilotManager {
       !rt.running &&
       !rt.compacting &&
       !rt.reconfiguring &&
-      !rt.session
+      !rt.session &&
+      rt.queuedMessages.length === 0
     ) {
       this.threads.delete(threadId);
     }
+  }
+
+  private buildMessageAttachments(attachments: TurnAttachment[] | undefined, actorId: string): MessageAttachment[] {
+    return attachments?.flatMap((attachment): MessageAttachment[] => {
+      const id = attachment.imageId ?? attachment.fileId;
+      if (!id) return [];
+      const kind = attachment.imageId ? "image" : "file";
+      return [{ id, displayName: attachment.displayName ?? (kind === "image" ? "图片" : "文件"),
+        kind, ownerId: actorId }];
+    }) ?? [];
+  }
+
+  removeQueuedMessage(threadId: string, itemId?: string): void {
+    const rt = this.threads.get(threadId);
+    if (!rt || rt.queuedMessages.length === 0) return;
+    if (!itemId) {
+      rt.queuedMessages = [];
+    } else {
+      rt.queuedMessages = rt.queuedMessages.filter((item) => item.id !== itemId);
+    }
+    this.emitQueueUpdate(rt);
+  }
+
+  async steerMessage(
+    threadId: string,
+    options: {
+      text?: string;
+      attachments?: TurnAttachment[];
+      queueItemId?: string;
+      actorId?: string;
+    } = {},
+  ): Promise<void> {
+    const rt = this.runtime(threadId);
+    if (rt.compacting) throw new Error("上下文正在压缩,请等待完成后再发送消息");
+    if (rt.reconfiguring) throw new Error("会话模式正在切换,请稍候");
+
+    let resolvedText = options.text ?? "";
+    let resolvedAttachments = options.attachments;
+    let effectiveActor = options.actorId ?? "";
+    let queueChanged = false;
+
+    if (options.queueItemId) {
+      const idx = rt.queuedMessages.findIndex((item) => item.id === options.queueItemId);
+      if (idx < 0) throw new Error("待发送消息不存在或已发送");
+      const [matched] = rt.queuedMessages.splice(idx, 1);
+      resolvedText = matched!.text;
+      resolvedAttachments = matched!.attachments;
+      effectiveActor = matched!.actorId || effectiveActor;
+      queueChanged = true;
+    } else if (!resolvedText.trim() && (!resolvedAttachments || resolvedAttachments.length === 0)) {
+      if (rt.queuedMessages.length === 0) throw new Error("请输入要发送的消息");
+      const drained = rt.queuedMessages.splice(0, rt.queuedMessages.length);
+      resolvedText = drained.map((item) => item.text.trim()).filter(Boolean).join("\n");
+      const mergedAttachments = drained.flatMap((item) => item.attachments ?? []);
+      resolvedAttachments = mergedAttachments.length > 0 ? mergedAttachments : undefined;
+      effectiveActor = drained.at(-1)?.actorId || effectiveActor;
+      queueChanged = true;
+    }
+
+    if (queueChanged) {
+      this.emitQueueUpdate(rt);
+    }
+
+    if (!rt.running) {
+      await this.sendMessage(threadId, resolvedText, resolvedAttachments, effectiveActor);
+      return;
+    }
+
+    const session = rt.session ?? (rt.attaching ? await rt.attaching : null);
+    if (session && typeof session.steer === "function" && rt.running) {
+      const mcpAppContext = this.mcpAppModelContext.formatForPrompt(threadId);
+      const effectivePrompt = mcpAppContext ? `${mcpAppContext}\n\n${resolvedText}` : resolvedText;
+      rt.pendingUserAttachments = this.buildMessageAttachments(resolvedAttachments, effectiveActor);
+      rt.pendingUserAuthorId = effectiveActor;
+      try {
+        await session.steer({
+          prompt: effectivePrompt,
+          attachments: resolvedAttachments?.map((a) => ({
+            type: "file" as const,
+            path: a.path,
+            displayName: a.displayName,
+          })),
+        });
+        const thread = store.getThread(threadId);
+        if (thread) store.upsertThread({ ...thread, updatedAt: Date.now() });
+        return;
+      } catch (error) {
+        rt.pendingUserAttachments = [];
+        rt.pendingUserAuthorId = "";
+        console.warn(`[cca] native steer failed thread=${threadId}, falling back`, error);
+        if (!rt.running) {
+          await this.sendMessage(threadId, resolvedText, resolvedAttachments, effectiveActor);
+          return;
+        }
+      }
+    }
+
+    await this.interrupt(threadId);
+    await this.sendMessage(threadId, resolvedText, resolvedAttachments, effectiveActor);
   }
 
   async sendMessage(
@@ -1915,26 +2057,43 @@ export class CopilotManager {
     actorId = "",
     beforeSend?: () => void,
     onAccepted?: () => void,
+    mode?: TurnSendMode,
   ): Promise<void> {
     const rt = this.runtime(threadId);
-    if (rt.running) throw new Error("当前任务仍在运行,请等待完成或先停止任务");
     if (rt.compacting) throw new Error("上下文正在压缩,请等待完成后再发送消息");
     if (rt.reconfiguring) throw new Error("会话模式正在切换,请稍候");
+    if (rt.running) {
+      if (mode === "steer") {
+        await this.steerMessage(threadId, { text, attachments, actorId });
+        return;
+      }
+      if (!text.trim() && (!attachments || attachments.length === 0)) {
+        throw new Error("请输入要发送的消息");
+      }
+      if (rt.queuedMessages.length >= MAX_QUEUED_TURNS) {
+        throw new Error(`待发送队列已满（最多 ${MAX_QUEUED_TURNS} 条）`);
+      }
+      rt.queuedMessages.push({
+        id: randomUUID(),
+        text,
+        ...(attachments && attachments.length > 0 ? { attachments: [...attachments] } : {}),
+        ...(actorId ? { authorId: actorId } : {}),
+        actorId,
+        createdAt: Date.now(),
+      });
+      this.emitQueueUpdate(rt);
+      return;
+    }
 
     const turnId = `turn-${randomUUID()}`;
     this.clearDetachTimer(rt);
+    rt.suppressAutoDrain = false;
     rt.lastError = null;
     rt.running = true;
     rt.currentTurnId = turnId;
     rt.currentTurnStartedAt = Date.now();
     rt.pendingAssistant = null;
-    rt.pendingUserAttachments = attachments?.flatMap((attachment): MessageAttachment[] => {
-      const id = attachment.imageId ?? attachment.fileId;
-      if (!id) return [];
-      const kind = attachment.imageId ? "image" : "file";
-      return [{ id, displayName: attachment.displayName ?? (kind === "image" ? "图片" : "文件"),
-        kind, ownerId: actorId }];
-    }) ?? [];
+    rt.pendingUserAttachments = this.buildMessageAttachments(attachments, actorId);
     rt.pendingUserAuthorId = actorId;
     this.emit(threadId, { kind: "turn.start", turnId, startedAt: rt.currentTurnStartedAt });
     this.shellChanged();
@@ -1986,6 +2145,7 @@ export class CopilotManager {
   async interrupt(threadId: string): Promise<void> {
     const rt = this.threads.get(threadId);
     if (!rt?.running) return;
+    rt.suppressAutoDrain = true;
     try {
       const session = rt.session ?? (rt.attaching ? await rt.attaching : null);
       await session?.abort();

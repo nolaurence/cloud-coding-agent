@@ -1,13 +1,16 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
   ArrowUp,
+  CornerDownLeft,
   FolderSearch,
   ImagePlus,
   Loader2,
+  Paperclip,
   Plus,
   Sparkles,
   Square,
   Upload,
+  X,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { buildFileMentionPayload } from "../lib/composerDrafts";
@@ -22,7 +25,13 @@ import {
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerCompletionMenu, type ComposerCompletionItem } from "./ComposerCompletionMenu";
 import { ContextUsageIndicator } from "./ContextUsageIndicator";
-import type { ContextCompactionResult, ContextUsage, TurnAttachment } from "@cca/protocol";
+import type {
+  ContextCompactionResult,
+  ContextUsage,
+  QueuedTurnItem,
+  TurnAttachment,
+  TurnSendMode,
+} from "@cca/protocol";
 import { useApp } from "../lib/store";
 import { cn } from "../lib/utils";
 import "./composer.css";
@@ -65,7 +74,10 @@ export function Composer({
   contextUsage,
   contextBreakdownEnabled = false,
   running,
+  queuedMessages = [],
   onSend,
+  onSteer,
+  onRemoveQueued,
   onInterrupt,
   onCompact,
   autoFocus,
@@ -82,11 +94,19 @@ export function Composer({
   /** DSH 会话支持点击上下文圆环查看构成。 */
   contextBreakdownEnabled?: boolean;
   running: boolean;
+  queuedMessages?: readonly QueuedTurnItem[];
   onSend: (
     text: string,
     attachments: TurnAttachment[],
     draftAttachments?: readonly ComposerAttachment[],
+    mode?: TurnSendMode,
   ) => void | Promise<void>;
+  onSteer?: (
+    text?: string,
+    attachments?: TurnAttachment[],
+    queueItemId?: string,
+  ) => void | Promise<void>;
+  onRemoveQueued?: (itemId?: string) => void | Promise<void>;
   onInterrupt?: () => void | Promise<void>;
   onCompact?: () => ContextCompactionResult | Promise<ContextCompactionResult>;
   autoFocus?: boolean;
@@ -107,6 +127,7 @@ export function Composer({
   const [searchingFiles, setSearchingFiles] = useState(false);
   const [activeIndex, setActiveIndex] = useState(0);
   const [submitting, setSubmitting] = useState(false);
+  const [steering, setSteering] = useState(false);
   const [interrupting, setInterrupting] = useState(false);
   const [compacting, setCompacting] = useState(false);
   const [submitError, setSubmitError] = useState("");
@@ -132,7 +153,9 @@ export function Composer({
   const completionId = useId();
 
   const project = projects.find((candidate) => candidate.id === projectId);
-  const busy = running || submitting || compacting;
+  const canSendWhileRunning = Boolean(threadId);
+  const submitBlocked = (!canSendWhileRunning && running) || submitting || compacting;
+  const hasDraftContent = Boolean(text.trim() || draftAttachments.length > 0);
 
   const resizeTextarea = useCallback(() => {
     const element = textareaRef.current;
@@ -300,10 +323,14 @@ export function Composer({
     }
   };
 
-  const submit = async () => {
-    if (busy || submittingRef.current) return;
+  const submit = async (mode?: TurnSendMode) => {
+    if (submitBlocked || submittingRef.current) return;
     const commandText = text.trim();
     if (/^\/compact(?:\s|$)/.test(commandText)) {
+      if (running) {
+        setSubmitError("任务正在运行，请等待完成或停止后再压缩上下文");
+        return;
+      }
       if (!onCompact) {
         setSubmitError("请先创建会话，再主动压缩上下文");
         return;
@@ -330,9 +357,13 @@ export function Composer({
     setSubmitError("");
     setSubmitNotice("");
 
-    // 已有会话采用乐观发送：立刻清空输入框并把用户消息推入对话流，失败再回滚草稿与附件。
+    // 已有会话采用乐观发送：立刻清空输入框并发送（运行中则排入队列或立刻插话），失败再回滚草稿与附件。
     if (threadId) {
+      const effectiveMode: TurnSendMode | undefined = running
+        ? (mode === "steer" ? "steer" : "queue")
+        : mode;
       submittingRef.current = true;
+      if (effectiveMode === "steer") setSteering(true);
       const registeredImageIds: string[] = [];
       for (const item of sentAttachments) {
         if (item.kind === "image" && item.uploaded?.imageId) {
@@ -344,7 +375,11 @@ export function Composer({
       setTrigger(null);
       takeSentAttachments(sentAttachments);
       try {
-        await onSend(prompt, payloadAttachments, sentAttachments);
+        if (running && effectiveMode === "steer" && onSteer) {
+          await onSteer(prompt, payloadAttachments);
+        } else {
+          await onSend(prompt, payloadAttachments, sentAttachments, effectiveMode);
+        }
         finalizeSentAttachments(sentAttachments);
       } catch (error) {
         for (const imageId of registeredImageIds) {
@@ -357,6 +392,7 @@ export function Composer({
         setSubmitError(error instanceof Error ? error.message : "消息发送失败");
       } finally {
         submittingRef.current = false;
+        if (effectiveMode === "steer") setSteering(false);
       }
       return;
     }
@@ -372,6 +408,30 @@ export function Composer({
     } finally {
       submittingRef.current = false;
       setSubmitting(false);
+    }
+  };
+
+  const steerQueued = async (queueItemId?: string) => {
+    if (!onSteer || steering) return;
+    setSteering(true);
+    setSubmitError("");
+    setSubmitNotice("");
+    try {
+      await onSteer(undefined, undefined, queueItemId);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "插话发送失败");
+    } finally {
+      setSteering(false);
+    }
+  };
+
+  const removeQueued = async (itemId?: string) => {
+    if (!onRemoveQueued) return;
+    setSubmitError("");
+    try {
+      await onRemoveQueued(itemId);
+    } catch (error) {
+      setSubmitError(error instanceof Error ? error.message : "移除排队消息失败");
     }
   };
 
@@ -420,7 +480,12 @@ export function Composer({
     }
     if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing) {
       event.preventDefault();
-      if (!busy) void submit();
+      if (submitBlocked) return;
+      if (running && canSendWhileRunning) {
+        void submit(event.altKey || event.ctrlKey || event.metaKey ? "steer" : "queue");
+      } else {
+        void submit();
+      }
     }
   };
 
@@ -437,6 +502,81 @@ export function Composer({
           onSelect={applyItem}
           onHover={setActiveIndex}
         />
+      )}
+
+      {queuedMessages.length > 0 && (
+        <div className="composer-queue-card" role="region" aria-label="待发送队列">
+          <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
+            <span>
+              待发送队列（{queuedMessages.length} 条 · {running ? "当前完成后自动发送" : "已暂停"}）
+            </span>
+            <div className="flex items-center gap-3">
+              {onSteer && (
+                <button
+                  type="button"
+                  disabled={steering}
+                  onClick={() => void steerQueued()}
+                  className="font-medium text-[#3964fe] hover:underline disabled:opacity-50 dark:text-[#679efe]"
+                >
+                  {steering ? "发送中…" : running ? "立刻插话" : "立即发送"}
+                </button>
+              )}
+              {onRemoveQueued && (
+                <button
+                  type="button"
+                  onClick={() => void removeQueued()}
+                  className="text-muted-foreground hover:text-foreground"
+                >
+                  清空
+                </button>
+              )}
+            </div>
+          </div>
+          <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto">
+            {queuedMessages.map((item) => {
+              const attachmentCount = item.attachments?.length ?? 0;
+              const previewText = item.text.trim();
+              return (
+                <div
+                  key={item.id}
+                  className="flex items-center justify-between gap-2 rounded-[10px] bg-muted/60 px-2.5 py-1 text-[12.5px] text-foreground"
+                >
+                  <span className="min-w-0 flex-1 truncate">
+                    {previewText || `附件（${attachmentCount}）`}
+                  </span>
+                  {previewText && attachmentCount > 0 && (
+                    <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground">
+                      <Paperclip className="size-3" aria-hidden="true" />
+                      {attachmentCount}
+                    </span>
+                  )}
+                  {onSteer && (
+                    <button
+                      type="button"
+                      disabled={steering}
+                      title={running ? "立刻插话发送该条" : "立即发送该条"}
+                      onClick={() => void steerQueued(item.id)}
+                      className="shrink-0 text-[11px] font-medium text-[#3964fe] hover:underline disabled:opacity-50 dark:text-[#679efe]"
+                    >
+                      {running ? "插话" : "发送"}
+                    </button>
+                  )}
+                  {onRemoveQueued && (
+                    <button
+                      type="button"
+                      title="移出队列"
+                      aria-label="移出队列"
+                      onClick={() => void removeQueued(item.id)}
+                      className="shrink-0 text-muted-foreground hover:text-foreground"
+                    >
+                      <X className="size-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        </div>
       )}
 
       <div
@@ -497,7 +637,12 @@ export function Composer({
           disabled={submitting || compacting}
           rows={1}
           className={cn("composer-textarea", !threadId && "is-hero")}
-          placeholder={placeholder ?? "发送消息，或添加文件和图片；@ 引用文件，/ 使用技能"}
+          placeholder={
+            placeholder ??
+            (running && canSendWhileRunning
+              ? "工作中… 回车排入队列，Alt+回车 立刻插话引导"
+              : "发送消息，或添加文件和图片；@ 引用文件，/ 使用技能")
+          }
           value={text}
           onChange={(event) => {
             setComposerDraft(draftKey, event.target.value);
@@ -666,21 +811,53 @@ export function Composer({
               />
             )}
             {running && onInterrupt ? (
-              <button
-                type="button"
-                aria-label="停止任务"
-                title="停止任务"
-                className={actionButtonClass}
-                onClick={() => void stop()}
-                disabled={interrupting}
-                aria-busy={interrupting}
-              >
-                {interrupting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : (
-                  <Square className="h-3.5 w-3.5 fill-current" />
+              <>
+                {canSendWhileRunning && hasDraftContent && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="立刻插话引导"
+                      title="立刻插话引导（Alt + Enter）"
+                      className="composer-steer-button"
+                      onClick={() => void submit("steer")}
+                      disabled={submitBlocked || uploadsPending || steering}
+                      aria-busy={steering}
+                    >
+                      {steering ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>插话</span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="排入待发送队列"
+                      title="排入队列（当前完成后自动发送 · Enter）"
+                      className="composer-queue-button"
+                      onClick={() => void submit("queue")}
+                      disabled={submitBlocked || uploadsPending}
+                    >
+                      <ArrowUp className="h-4 w-4 stroke-[2.25]" />
+                    </button>
+                  </>
                 )}
-              </button>
+                <button
+                  type="button"
+                  aria-label="停止任务"
+                  title="停止任务"
+                  className={actionButtonClass}
+                  onClick={() => void stop()}
+                  disabled={interrupting}
+                  aria-busy={interrupting}
+                >
+                  {interrupting ? (
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                  ) : (
+                    <Square className="h-3.5 w-3.5 fill-current" />
+                  )}
+                </button>
+              </>
             ) : (
               <button
                 type="button"
@@ -688,7 +865,7 @@ export function Composer({
                 title="发送消息"
                 className={actionButtonClass}
                 onClick={() => void submit()}
-                disabled={(!text.trim() && draftAttachments.length === 0) || busy || uploadsPending}
+                disabled={!hasDraftContent || submitBlocked || uploadsPending}
                 aria-busy={submitting || compacting || draftAttachments.some((item) => item.status === "uploading")}
               >
                 {submitting || compacting ? (

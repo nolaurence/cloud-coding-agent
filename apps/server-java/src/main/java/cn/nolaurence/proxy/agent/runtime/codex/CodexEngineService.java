@@ -123,6 +123,8 @@ public class CodexEngineService {
         private HtmlRenderService.McpServerHandle htmlRenderServer;
         private AuthenticatedGitService.McpServerHandle gitMcpServer;
         private volatile String nativeThreadId;
+        private volatile String nativeTurnId;
+        private volatile CompletableFuture<String> startingNativeTurnId;
         private volatile String activeTurnId;
         private volatile String activeMessageId;
         private volatile SettingsModels.ModelRef currentModel;
@@ -192,6 +194,12 @@ public class CodexEngineService {
                 rpc.onRequest(this::handleServerRequest);
                 rpc.onFailure(err -> {
                     running.set(false);
+                    nativeTurnId = null;
+                    CompletableFuture<String> pendingStart = startingNativeTurnId;
+                    startingNativeTurnId = null;
+                    if (pendingStart != null && !pendingStart.isDone()) {
+                        pendingStart.completeExceptionally(err);
+                    }
                     emit(Map.of("kind", "error", "message", err.getMessage() != null ? err.getMessage() : "Codex 运行异常"));
                     if (activeTurnId != null) {
                         String ended = activeTurnId;
@@ -441,6 +449,16 @@ public class CodexEngineService {
             }
             String turnId = activeTurnId != null ? activeTurnId : "turn";
             switch (method) {
+                case "turn/started" -> {
+                    String startedNativeTurnId = params.path("turn").path("id").asText("");
+                    if (!startedNativeTurnId.isEmpty()) {
+                        this.nativeTurnId = startedNativeTurnId;
+                        CompletableFuture<String> pendingStart = this.startingNativeTurnId;
+                        if (pendingStart != null && !pendingStart.isDone()) {
+                            pendingStart.complete(startedNativeTurnId);
+                        }
+                    }
+                }
                 case "item/agentMessage/delta" -> {
                     String delta = params.path("delta").asText("");
                     if (!delta.isEmpty()) {
@@ -477,6 +495,12 @@ public class CodexEngineService {
                     }
                     running.set(false);
                     activeTurnId = null;
+                    nativeTurnId = null;
+                    CompletableFuture<String> pendingStart = startingNativeTurnId;
+                    startingNativeTurnId = null;
+                    if (pendingStart != null && !pendingStart.isDone()) {
+                        pendingStart.complete(null);
+                    }
                     persistSnapshot();
                     emit(Map.of("kind", "turn.end", "turnId", turnId));
                 }
@@ -624,21 +648,8 @@ public class CodexEngineService {
             return running.get();
         }
 
-        @Override
-        public CompletableFuture<Void> sendTurn(String turnId, RuntimeModels.TurnInput input) {
-            this.activeTurnId = turnId;
-            this.activeMessageId = null;
-            this.running.set(true);
-            ObjectNode params = objectMapper.createObjectNode();
-            params.put("threadId", nativeThreadId);
-            if (currentModel != null && currentModel.modelId() != null && !currentModel.modelId().isBlank()) {
-                params.put("model", currentModel.modelId());
-                String effort = normalizeEffort(currentModel.reasoningEffort(), options.agentMode());
-                if (effort != null) {
-                    params.put("effort", effort);
-                }
-            }
-            ArrayNode items = params.putArray("input");
+        private ArrayNode buildInputItems(RuntimeModels.TurnInput input) {
+            ArrayNode items = objectMapper.createArrayNode();
             ObjectNode textItem = items.addObject();
             textItem.put("type", "text");
             textItem.put("text", input.text() != null ? input.text() : "");
@@ -669,18 +680,80 @@ public class CodexEngineService {
                     }
                 }
             }
+            return items;
+        }
+
+        @Override
+        public CompletableFuture<Void> sendTurn(String turnId, RuntimeModels.TurnInput input) {
+            this.activeTurnId = turnId;
+            this.activeMessageId = null;
+            this.nativeTurnId = null;
+            CompletableFuture<String> startFuture = new CompletableFuture<>();
+            this.startingNativeTurnId = startFuture;
+            this.running.set(true);
+            ObjectNode params = objectMapper.createObjectNode();
+            params.put("threadId", nativeThreadId);
+            if (currentModel != null && currentModel.modelId() != null && !currentModel.modelId().isBlank()) {
+                params.put("model", currentModel.modelId());
+                String effort = normalizeEffort(currentModel.reasoningEffort(), options.agentMode());
+                if (effort != null) {
+                    params.put("effort", effort);
+                }
+            }
+            params.set("input", buildInputItems(input));
             return rpc.request("turn/start", params)
                     .handle((res, err) -> {
                         if (err != null) {
                             running.set(false);
                             activeTurnId = null;
+                            nativeTurnId = null;
+                            startingNativeTurnId = null;
+                            startFuture.completeExceptionally(err);
                             if (err instanceof RuntimeException re) {
                                 throw re;
                             }
                             throw new IllegalStateException(unwrapMessage(err), err);
                         }
+                        if (res != null) {
+                            String startedId = res.path("turn").path("id").asText(res.path("turnId").asText(""));
+                            if (!startedId.isEmpty()) {
+                                this.nativeTurnId = startedId;
+                                startFuture.complete(startedId);
+                            }
+                        }
                         return (Void) null;
                     });
+        }
+
+        @Override
+        public boolean supportsNativeSteer() {
+            return true;
+        }
+
+        @Override
+        public CompletableFuture<Void> steerTurn(RuntimeModels.TurnInput input) {
+            if (!running.get() || nativeThreadId == null) {
+                return CompletableFuture.failedFuture(new IllegalStateException("NO_ACTIVE_TURN"));
+            }
+            String currentNative = this.nativeTurnId;
+            CompletableFuture<String> turnIdFuture;
+            if (currentNative != null && !currentNative.isBlank()) {
+                turnIdFuture = CompletableFuture.completedFuture(currentNative);
+            } else if (this.startingNativeTurnId != null) {
+                turnIdFuture = this.startingNativeTurnId.orTimeout(5, TimeUnit.SECONDS);
+            } else {
+                return CompletableFuture.failedFuture(new IllegalStateException("NO_ACTIVE_TURN"));
+            }
+            return turnIdFuture.thenCompose(expectedTurnId -> {
+                if (!running.get() || expectedTurnId == null || expectedTurnId.isBlank()) {
+                    return CompletableFuture.failedFuture(new IllegalStateException("NO_ACTIVE_TURN"));
+                }
+                ObjectNode params = objectMapper.createObjectNode();
+                params.put("threadId", nativeThreadId);
+                params.put("expectedTurnId", expectedTurnId);
+                params.set("input", buildInputItems(input));
+                return rpc.request("turn/steer", params).thenApply(res -> (Void) null);
+            });
         }
 
         @Override
@@ -691,8 +764,13 @@ public class CodexEngineService {
             }
             ObjectNode params = objectMapper.createObjectNode();
             params.put("threadId", nativeThreadId);
+            String currentNative = this.nativeTurnId;
+            if (currentNative != null && !currentNative.isBlank()) {
+                params.put("turnId", currentNative);
+            }
             return rpc.request("turn/interrupt", params).handle((res, err) -> {
                 running.set(false);
+                nativeTurnId = null;
                 return null;
             });
         }

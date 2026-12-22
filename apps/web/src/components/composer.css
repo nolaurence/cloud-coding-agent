@@ -603,10 +603,88 @@
 }
 
 .composer-primary-button:focus-visible,
+.composer-steer-button:focus-visible,
+.composer-queue-button:focus-visible,
 .composer-attachment button:focus-visible,
 .composer-rail-arrow:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: 2px;
+}
+
+.composer-steer-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 30px;
+  padding: 0 11px;
+  border-radius: 15px;
+  border: 0.5px solid color-mix(in srgb, #3964fe 35%, var(--ds-line-2));
+  background: color-mix(in srgb, #3964fe 10%, var(--card));
+  color: #2f56e8;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background-color 120ms ease, opacity 120ms ease, transform 120ms ease;
+}
+
+.dark .composer-steer-button {
+  border-color: color-mix(in srgb, #679efe 40%, var(--ds-line-2));
+  background: color-mix(in srgb, #679efe 14%, var(--card));
+  color: #8ab4ff;
+}
+
+.composer-steer-button:hover:not(:disabled) {
+  background: color-mix(in srgb, #3964fe 18%, var(--card));
+}
+
+.dark .composer-steer-button:hover:not(:disabled) {
+  background: color-mix(in srgb, #679efe 24%, var(--card));
+}
+
+.composer-steer-button:active:not(:disabled) {
+  transform: scale(0.96);
+}
+
+.composer-steer-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-queue-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  border-radius: 50%;
+  background: var(--ds-hover);
+  color: var(--ds-label-1);
+  transition: background-color 120ms ease, color 120ms ease, transform 120ms ease;
+}
+
+.composer-queue-button:hover:not(:disabled) {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.composer-queue-button:active:not(:disabled) {
+  transform: scale(0.95);
+}
+
+.composer-queue-button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.composer-queue-card {
+  margin-bottom: 8px;
+  border: 0.5px solid var(--ds-line-2);
+  border-radius: 16px;
+  background: var(--card);
+  padding: 8px 12px;
+  box-shadow: 0 2px 10px rgb(17 24 39 / 4%);
 }
 
 .composer-drop-overlay {

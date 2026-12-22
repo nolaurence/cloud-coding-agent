@@ -8,6 +8,8 @@ export type AgentModelInfo = Omit<ModelInfo, "supportedReasoningEfforts" | "defa
 // Preserve the application's event contract while replacing the execution harness.
 export type AgentSession = Pick<CopilotSession, "sessionId" | "send" | "sendAndWait" | "abort" | "disconnect" | "getEvents" | "setModel"> & {
   readonly runtimeDisconnected?: boolean;
+  /** 可选：原生实时插话引导（如 Codex turn/steer）。 */
+  steer?(input: string | Parameters<CopilotSession["send"]>[0]): Promise<string>;
   on(handler: (event: SessionEvent) => void): () => void;
   /** 可选：引擎提供累计运行统计时订阅其更新。 */
   onRuntimeStats?(handler: (stats: RuntimeStats) => void): () => void;

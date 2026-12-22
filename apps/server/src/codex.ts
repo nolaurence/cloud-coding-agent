@@ -1009,11 +1009,7 @@ export class CodexSession implements AgentSession {
     for (const waiter of this.waiters) error || aborted ? waiter.reject(error ?? new Error("Codex turn interrupted")) : waiter.resolve();
     this.waiters.clear();
   }
-  async send(input: string | MessageOptions): Promise<string> {
-    await this.waitForReconnect();
-    if (this.pendingTurn || this.turnId || this.compacting) throw new Error("Codex turn already running");
-    this.eventStore.assertHealthy();
-    const options = typeof input === "string" ? { prompt: input } : input;
+  private buildInputs(options: MessageOptions): JsonObject[] {
     const inputs: JsonObject[] = [{ type: "text", text: options.prompt, text_elements: [] }];
     for (const attachment of options.attachments ?? []) {
       if (attachment.type !== "file") throw new Error("Unsupported attachment type");
@@ -1024,6 +1020,14 @@ export class CodexSession implements AgentSession {
         inputs.push({ type: "text", text: attachmentReferenceText(attachment.displayName, attachment.path), text_elements: [] });
       }
     }
+    return inputs;
+  }
+  async send(input: string | MessageOptions): Promise<string> {
+    await this.waitForReconnect();
+    if (this.pendingTurn || this.turnId || this.compacting) throw new Error("Codex turn already running");
+    this.eventStore.assertHealthy();
+    const options = typeof input === "string" ? { prompt: input } : input;
+    const inputs = this.buildInputs(options);
     this.pendingTurn = true;
     const message = this.emit({ type: "user.message", data: { content: options.prompt } });
     try {
@@ -1031,10 +1035,32 @@ export class CodexSession implements AgentSession {
       this.startingTurn = this.connection.request("turn/start", { threadId: this.threadId, input: inputs, cwd: this.cwd,
         model: this.model, effort: this.effort, approvalPolicy: permission.approvalPolicy,
         sandboxPolicy: permission.sandboxPolicy, approvalsReviewer: permission.approvalsReviewer });
-      await this.startingTurn;
+      const res = await this.startingTurn;
+      const startedId = optionalText(object(res?.turn).id) ?? optionalText(res?.turnId);
+      if (startedId && !this.turnId) this.turnId = startedId;
       return message.id;
     } catch (error) { this.pendingTurn = false; throw error; }
     finally { this.startingTurn = undefined; }
+  }
+  async steer(input: string | MessageOptions): Promise<string> {
+    await this.waitForReconnect();
+    if (this.startingTurn) {
+      await this.startingTurn.catch(() => {});
+    }
+    const expectedTurnId = this.turnId;
+    if (!expectedTurnId || !this.threadId || this.compacting) {
+      throw new Error("NO_ACTIVE_TURN");
+    }
+    this.eventStore.assertHealthy();
+    const options = typeof input === "string" ? { prompt: input } : input;
+    const inputs = this.buildInputs(options);
+    await this.connection.request("turn/steer", {
+      threadId: this.threadId,
+      expectedTurnId,
+      input: inputs,
+    });
+    const message = this.emit({ type: "user.message", data: { content: options.prompt } });
+    return message.id;
   }
   private waitUntilIdle(timeout: number) {
     let waiter: { resolve(): void; reject(error: Error): void };

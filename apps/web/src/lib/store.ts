@@ -24,6 +24,7 @@ import type {
   PermissionRequest,
   PluginInstallResult,
   PluginMarketplace,
+  QueuedTurnItem,
   Workspace,
   ProviderModelDiscoveryConfig,
   RegistrationPolicy,
@@ -42,6 +43,7 @@ import type {
   ToolActivity,
   TurnAttachment,
   TurnInput,
+  TurnSendMode,
 } from "@cca/protocol";
 import {
   connect,
@@ -153,6 +155,7 @@ export interface ThreadState {
   activeTurnStartedAt: number | null;
   live: { text: string; reasoning: string; turnId: string | null };
   pendingPermission: PermissionRequest | null;
+  queuedMessages?: QueuedTurnItem[];
   error: string | null;
   pendingSend?: PendingSendState | null;
 }
@@ -250,6 +253,7 @@ const emptyThread: ThreadState = {
   messages: [],
   activities: [],
   subagents: [],
+  queuedMessages: [],
   contextUsage: null,
   runtimeStats: null,
   running: false,
@@ -380,7 +384,17 @@ interface AppState {
   ) => Promise<void>;
   openThread: (threadId: string) => Promise<void>;
   closeThread: (threadId: string) => Promise<void>;
-  sendMessage: (threadId: string, text: string, attachments?: TurnAttachment[]) => Promise<void>;
+  sendMessage: (
+    threadId: string,
+    text: string,
+    attachments?: TurnAttachment[],
+    mode?: TurnSendMode,
+  ) => Promise<void>;
+  steerMessage: (
+    threadId: string,
+    options?: { text?: string; attachments?: TurnAttachment[]; queueItemId?: string },
+  ) => Promise<void>;
+  removeQueuedMessage: (threadId: string, itemId?: string) => Promise<void>;
   interrupt: (threadId: string) => Promise<void>;
   compactContext: (threadId: string) => Promise<ContextCompactionResult>;
   getThreadShare: (threadId: string) => Promise<ThreadShareSummary>;
@@ -465,6 +479,7 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
         messages,
         activities: event.activities,
         subagents: event.subagents ?? [],
+        queuedMessages: event.queuedMessages ?? [],
         contextUsage: event.contextUsage ?? null,
         runtimeStats: event.runtimeStats ?? null,
         running: preserveOptimistic ? true : event.running,
@@ -751,6 +766,11 @@ export function applyThreadEvent(state: ThreadState, event: ThreadEvent): Thread
       return {
         ...state,
         runtimeStats: event.stats ?? null,
+      };
+    case "queue.update":
+      return {
+        ...state,
+        queuedMessages: event.items,
       };
     case "error": {
       const pendingSend = state.pendingSend ?? null;
@@ -1272,7 +1292,19 @@ export const useApp = create<AppState>((set, get) => {
       await request({ type: "thread.unsubscribe", threadId }).catch(() => {});
     },
 
-    sendMessage: async (threadId, text, attachments) => {
+    sendMessage: async (threadId, text, attachments, mode) => {
+      const currentlyRunning = Boolean(
+        get().threadStates[threadId]?.running || get().runningThreadIds.includes(threadId),
+      );
+      if (currentlyRunning) {
+        if (mode === "steer") {
+          await request({ type: "turn.steer", threadId, text, attachments });
+          return;
+        }
+        await request({ type: "turn.start", threadId, text, attachments, mode: "queue" });
+        return;
+      }
+
       const seq = ++optimisticSendSeq;
       const optimisticId = `optimistic-user-${seq}`;
       const optimisticTurnId = `optimistic-turn-${seq}`;
@@ -1294,7 +1326,13 @@ export const useApp = create<AppState>((set, get) => {
         };
       });
       try {
-        await request({ type: "turn.start", threadId, text, attachments });
+        await request({
+          type: "turn.start",
+          threadId,
+          text,
+          attachments,
+          ...(mode ? { mode } : {}),
+        });
         set((state) => {
           const current = state.threadStates[threadId];
           if (!current || current.pendingSend?.messageId !== optimisticId) return state;
@@ -1319,6 +1357,26 @@ export const useApp = create<AppState>((set, get) => {
         });
         throw error;
       }
+    },
+
+    steerMessage: async (threadId, options) => {
+      await request({
+        type: "turn.steer",
+        threadId,
+        ...(options?.text !== undefined ? { text: options.text } : {}),
+        ...(options?.attachments && options.attachments.length > 0
+          ? { attachments: options.attachments }
+          : {}),
+        ...(options?.queueItemId ? { queueItemId: options.queueItemId } : {}),
+      });
+    },
+
+    removeQueuedMessage: async (threadId, itemId) => {
+      await request({
+        type: "turn.queue.remove",
+        threadId,
+        ...(itemId ? { itemId } : {}),
+      });
     },
 
     compactContext: (threadId) =>

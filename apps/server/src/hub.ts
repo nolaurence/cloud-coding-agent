@@ -1175,12 +1175,54 @@ export class Hub {
             validateTurnAttachments(conn.user.username, project.path, msg.attachments);
             // 引擎只能读取会话工作区，上传文件需要先落到工作区里。
             materializeTurnAttachments(conn.user.username, project.path, msg.attachments);
-            await this.manager.sendMessage(msg.threadId, msg.text, msg.attachments, conn.user.username);
+            await this.manager.sendMessage(
+              msg.threadId,
+              msg.text,
+              msg.attachments,
+              conn.user.username,
+              undefined,
+              undefined,
+              msg.mode,
+            );
           } catch (error) {
             removeUploadedImages(conn.user.username, msg.attachments, store.threads);
             throw error;
           }
           this.broadcastShell();
+          this.reply(conn, msg.id);
+          break;
+        }
+        case "turn.steer": {
+          try {
+            if (!this.canInteract(conn, store.getThread(msg.threadId))) throw new Error("当前分享仅允许查看");
+            const thread = store.getThread(msg.threadId);
+            if (!thread) throw new Error("会话不存在");
+            this.assertNotArchived(thread);
+            const project = store.projects.find((candidate) => candidate.id === thread.projectId);
+            if (!project || project.ownerId !== thread.userId) {
+              throw new Error("会话关联的工作区无效");
+            }
+            if (msg.attachments && msg.attachments.length > 0) {
+              validateTurnAttachments(conn.user.username, project.path, msg.attachments);
+              materializeTurnAttachments(conn.user.username, project.path, msg.attachments);
+            }
+            await this.manager.steerMessage(msg.threadId, {
+              text: msg.text,
+              attachments: msg.attachments,
+              queueItemId: msg.queueItemId,
+              actorId: conn.user.username,
+            });
+          } catch (error) {
+            removeUploadedImages(conn.user.username, msg.attachments, store.threads);
+            throw error;
+          }
+          this.broadcastShell();
+          this.reply(conn, msg.id);
+          break;
+        }
+        case "turn.queue.remove": {
+          if (!this.canInteract(conn, store.getThread(msg.threadId))) throw new Error("当前分享仅允许查看");
+          this.manager.removeQueuedMessage(msg.threadId, msg.itemId);
           this.reply(conn, msg.id);
           break;
         }

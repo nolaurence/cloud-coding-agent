@@ -855,9 +855,11 @@ export type ThreadEvent =
       error?: string;
       live?: { text: string; reasoning: string; turnId: string; startedAt: number };
       pendingPermission?: PermissionRequest;
+      queuedMessages?: QueuedTurnItem[];
     }
   | { kind: "turn.start"; turnId: string; startedAt?: number }
   | { kind: "turn.end"; turnId: string }
+  | { kind: "queue.update"; items: QueuedTurnItem[] }
   | { kind: "user.message"; message: ChatMessage }
   | { kind: "assistant.delta"; messageId: string; turnId: string; delta: string }
   | { kind: "assistant.reasoning_delta"; messageId: string; turnId: string; delta: string }
@@ -884,6 +886,16 @@ export type ThreadEvent =
   | { kind: "permission.resolve"; requestId: string; decision: PermissionDecision }
   | { kind: "error"; message: string }
   | { kind: "title"; title: string };
+
+export interface QueuedTurnItem {
+  id: string;
+  text: string;
+  attachments?: TurnAttachment[];
+  authorId?: string;
+  createdAt: number;
+}
+
+export type TurnSendMode = "queue" | "steer";
 
 export type ClientMessage =
   | { id: string; type: "shell.subscribe" }
@@ -929,7 +941,9 @@ export type ClientMessage =
   | { id: string; type: "thread.share.revoke"; threadId: string }
   | { id: string; type: "thread.share.preview"; token: string }
   | { id: string; type: "thread.share.redeem"; token: string }
-  | { id: string; type: "turn.start"; threadId: string; text: string; attachments?: TurnAttachment[] }
+  | { id: string; type: "turn.start"; threadId: string; text: string; attachments?: TurnAttachment[]; mode?: TurnSendMode }
+  | { id: string; type: "turn.steer"; threadId: string; text?: string; attachments?: TurnAttachment[]; queueItemId?: string }
+  | { id: string; type: "turn.queue.remove"; threadId: string; itemId?: string }
   | { id: string; type: "turn.interrupt"; threadId: string }
   | { id: string; type: "thread.compact"; threadId: string }
   | { id: string; type: "settings.get" }
