@@ -24,14 +24,16 @@ export function FormDialog({
     <Dialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <DialogContent
         className={cn(
-          "max-h-[min(85vh,48rem)] overflow-y-auto sm:max-w-lg",
+          "flex max-h-[min(85vh,48rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-lg",
           wide && "sm:max-w-3xl",
         )}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0 border-b border-border/60 px-5 py-3.5 pr-12">
           <DialogTitle>{title}</DialogTitle>
         </DialogHeader>
-        {children}
+        <div className="grid flex-1 gap-4 overflow-y-auto px-5 py-4">
+          {children}
+        </div>
       </DialogContent>
     </Dialog>
   );

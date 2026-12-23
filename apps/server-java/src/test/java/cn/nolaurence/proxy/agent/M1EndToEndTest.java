@@ -141,6 +141,43 @@ class M1EndToEndTest {
         assertThat(modelsReply.path("data").get(0).path("label").asText()).isEqualTo("OpenAI / GPT 5.4");
         assertThat(modelsReply.path("data").get(0).path("supportedReasoningEfforts")).hasSize(5);
 
+        // 6b. QQ connector saves cleanly without workspace (projectId=""), while Feishu still requires workspace
+        Map<String, Object> qqConnector = Map.of(
+                "id", "conn-qq-1",
+                "name", "qq",
+                "platform", "qq",
+                "enabled", false,
+                "preRelease", false,
+                "appId", "102905218",
+                "appSecret", "qq-secret-1",
+                "projectId", "",
+                "model", Map.of("providerId", "openai-main", "modelId", "gpt-5.4"),
+                "allowedUserIds", List.of()
+        );
+        Map<String, Object> qqSettings = new java.util.LinkedHashMap<>(newSettings);
+        qqSettings.put("connectors", List.of(qqConnector));
+        adminWs.send(Map.of("id", "req-qq-save", "type", "settings.update", "settings", qqSettings), objectMapper);
+        assertThat(waitForReply(adminWs, "req-qq-save").path("ok").asBoolean()).isTrue();
+
+        Map<String, Object> feishuWithoutProject = Map.of(
+                "id", "conn-feishu-1",
+                "name", "feishu",
+                "platform", "feishu",
+                "enabled", false,
+                "preRelease", false,
+                "appId", "cli_xxx",
+                "appSecret", "feishu-secret-1",
+                "projectId", "",
+                "model", Map.of("providerId", "openai-main", "modelId", "gpt-5.4"),
+                "allowedUserIds", List.of()
+        );
+        Map<String, Object> badFeishuSettings = new java.util.LinkedHashMap<>(newSettings);
+        badFeishuSettings.put("connectors", List.of(feishuWithoutProject));
+        adminWs.send(Map.of("id", "req-feishu-bad", "type", "settings.update", "settings", badFeishuSettings), objectMapper);
+        JsonNode badFeishuReply = waitForReply(adminWs, "req-feishu-bad");
+        assertThat(badFeishuReply.path("ok").asBoolean()).isFalse();
+        assertThat(badFeishuReply.path("error").asText()).contains("工作区必填");
+
         // 7. Regular user alice gets sanitized settings (no apiKey)
         TestWsClient aliceWs = TestWsClient.connect(port, aliceToken);
         aliceWs.send(Map.of("id", "a-1", "type", "settings.get"), objectMapper);
@@ -148,9 +185,13 @@ class M1EndToEndTest {
         assertThat(aliceSettings.path("ok").asBoolean()).isTrue();
         assertThat(aliceSettings.path("data").path("providers").get(0).has("apiKey")).isFalse();
 
-        // Cleanup workspace
+        // Cleanup workspace (QQ connector without workspace should not block removing project)
         adminWs.send(Map.of("id", "req-5", "type", "workspace.remove", "projectId", projectId), objectMapper);
         assertThat(waitForReply(adminWs, "req-5").path("ok").asBoolean()).isTrue();
+
+        // Clear test connector
+        adminWs.send(Map.of("id", "req-6", "type", "settings.update", "settings", newSettings), objectMapper);
+        assertThat(waitForReply(adminWs, "req-6").path("ok").asBoolean()).isTrue();
 
         adminWs.close();
         aliceWs.close();

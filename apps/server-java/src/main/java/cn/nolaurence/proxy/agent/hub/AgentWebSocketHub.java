@@ -210,7 +210,8 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                 if (projectThreads.stream().anyMatch(t -> !t.isArchived())) {
                     throw new IllegalArgumentException("请先归档或清空工作区内的会话");
                 }
-                if (store.getSettings().getConnectors().stream().anyMatch(c -> projectId.equals(c.projectId()))) {
+                if (store.getSettings().getConnectors().stream()
+                        .anyMatch(c -> !"qq".equals(c.platform()) && projectId.equals(c.projectId()))) {
                     throw new IllegalArgumentException("请先移除使用该工作区的连接器");
                 }
                 for (WorkspaceModels.ThreadMeta thread : projectThreads) {
@@ -366,12 +367,18 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                         .findFirst()
                         .orElse("");
             }
-            if (name.isEmpty() || appId.isEmpty() || secret.isEmpty() || projectId.isEmpty()) {
-                throw new IllegalArgumentException("连接器名称、App ID（AK）、App Secret（AS）和工作区必填");
+            boolean requiresWorkspace = !"qq".equals(platform);
+            String normalizedProjectId = requiresWorkspace ? projectId : "";
+            if (name.isEmpty() || appId.isEmpty() || secret.isEmpty() || (requiresWorkspace && normalizedProjectId.isEmpty())) {
+                throw new IllegalArgumentException(requiresWorkspace
+                        ? "连接器名称、App ID（AK）、App Secret（AS）和工作区必填"
+                        : "连接器名称、App ID（AK）和 App Secret（AS）必填");
             }
-            WorkspaceModels.Project project = store.findProject(projectId).orElse(null);
-            if (project == null || !username.equals(project.ownerId())) {
-                throw new IllegalArgumentException(name + " 关联的工作区与所有者不匹配");
+            if (requiresWorkspace) {
+                WorkspaceModels.Project project = store.findProject(normalizedProjectId).orElse(null);
+                if (project == null || !username.equals(project.ownerId())) {
+                    throw new IllegalArgumentException(name + " 关联的工作区与所有者不匹配");
+                }
             }
             if (c.model() == null) {
                 throw new IllegalArgumentException(name + " 选择的模型不存在");
@@ -400,7 +407,7 @@ public class AgentWebSocketHub extends TextWebSocketHandler {
                     Boolean.TRUE.equals(c.preRelease()),
                     appId,
                     secret,
-                    projectId,
+                    normalizedProjectId,
                     normalizedModel,
                     cleanedAllowed,
                     username

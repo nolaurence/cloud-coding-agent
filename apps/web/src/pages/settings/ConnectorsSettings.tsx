@@ -265,8 +265,8 @@ export function ConnectorsSettings() {
         {editing && (
           <>
             <LabeledField label="启用">
-              <div className="flex h-9 items-center justify-between rounded-md border border-zinc-200 px-3 dark:border-zinc-800">
-                <span className="text-sm">保存后建立平台长连接</span>
+              <div className="flex min-h-9 items-center justify-between gap-3 rounded-lg border border-input bg-transparent px-3 py-1.5 dark:bg-input/30">
+                <span className="text-sm font-normal text-foreground">保存后建立平台长连接</span>
                 <Switch
                   checked={editing.enabled}
                   onCheckedChange={(enabled) => setEditing({ ...editing, enabled })}
@@ -274,10 +274,10 @@ export function ConnectorsSettings() {
               </div>
             </LabeledField>
             <LabeledField label="预发环境">
-              <div className="flex h-9 items-center justify-between rounded-md border border-zinc-200 px-3 dark:border-zinc-800">
-                <span className="text-sm">
+              <div className="flex min-h-9 items-center justify-between gap-3 rounded-lg border border-input bg-transparent px-3 py-1.5 dark:bg-input/30">
+                <span className="min-w-0 text-sm font-normal text-foreground">
                   {editing.preRelease ? "预发环境" : "线上环境"}
-                  <span className="ml-2 text-xs text-zinc-500">按访问域名自动判断，可手动调整</span>
+                  <span className="ml-2 text-xs text-muted-foreground">按访问域名自动判断，可手动调整</span>
                 </span>
                 <Switch
                   checked={editing.preRelease === true}
@@ -289,7 +289,14 @@ export function ConnectorsSettings() {
             <LabeledField label="平台">
               <Select
                 value={editing.platform}
-                onValueChange={(platform) => setEditing({ ...editing, platform: platform as ConnectorPlatform })}
+                onValueChange={(platform) => {
+                  const nextPlatform = platform as ConnectorPlatform;
+                  setEditing({
+                    ...editing,
+                    platform: nextPlatform,
+                    projectId: nextPlatform === "qq" ? "" : (editing.projectId || projects[0]?.id || ""),
+                  });
+                }}
               >
                 <SelectTrigger className="w-full" aria-label="平台"><SelectValue /></SelectTrigger>
                 <SelectContent>
