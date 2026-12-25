@@ -453,19 +453,36 @@ public class LlmGatewayService {
             }
 
             if ("reasoning".equals(type)) {
-                StringBuilder summary = new StringBuilder();
-                if (item.path("summary").isArray()) {
-                    for (JsonNode part : item.path("summary")) {
-                        if ("summary_text".equals(part.path("type").asText(""))) {
-                            if (!summary.isEmpty()) {
-                                summary.append('\n');
+                StringBuilder reasoningBuf = new StringBuilder();
+                if (item.path("content").isArray()) {
+                    for (JsonNode part : item.path("content")) {
+                        String pType = part.path("type").asText("");
+                        if ("reasoning_text".equals(pType) || "text".equals(pType)) {
+                            String txt = part.path("text").asText("");
+                            if (!txt.isEmpty()) {
+                                if (!reasoningBuf.isEmpty()) {
+                                    reasoningBuf.append('\n');
+                                }
+                                reasoningBuf.append(txt);
                             }
-                            summary.append(part.path("text").asText(""));
                         }
                     }
                 }
-                if (!summary.isEmpty()) {
-                    reasoningContent = (reasoningContent != null ? reasoningContent : "") + summary;
+                if (reasoningBuf.isEmpty() && item.path("summary").isArray()) {
+                    for (JsonNode part : item.path("summary")) {
+                        if ("summary_text".equals(part.path("type").asText(""))) {
+                            String txt = part.path("text").asText("");
+                            if (!txt.isEmpty()) {
+                                if (!reasoningBuf.isEmpty()) {
+                                    reasoningBuf.append('\n');
+                                }
+                                reasoningBuf.append(txt);
+                            }
+                        }
+                    }
+                }
+                if (!reasoningBuf.isEmpty()) {
+                    reasoningContent = (reasoningContent != null ? reasoningContent : "") + reasoningBuf;
                 }
                 continue;
             }

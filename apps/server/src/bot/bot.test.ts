@@ -27,7 +27,7 @@ import {
   parseCronExpression,
 } from "./botCron.js";
 import { BOT_BUBBLE_DELIMITER, BubbleStreamSplitter } from "./botBubbles.js";
-import { buildBotSystemPrompt, buildLlmMessages, executeBotCronJob } from "./botEngine.js";
+import { buildBotSystemPrompt, buildLlmMessages, executeBotCronJob, runBotToolLoop } from "./botEngine.js";
 import {
   parseBingRssXml,
   parseDuckDuckGoHtml,
@@ -1071,5 +1071,78 @@ test("QqBotService can list owner workspaces, dispatch Coding Agent tasks, and p
     true,
   );
 });
+
+test("Responses API thinking mode passes reasoning_text item back across tool rounds", async () => {
+  const provider: ModelProviderConfig = {
+    id: "mock-ds-responses",
+    name: "deepseek",
+    type: "openai",
+    baseUrl: "https://mock.local/v1",
+    apiKey: "sk-test",
+    wireApi: "responses",
+    models: [{ id: "DeepSeek-V4.1-Flash" }],
+  };
+  let round = 0;
+  const capturedInputs: unknown[][] = [];
+
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { input?: unknown[] };
+    capturedInputs.push(body.input ?? []);
+    round += 1;
+    if (round === 1) {
+      return sseResponse([
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[],"content":[]}}\n\n',
+        'event: response.reasoning_text.delta\ndata: {"type":"response.reasoning_text.delta","item_id":"rs_1","delta":"先查下资料"}\n\n',
+        'event: response.output_item.done\ndata: {"type":"response.output_item.done","output_index":0,"item":{"id":"rs_1","type":"reasoning","summary":[],"content":[{"type":"reasoning_text","text":"先查下资料"}]}}\n\n',
+        'event: response.output_item.added\ndata: {"type":"response.output_item.added","output_index":1,"item":{"id":"fc_1","type":"function_call","call_id":"call_1","name":"web_search","arguments":""}}\n\n',
+        'event: response.function_call_arguments.delta\ndata: {"type":"response.function_call_arguments.delta","item_id":"fc_1","delta":"{\\"query\\":\\"腾讯龙虾\\"}"}\n\n',
+        'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+      ]);
+    }
+    const inputItems = (body.input ?? []) as Array<Record<string, unknown>>;
+    const reasoningIdx = inputItems.findIndex(
+      (item) =>
+        item.type === "reasoning" &&
+        Array.isArray(item.content) &&
+        (item.content as Array<Record<string, unknown>>).some(
+          (part) => part.type === "reasoning_text" && part.text === "先查下资料",
+        ),
+    );
+    const fnIdx = inputItems.findIndex((item) => item.type === "function_call");
+    if (reasoningIdx < 0 || reasoningIdx >= fnIdx) {
+      return new Response(
+        JSON.stringify({
+          error: { message: "The `reasoning_text` in the thinking mode must be passed back to the API." },
+        }),
+        { status: 400, headers: { "content-type": "application/json" } },
+      );
+    }
+    return sseResponse([
+      'event: response.output_text.delta\ndata: {"type":"response.output_text.delta","delta":"查到了，已经停服了。"}\n\n',
+      'event: response.completed\ndata: {"type":"response.completed"}\n\n',
+    ]);
+  };
+
+  const result = await runBotToolLoop(
+    { provider, modelId: "DeepSeek-V4.1-Flash", label: "deepseek / DeepSeek-V4.1-Flash" },
+    [
+      { role: "system", content: "你是个人助手" },
+      { role: "user", content: "腾讯龙虾只活了9个月" },
+    ],
+    {
+      userId: "alice",
+      botStore: new BotStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cca-bot-resp-")), "bot.json")),
+      webFetchImpl: async () => new Response("<html><title>ok</title><body>腾讯龙虾停服</body></html>"),
+    },
+    {},
+    { fetchImpl },
+  );
+
+  assert.equal(round, 2);
+  assert.equal(capturedInputs.length, 2);
+  assert.equal(result.content, "查到了，已经停服了。");
+  assert.equal(result.reasoning, "先查下资料");
+});
+
 
 

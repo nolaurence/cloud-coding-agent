@@ -75,7 +75,7 @@ export interface BotTurnResult {
 
 function isNonChatAssistantMessage(msg: BotMessage): boolean {
   const kind = msg.meta?.kind;
-  return kind === "cron" || kind === "task_dispatched" || kind === "task_result";
+  return kind === "cron" || kind === "task_dispatched" || kind === "task_result" || msg.meta?.error === true;
 }
 
 function sanitizeReportToPlainText(raw: string, maxChars = 200): string {
@@ -462,6 +462,9 @@ export async function runBotToolLoop(
       role: "assistant",
       content: roundContent,
       ...(roundReasoning ? { reasoning: roundReasoning } : {}),
+      ...(result.reasoningItems && result.reasoningItems.length > 0
+        ? { reasoningItems: result.reasoningItems }
+        : {}),
       toolCalls: result.toolCalls,
     });
 

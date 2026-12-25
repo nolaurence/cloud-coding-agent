@@ -17,7 +17,13 @@ export interface BotToolDefinition {
 export type BotLlmMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string }
-  | { role: "assistant"; content: string; reasoning?: string; toolCalls?: BotToolCall[] }
+  | {
+      role: "assistant";
+      content: string;
+      reasoning?: string;
+      reasoningItems?: Array<Record<string, unknown>>;
+      toolCalls?: BotToolCall[];
+    }
   | { role: "tool"; toolCallId: string; name: string; content: string };
 
 export interface ResolvedBotTarget {
@@ -34,6 +40,7 @@ export interface BotStreamCallbacks {
 export interface BotCompletionResult {
   content: string;
   reasoning: string;
+  reasoningItems?: Array<Record<string, unknown>>;
   toolCalls: BotToolCall[];
 }
 
@@ -372,6 +379,25 @@ function buildRequestSpec(
       if (msg.role === "user") {
         input.push({ role: "user", content: msg.content });
       } else if (msg.role === "assistant") {
+        if (msg.reasoningItems && msg.reasoningItems.length > 0) {
+          let filledMissingContent = false;
+          for (const rawItem of msg.reasoningItems) {
+            const itemCopy: Record<string, unknown> = { ...rawItem, type: "reasoning" };
+            const hasContent = Array.isArray(itemCopy.content) && itemCopy.content.length > 0;
+            const hasEncrypted = typeof itemCopy.encrypted_content === "string" && itemCopy.encrypted_content.trim().length > 0;
+            if (!hasContent && !hasEncrypted && !filledMissingContent && msg.reasoning) {
+              itemCopy.content = [{ type: "reasoning_text", text: msg.reasoning }];
+              filledMissingContent = true;
+            }
+            input.push(itemCopy);
+          }
+        } else if (msg.toolCalls?.length && msg.reasoning) {
+          input.push({
+            type: "reasoning",
+            summary: [],
+            content: [{ type: "reasoning_text", text: msg.reasoning }],
+          });
+        }
         if (msg.content) input.push({ role: "assistant", content: msg.content });
         for (const call of msg.toolCalls ?? []) {
           input.push({
@@ -499,6 +525,7 @@ function extractNonStreamingResult(
   if (provider.type === "openai" && provider.wireApi === "responses") {
     let content = typeof obj.output_text === "string" ? obj.output_text : "";
     let reasoning = "";
+    const reasoningItems: Array<Record<string, unknown>> = [];
     const toolCalls: BotToolCall[] = [];
     const output = Array.isArray(obj.output) ? obj.output : [];
     for (const item of output) {
@@ -510,12 +537,24 @@ function extractNonStreamingResult(
             content += (part as Record<string, unknown>).text as string;
           }
         }
-      } else if (entry.type === "reasoning" && Array.isArray(entry.summary)) {
-        for (const part of entry.summary) {
-          if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
-            reasoning += (part as Record<string, unknown>).text as string;
+      } else if (entry.type === "reasoning") {
+        reasoningItems.push({ ...entry, type: "reasoning" });
+        let itemText = "";
+        if (Array.isArray(entry.content)) {
+          for (const part of entry.content) {
+            if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
+              itemText += (part as Record<string, unknown>).text as string;
+            }
           }
         }
+        if (!itemText && Array.isArray(entry.summary)) {
+          for (const part of entry.summary) {
+            if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
+              itemText += (part as Record<string, unknown>).text as string;
+            }
+          }
+        }
+        reasoning += itemText;
       } else if (entry.type === "function_call" && typeof entry.name === "string") {
         toolCalls.push({
           id: typeof entry.call_id === "string" ? entry.call_id : `call_${toolCalls.length}`,
@@ -524,7 +563,12 @@ function extractNonStreamingResult(
         });
       }
     }
-    return { content, reasoning, toolCalls };
+    return {
+      content,
+      reasoning,
+      ...(reasoningItems.length > 0 ? { reasoningItems } : {}),
+      toolCalls,
+    };
   }
 
   const choices = Array.isArray(obj.choices) ? obj.choices : [];
@@ -534,9 +578,11 @@ function extractNonStreamingResult(
   const reasoning =
     typeof message?.reasoning_content === "string"
       ? message.reasoning_content
-      : typeof message?.reasoning === "string"
-        ? message.reasoning
-        : "";
+      : typeof message?.reasoning_text === "string"
+        ? message.reasoning_text
+        : typeof message?.reasoning === "string"
+          ? message.reasoning
+          : "";
   const rawCalls = Array.isArray(message?.tool_calls) ? message.tool_calls : [];
   const toolCalls: BotToolCall[] = [];
   for (const raw of rawCalls) {
@@ -603,6 +649,7 @@ export async function streamBotCompletion(
   const chatCalls = new Map<number, BotToolCall>();
   const anthropicCalls = new Map<number, BotToolCall>();
   const responsesCalls = new Map<string, BotToolCall>();
+  const responsesReasoningItems: Array<Record<string, unknown>> = [];
 
   const pushDelta = (text: string) => {
     if (!text) return;
@@ -688,6 +735,40 @@ export async function streamBotCompletion(
         const itemKey = typeof payload.item_id === "string" ? payload.item_id : [...responsesCalls.keys()].at(-1) ?? "";
         const existing = responsesCalls.get(itemKey);
         if (existing) existing.arguments = payload.arguments;
+      } else if (type === "response.output_item.done" && payload.item && typeof payload.item === "object") {
+        const item = payload.item as Record<string, unknown>;
+        if (item.type === "reasoning") {
+          responsesReasoningItems.push({ ...item, type: "reasoning" });
+          if (!reasoning) {
+            let fallbackText = "";
+            if (Array.isArray(item.content)) {
+              for (const part of item.content) {
+                if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
+                  fallbackText += (part as Record<string, unknown>).text as string;
+                }
+              }
+            }
+            if (!fallbackText && Array.isArray(item.summary)) {
+              for (const part of item.summary) {
+                if (part && typeof part === "object" && typeof (part as Record<string, unknown>).text === "string") {
+                  fallbackText += (part as Record<string, unknown>).text as string;
+                }
+              }
+            }
+            if (fallbackText) pushReasoning(fallbackText);
+          }
+        } else if (item.type === "function_call" && typeof item.name === "string") {
+          const itemKey = typeof item.id === "string" ? item.id : typeof item.call_id === "string" ? item.call_id : `fc_${responsesCalls.size}`;
+          const existing = responsesCalls.get(itemKey) ?? {
+            id: typeof item.call_id === "string" ? item.call_id : itemKey,
+            name: item.name,
+            arguments: "",
+          };
+          if (!existing.arguments && typeof item.arguments === "string") {
+            existing.arguments = item.arguments;
+          }
+          responsesCalls.set(itemKey, existing);
+        }
       } else if (type === "error" || type === "response.failed") {
         const err = payload.error as Record<string, unknown> | undefined;
         streamError = typeof err?.message === "string" ? err.message : "模型流式响应失败";
@@ -707,6 +788,7 @@ export async function streamBotCompletion(
     if (!delta) return;
 
     if (typeof delta.reasoning_content === "string") pushReasoning(delta.reasoning_content);
+    else if (typeof delta.reasoning_text === "string") pushReasoning(delta.reasoning_text);
     else if (typeof delta.reasoning === "string") pushReasoning(delta.reasoning);
 
     if (typeof delta.content === "string") {
@@ -752,6 +834,7 @@ export async function streamBotCompletion(
   return {
     content,
     reasoning,
+    ...(responsesReasoningItems.length > 0 ? { reasoningItems: responsesReasoningItems } : {}),
     toolCalls: collectedCalls.filter((call) => call.name.trim().length > 0),
   };
 }

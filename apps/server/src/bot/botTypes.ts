@@ -57,6 +57,7 @@ export interface BotMessageMeta {
   tasks?: BotDispatchedTaskRef[];
   tools?: BotToolTrace[];
   choices?: BotQuickReply[];
+  error?: boolean;
 }
 
 export interface BotMessage {

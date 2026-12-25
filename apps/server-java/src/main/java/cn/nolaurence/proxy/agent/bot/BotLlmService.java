@@ -156,7 +156,16 @@ public class BotLlmService {
         }
     }
 
-    private record RoundStreamResult(String content, String reasoning, List<ToolCall> toolCalls) {
+    private record RoundStreamResult(
+            String content,
+            String reasoning,
+            List<ToolCall> toolCalls,
+            List<Map<String, Object>> responsesReasoningItems,
+            List<Map<String, Object>> anthropicThinkingBlocks
+    ) {
+        RoundStreamResult(String content, String reasoning, List<ToolCall> toolCalls) {
+            this(content, reasoning, toolCalls, List.of(), List.of());
+        }
     }
 
     public BotLlmService(AppStoreService store, ObjectMapper objectMapper) {
@@ -424,7 +433,7 @@ public class BotLlmService {
         long watermark = compactedUntilAt != null ? compactedUntilAt : Long.MIN_VALUE;
         List<BotStoreService.BotMessageDto> filtered = new ArrayList<>();
         for (BotStoreService.BotMessageDto m : history) {
-            if (isCronMessage(m) || isTaskEventMessage(m)) {
+            if (isCronMessage(m) || isTaskEventMessage(m) || isErrorMessage(m)) {
                 continue;
             }
             if (m.createdAt() <= watermark) {
@@ -465,6 +474,20 @@ public class BotLlmService {
             return kind != null ? String.valueOf(kind) : "";
         }
         return "";
+    }
+
+    public static boolean isErrorMessage(BotStoreService.BotMessageDto msg) {
+        if (msg == null || msg.meta() == null) {
+            return false;
+        }
+        Object meta = msg.meta();
+        if (meta instanceof JsonNode node) {
+            return node.path("error").asBoolean(false);
+        }
+        if (meta instanceof Map<?, ?> map) {
+            return Boolean.TRUE.equals(map.get("error"));
+        }
+        return false;
     }
 
     public static boolean isCronMessage(BotStoreService.BotMessageDto msg) {
@@ -730,8 +753,7 @@ public class BotLlmService {
 
             appendToolRoundToWireMessages(
                     wireMessages,
-                    roundRes.content(),
-                    roundRes.toolCalls(),
+                    roundRes,
                     execResults,
                     isAnthropic,
                     isResponses
@@ -858,14 +880,22 @@ public class BotLlmService {
 
     private void appendToolRoundToWireMessages(
             List<Map<String, Object>> wireMessages,
-            String assistantText,
-            List<ToolCall> calls,
+            RoundStreamResult roundRes,
             List<ToolExecutionResult> results,
             boolean isAnthropic,
             boolean isResponses
     ) {
+        String assistantText = roundRes.content();
+        String assistantReasoning = roundRes.reasoning();
+        List<ToolCall> calls = roundRes.toolCalls();
+
         if (isAnthropic) {
             List<Map<String, Object>> assistantBlocks = new ArrayList<>();
+            if (roundRes.anthropicThinkingBlocks() != null) {
+                for (Map<String, Object> thinkingBlock : roundRes.anthropicThinkingBlocks()) {
+                    assistantBlocks.add(thinkingBlock);
+                }
+            }
             if (assistantText != null && !assistantText.isBlank()) {
                 assistantBlocks.add(Map.of("type", "text", "text", assistantText));
             }
@@ -893,9 +923,33 @@ public class BotLlmService {
         }
 
         if (isResponses) {
+            List<Map<String, Object>> reasoningItems = roundRes.responsesReasoningItems();
+            if (reasoningItems != null && !reasoningItems.isEmpty()) {
+                boolean filledMissingContent = false;
+                for (Map<String, Object> rawItem : reasoningItems) {
+                    Map<String, Object> itemCopy = new LinkedHashMap<>(rawItem);
+                    Object existingContent = itemCopy.get("content");
+                    boolean hasContent = existingContent instanceof List<?> list && !list.isEmpty();
+                    boolean hasEncrypted = itemCopy.get("encrypted_content") instanceof String enc && !enc.isBlank();
+                    if (!hasContent && !hasEncrypted && !filledMissingContent
+                            && assistantReasoning != null && !assistantReasoning.isEmpty()) {
+                        itemCopy.put("content", List.of(Map.of("type", "reasoning_text", "text", assistantReasoning)));
+                        filledMissingContent = true;
+                    }
+                    wireMessages.add(itemCopy);
+                }
+            } else if (assistantReasoning != null && !assistantReasoning.isEmpty()) {
+                Map<String, Object> synthesized = new LinkedHashMap<>();
+                synthesized.put("type", "reasoning");
+                synthesized.put("summary", List.of());
+                synthesized.put("content", List.of(Map.of("type", "reasoning_text", "text", assistantReasoning)));
+                wireMessages.add(synthesized);
+            }
+
             if (assistantText != null && !assistantText.isBlank()) {
                 wireMessages.add(Map.of("role", "assistant", "content", assistantText));
             }
+            // 同轮先回写全部 function_call，再回写对应的 function_call_output，避免并行工具调用被打断
             for (int i = 0; i < calls.size() && i < results.size(); i++) {
                 ToolCall call = calls.get(i);
                 Map<String, Object> fc = new LinkedHashMap<>();
@@ -904,7 +958,9 @@ public class BotLlmService {
                 fc.put("name", call.name());
                 fc.put("arguments", call.arguments() != null && !call.arguments().isBlank() ? call.arguments() : "{}");
                 wireMessages.add(fc);
-
+            }
+            for (int i = 0; i < calls.size() && i < results.size(); i++) {
+                ToolCall call = calls.get(i);
                 Map<String, Object> fco = new LinkedHashMap<>();
                 fco.put("type", "function_call_output");
                 fco.put("call_id", call.id());
@@ -929,6 +985,9 @@ public class BotLlmService {
         Map<String, Object> assistantMsg = new LinkedHashMap<>();
         assistantMsg.put("role", "assistant");
         assistantMsg.put("content", assistantText != null && !assistantText.isEmpty() ? assistantText : "");
+        if (assistantReasoning != null && !assistantReasoning.isEmpty()) {
+            assistantMsg.put("reasoning_content", assistantReasoning);
+        }
         assistantMsg.put("tool_calls", toolCallsWire);
         wireMessages.add(assistantMsg);
 
@@ -1071,6 +1130,79 @@ public class BotLlmService {
         final StringBuilder args = new StringBuilder();
     }
 
+    private static final class ThinkingBlockAccumulator {
+        final StringBuilder thinking = new StringBuilder();
+        final StringBuilder signature = new StringBuilder();
+    }
+
+    private static String firstNonEmptyText(JsonNode node, String... fieldNames) {
+        if (node == null || !node.isObject()) {
+            return "";
+        }
+        for (String field : fieldNames) {
+            JsonNode candidate = node.get(field);
+            if (candidate != null && candidate.isTextual()) {
+                String value = candidate.asText();
+                if (!value.isEmpty()) {
+                    return value;
+                }
+            }
+        }
+        return "";
+    }
+
+    private static String extractResponsesReasoningText(JsonNode item) {
+        if (item == null || !item.isObject()) {
+            return "";
+        }
+        StringBuilder out = new StringBuilder();
+        JsonNode contentArr = item.path("content");
+        if (contentArr.isArray()) {
+            for (JsonNode part : contentArr) {
+                if (part.has("text") && part.get("text").isTextual()) {
+                    out.append(part.get("text").asText());
+                }
+            }
+        }
+        if (out.isEmpty()) {
+            JsonNode summaryArr = item.path("summary");
+            if (summaryArr.isArray()) {
+                for (JsonNode part : summaryArr) {
+                    if (part.has("text") && part.get("text").isTextual()) {
+                        out.append(part.get("text").asText());
+                    }
+                }
+            }
+        }
+        return out.toString();
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> toResponsesReasoningItemMap(JsonNode item) {
+        try {
+            Map<String, Object> raw = objectMapper.convertValue(item, Map.class);
+            if (raw != null) {
+                Map<String, Object> normalized = new LinkedHashMap<>(raw);
+                normalized.put("type", "reasoning");
+                return normalized;
+            }
+        } catch (Exception ignored) {
+            // fall through to manual copy
+        }
+        Map<String, Object> fallback = new LinkedHashMap<>();
+        fallback.put("type", "reasoning");
+        String id = item.path("id").asText("");
+        if (!id.isBlank()) {
+            fallback.put("id", id);
+        }
+        String text = extractResponsesReasoningText(item);
+        fallback.put("summary", List.of());
+        if (!text.isEmpty()) {
+            fallback.put("content", List.of(Map.of("type", "reasoning_text", "text", text)));
+        }
+        return fallback;
+    }
+
     private RoundStreamResult parseSseReader(
             BufferedReader br,
             boolean isAnthropic,
@@ -1083,6 +1215,8 @@ public class BotLlmService {
         StringBuilder reasoning = new StringBuilder();
         Map<String, ToolCallAccumulator> toolAcc = new LinkedHashMap<>();
         Map<Integer, ToolCallAccumulator> indexedToolAcc = new TreeMap<>();
+        Map<Integer, ThinkingBlockAccumulator> anthropicThinkingAcc = new TreeMap<>();
+        List<Map<String, Object>> responsesReasoningItems = new ArrayList<>();
 
         String line;
         String eventName = "";
@@ -1105,9 +1239,14 @@ public class BotLlmService {
             if (payload.isEmpty() || "[DONE]".equals(payload)) {
                 continue;
             }
-            processSsePayload(payload, eventName, isAnthropic, isResponses, content, reasoning, toolAcc, indexedToolAcc, onDelta, onReasoning);
+            processSsePayload(
+                    payload, eventName, isAnthropic, isResponses,
+                    content, reasoning, toolAcc, indexedToolAcc,
+                    anthropicThinkingAcc, responsesReasoningItems,
+                    onDelta, onReasoning
+            );
         }
-        return finalizeRoundResult(content, reasoning, toolAcc, indexedToolAcc);
+        return finalizeRoundResult(content, reasoning, toolAcc, indexedToolAcc, anthropicThinkingAcc, responsesReasoningItems);
     }
 
     private RoundStreamResult parseSseLines(
@@ -1122,6 +1261,8 @@ public class BotLlmService {
         StringBuilder reasoning = new StringBuilder();
         Map<String, ToolCallAccumulator> toolAcc = new LinkedHashMap<>();
         Map<Integer, ToolCallAccumulator> indexedToolAcc = new TreeMap<>();
+        Map<Integer, ThinkingBlockAccumulator> anthropicThinkingAcc = new TreeMap<>();
+        List<Map<String, Object>> responsesReasoningItems = new ArrayList<>();
         String eventName = "";
         for (String line : lines) {
             if (cancelled.get()) {
@@ -1142,9 +1283,14 @@ public class BotLlmService {
             if (payload.isEmpty() || "[DONE]".equals(payload)) {
                 continue;
             }
-            processSsePayload(payload, eventName, isAnthropic, isResponses, content, reasoning, toolAcc, indexedToolAcc, onDelta, onReasoning);
+            processSsePayload(
+                    payload, eventName, isAnthropic, isResponses,
+                    content, reasoning, toolAcc, indexedToolAcc,
+                    anthropicThinkingAcc, responsesReasoningItems,
+                    onDelta, onReasoning
+            );
         }
-        return finalizeRoundResult(content, reasoning, toolAcc, indexedToolAcc);
+        return finalizeRoundResult(content, reasoning, toolAcc, indexedToolAcc, anthropicThinkingAcc, responsesReasoningItems);
     }
 
     private void processSsePayload(
@@ -1156,6 +1302,8 @@ public class BotLlmService {
             StringBuilder reasoning,
             Map<String, ToolCallAccumulator> toolAcc,
             Map<Integer, ToolCallAccumulator> indexedToolAcc,
+            Map<Integer, ThinkingBlockAccumulator> anthropicThinkingAcc,
+            List<Map<String, Object>> responsesReasoningItems,
             Consumer<String> onDelta,
             Consumer<String> onReasoning
     ) throws Exception {
@@ -1164,11 +1312,25 @@ public class BotLlmService {
             String type = chunk.path("type").asText(eventName);
             if ("content_block_start".equals(type)) {
                 JsonNode block = chunk.path("content_block");
-                if ("tool_use".equals(block.path("type").asText(""))) {
+                String blockType = block.path("type").asText("");
+                if ("tool_use".equals(blockType)) {
                     int idx = chunk.path("index").asInt(indexedToolAcc.size());
                     ToolCallAccumulator acc = indexedToolAcc.computeIfAbsent(idx, k -> new ToolCallAccumulator());
                     acc.id = block.path("id").asText("call_" + UUID.randomUUID());
                     acc.name = block.path("name").asText("");
+                } else if ("thinking".equals(blockType)) {
+                    int idx = chunk.path("index").asInt(anthropicThinkingAcc.size());
+                    ThinkingBlockAccumulator acc = anthropicThinkingAcc.computeIfAbsent(idx, k -> new ThinkingBlockAccumulator());
+                    String initialThinking = block.path("thinking").asText("");
+                    if (!initialThinking.isEmpty()) {
+                        acc.thinking.append(initialThinking);
+                        reasoning.append(initialThinking);
+                        onReasoning.accept(initialThinking);
+                    }
+                    String initialSig = block.path("signature").asText("");
+                    if (!initialSig.isEmpty()) {
+                        acc.signature.append(initialSig);
+                    }
                 }
             } else if ("content_block_delta".equals(type)) {
                 JsonNode delta = chunk.path("delta");
@@ -1182,8 +1344,18 @@ public class BotLlmService {
                 } else if ("thinking_delta".equals(dType)) {
                     String thinking = delta.path("thinking").asText("");
                     if (!thinking.isEmpty()) {
+                        int idx = chunk.path("index").asInt(0);
+                        anthropicThinkingAcc.computeIfAbsent(idx, k -> new ThinkingBlockAccumulator())
+                                .thinking.append(thinking);
                         reasoning.append(thinking);
                         onReasoning.accept(thinking);
+                    }
+                } else if ("signature_delta".equals(dType)) {
+                    String sig = delta.path("signature").asText("");
+                    if (!sig.isEmpty()) {
+                        int idx = chunk.path("index").asInt(0);
+                        anthropicThinkingAcc.computeIfAbsent(idx, k -> new ThinkingBlockAccumulator())
+                                .signature.append(sig);
                     }
                 } else if ("input_json_delta".equals(dType)) {
                     int idx = chunk.path("index").asInt(0);
@@ -1230,9 +1402,30 @@ public class BotLlmService {
                     acc.id = chunk.path("call_id").asText(key);
                 }
                 acc.args.append(chunk.path("delta").asText(""));
+            } else if ("response.function_call_arguments.done".equals(type)) {
+                String key = chunk.path("item_id").asText("fc_0");
+                ToolCallAccumulator acc = toolAcc.computeIfAbsent(key, k -> new ToolCallAccumulator());
+                if (acc.id == null || acc.id.isBlank()) {
+                    acc.id = chunk.path("call_id").asText(key);
+                }
+                String finalArgs = chunk.path("arguments").asText("");
+                if (!finalArgs.isEmpty()) {
+                    acc.args.setLength(0);
+                    acc.args.append(finalArgs);
+                }
             } else if ("response.output_item.done".equals(type)) {
                 JsonNode item = chunk.path("item");
-                if ("function_call".equals(item.path("type").asText(""))) {
+                String itemType = item.path("type").asText("");
+                if ("reasoning".equals(itemType)) {
+                    responsesReasoningItems.add(toResponsesReasoningItemMap(item));
+                    if (reasoning.isEmpty()) {
+                        String fallbackReasoning = extractResponsesReasoningText(item);
+                        if (!fallbackReasoning.isEmpty()) {
+                            reasoning.append(fallbackReasoning);
+                            onReasoning.accept(fallbackReasoning);
+                        }
+                    }
+                } else if ("function_call".equals(itemType)) {
                     String key = item.path("id").asText(item.path("call_id").asText("fc_" + toolAcc.size()));
                     ToolCallAccumulator acc = toolAcc.computeIfAbsent(key, k -> new ToolCallAccumulator());
                     acc.id = item.path("call_id").asText(acc.id != null ? acc.id : key);
@@ -1259,7 +1452,7 @@ public class BotLlmService {
             content.append(textDelta);
             onDelta.accept(textDelta);
         }
-        String reasoningDelta = delta.path("reasoning_content").asText(delta.path("reasoning").asText(""));
+        String reasoningDelta = firstNonEmptyText(delta, "reasoning_content", "reasoning_text", "reasoning");
         if (!reasoningDelta.isEmpty()) {
             reasoning.append(reasoningDelta);
             onReasoning.accept(reasoningDelta);
@@ -1290,7 +1483,9 @@ public class BotLlmService {
             StringBuilder content,
             StringBuilder reasoning,
             Map<String, ToolCallAccumulator> toolAcc,
-            Map<Integer, ToolCallAccumulator> indexedToolAcc
+            Map<Integer, ToolCallAccumulator> indexedToolAcc,
+            Map<Integer, ThinkingBlockAccumulator> anthropicThinkingAcc,
+            List<Map<String, Object>> responsesReasoningItems
     ) {
         List<ToolCall> calls = new ArrayList<>();
         for (ToolCallAccumulator acc : indexedToolAcc.values()) {
@@ -1305,7 +1500,23 @@ public class BotLlmService {
                 calls.add(new ToolCall(id, acc.name, acc.args.isEmpty() ? "{}" : acc.args.toString()));
             }
         }
-        return new RoundStreamResult(content.toString(), reasoning.toString(), calls);
+        List<Map<String, Object>> thinkingBlocks = new ArrayList<>();
+        for (ThinkingBlockAccumulator acc : anthropicThinkingAcc.values()) {
+            if (!acc.thinking.isEmpty() && !acc.signature.isEmpty()) {
+                Map<String, Object> block = new LinkedHashMap<>();
+                block.put("type", "thinking");
+                block.put("thinking", acc.thinking.toString());
+                block.put("signature", acc.signature.toString());
+                thinkingBlocks.add(block);
+            }
+        }
+        return new RoundStreamResult(
+                content.toString(),
+                reasoning.toString(),
+                calls,
+                responsesReasoningItems,
+                thinkingBlocks
+        );
     }
 
     private RoundStreamResult parseNonStreamingJson(
@@ -1319,6 +1530,8 @@ public class BotLlmService {
         StringBuilder content = new StringBuilder();
         StringBuilder reasoning = new StringBuilder();
         List<ToolCall> calls = new ArrayList<>();
+        List<Map<String, Object>> responsesReasoningItems = new ArrayList<>();
+        List<Map<String, Object>> anthropicThinkingBlocks = new ArrayList<>();
 
         if (isAnthropic) {
             for (JsonNode block : root.path("content")) {
@@ -1326,7 +1539,16 @@ public class BotLlmService {
                 if ("text".equals(bType)) {
                     content.append(block.path("text").asText(""));
                 } else if ("thinking".equals(bType)) {
-                    reasoning.append(block.path("thinking").asText(""));
+                    String thinkingText = block.path("thinking").asText("");
+                    reasoning.append(thinkingText);
+                    String sig = block.path("signature").asText("");
+                    if (!thinkingText.isEmpty() && !sig.isEmpty()) {
+                        Map<String, Object> tb = new LinkedHashMap<>();
+                        tb.put("type", "thinking");
+                        tb.put("thinking", thinkingText);
+                        tb.put("signature", sig);
+                        anthropicThinkingBlocks.add(tb);
+                    }
                 } else if ("tool_use".equals(bType)) {
                     String id = block.path("id").asText("call_" + UUID.randomUUID());
                     String name = block.path("name").asText("");
@@ -1349,11 +1571,8 @@ public class BotLlmService {
                         }
                     }
                 } else if ("reasoning".equals(iType)) {
-                    for (JsonNode part : item.path("summary")) {
-                        if (part.has("text") && part.get("text").isTextual()) {
-                            reasoning.append(part.get("text").asText());
-                        }
-                    }
+                    responsesReasoningItems.add(toResponsesReasoningItemMap(item));
+                    reasoning.append(extractResponsesReasoningText(item));
                 } else if ("function_call".equals(iType)) {
                     String id = item.path("call_id").asText(item.path("id").asText("call_" + UUID.randomUUID()));
                     String name = item.path("name").asText("");
@@ -1366,7 +1585,7 @@ public class BotLlmService {
         } else {
             JsonNode msg = root.path("choices").path(0).path("message");
             content.append(msg.path("content").asText(""));
-            reasoning.append(msg.path("reasoning_content").asText(msg.path("reasoning").asText("")));
+            reasoning.append(firstNonEmptyText(msg, "reasoning_content", "reasoning_text", "reasoning"));
             JsonNode tcArray = msg.path("tool_calls");
             if (tcArray.isArray()) {
                 for (JsonNode tc : tcArray) {
@@ -1386,7 +1605,13 @@ public class BotLlmService {
         if (!content.isEmpty()) {
             onDelta.accept(content.toString());
         }
-        return new RoundStreamResult(content.toString(), reasoning.toString(), calls);
+        return new RoundStreamResult(
+                content.toString(),
+                reasoning.toString(),
+                calls,
+                responsesReasoningItems,
+                anthropicThinkingBlocks
+        );
     }
 
     @SuppressWarnings("unchecked")
