@@ -1,6 +1,7 @@
 package cn.nolaurence.proxy.agent.runtime.gateway;
 
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
+import cn.nolaurence.proxy.agent.util.LlmHttpClients;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ArrayNode;
@@ -50,9 +51,6 @@ public class LlmGatewayService {
     private static final String DEFAULT_AZURE_API_VERSION = "2024-10-21";
 
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient = HttpClient.newBuilder()
-            .connectTimeout(Duration.ofSeconds(30))
-            .build();
 
     public LlmGatewayService(ObjectMapper objectMapper) {
         this.objectMapper = objectMapper;
@@ -167,6 +165,7 @@ public class LlmGatewayService {
             }
             applyUpstreamAuth(builder, exchange, provider);
 
+            HttpClient httpClient = LlmHttpClients.create();
             HttpResponse<InputStream> upstreamResp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
             for (Map.Entry<String, List<String>> h : upstreamResp.headers().map().entrySet()) {
                 String name = h.getKey();
@@ -229,6 +228,7 @@ public class LlmGatewayService {
                 .POST(HttpRequest.BodyPublishers.ofByteArray(chatPayload));
         applyUpstreamAuth(builder, exchange, provider);
 
+        HttpClient httpClient = LlmHttpClients.create();
         HttpResponse<InputStream> upstreamResp = httpClient.send(builder.build(), HttpResponse.BodyHandlers.ofInputStream());
         if (upstreamResp.statusCode() < 200 || upstreamResp.statusCode() >= 300) {
             byte[] errBytes;

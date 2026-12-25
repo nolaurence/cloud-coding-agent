@@ -19,7 +19,7 @@ ENV PORT=8787
 ENV CCA_DATA_DIR=/data
 ENV CCA_WEB_DIST_DIR=/app/apps/web/dist
 ENV WORKSPACE_ROOT=/workspace
-ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8"
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8 -Djdk.httpclient.keepalive.timeout=30"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
@@ -48,7 +48,7 @@ COPY plugins ./plugins
 COPY apps/server-java/target/agent-server-*.jar ./agent-server.jar
 
 ENV TZ=Asia/Shanghai
-ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai"
+ENV JAVA_OPTS="-XX:+UseContainerSupport -XX:MaxRAMPercentage=75.0 -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai -Djdk.httpclient.keepalive.timeout=30"
 
 EXPOSE 8787
 VOLUME ["/data"]

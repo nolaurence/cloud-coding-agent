@@ -2,6 +2,7 @@ package cn.nolaurence.proxy.agent.bot;
 
 import cn.nolaurence.proxy.agent.persistence.store.AppStoreService;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
+import cn.nolaurence.proxy.agent.util.LlmHttpClients;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -66,7 +67,6 @@ public class BotLlmService {
 
     private final AppStoreService store;
     private final ObjectMapper objectMapper;
-    private final HttpClient httpClient = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(30)).build();
 
     public record ResolvedTarget(
             SettingsModels.ModelProviderConfig provider,
@@ -645,6 +645,7 @@ public class BotLlmService {
         boolean isAnthropic = "anthropic".equalsIgnoreCase(provider.type());
         boolean isAzure = "azure".equalsIgnoreCase(provider.type());
         boolean isResponses = !isAnthropic && !isAzure && "responses".equalsIgnoreCase(provider.wireApi());
+        HttpClient httpClient = LlmHttpClients.create();
 
         List<Map<String, Object>> wireMessages = buildInitialWireMessages(systemText, history, isAnthropic, isResponses);
         List<ToolTrace> traces = new ArrayList<>();
@@ -671,6 +672,7 @@ public class BotLlmService {
             List<ToolDefinition> roundTools = isFinalRound ? List.of() : tools;
 
             RoundStreamResult roundRes = executeStreamingRound(
+                    httpClient,
                     target,
                     systemText,
                     wireMessages,
@@ -797,6 +799,7 @@ public class BotLlmService {
             body.put("temperature", temperature);
         }
 
+        HttpClient httpClient = LlmHttpClients.create();
         HttpRequest req = buildHttpRequest(provider, target.modelId(), body, false, Duration.ofSeconds(60));
         HttpResponse<String> response = httpClient.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
         if (response.statusCode() < 200 || response.statusCode() >= 300) {
@@ -941,6 +944,7 @@ public class BotLlmService {
     }
 
     private RoundStreamResult executeStreamingRound(
+            HttpClient httpClient,
             ResolvedTarget target,
             String systemText,
             List<Map<String, Object>> wireMessages,
