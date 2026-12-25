@@ -213,10 +213,10 @@ export function ChatView({
           onWheel={(event) => {
             if (event.deltaY < 0) pinnedRef.current = false;
           }}
-          className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain [scrollbar-gutter:stable]"
+          className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain md:[scrollbar-gutter:stable]"
         >
           <div
-            className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 px-4 pt-5"
+            className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 px-3 pt-4 sm:px-4 sm:pt-5"
             style={{ paddingBottom: Math.max(24, bottomInset + 16) }}
           >
             {selectedSubagent ? (

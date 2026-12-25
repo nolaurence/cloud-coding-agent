@@ -152,6 +152,8 @@ html,
 body,
 #root {
   height: 100%;
+  overscroll-behavior: none;
+  -webkit-tap-highlight-color: transparent;
 }
 
 body {
@@ -169,6 +171,12 @@ body {
   select {
     font-size: 16px !important;
   }
+}
+
+button,
+[role="button"],
+a {
+  touch-action: manipulation;
 }
 
 button,

@@ -71,8 +71,8 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex h-full items-center justify-center bg-white px-6 dark:bg-zinc-950">
-      <div className="w-full max-w-sm py-10">
+    <div className="flex h-dvh items-center justify-center overflow-y-auto bg-white px-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] dark:bg-zinc-950">
+      <div className="w-full max-w-sm py-8">
         <div className="mb-7 flex flex-col items-center gap-2">
           <BrandLogo className="mb-1 h-14 w-14" />
           <h1 className="text-lg">云端编码助手</h1>

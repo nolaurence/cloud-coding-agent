@@ -12,7 +12,7 @@ export const THEME_OPTIONS: readonly { value: ThemePreference; label: string }[]
 
 const MEDIA_QUERY = "(prefers-color-scheme: dark)";
 const LIGHT_BACKGROUND = "#ffffff";
-const DARK_BACKGROUND = "#09090b";
+const DARK_BACKGROUND = "#151517";
 
 interface ThemeSnapshot {
   preference: ThemePreference;
@@ -59,6 +59,9 @@ function syncBrowserTheme(resolved: ResolvedTheme): void {
   document
     .querySelector<HTMLMetaElement>('meta[name="theme-color"]')
     ?.setAttribute("content", background);
+  document
+    .querySelector<HTMLMetaElement>('meta[name="apple-mobile-web-app-status-bar-style"]')
+    ?.setAttribute("content", resolved === "dark" ? "black-translucent" : "default");
 }
 
 export function applyTheme(preference: ThemePreference, suppressTransitions = false): void {

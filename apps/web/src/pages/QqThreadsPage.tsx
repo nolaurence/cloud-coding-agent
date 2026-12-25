@@ -619,7 +619,7 @@ export function QqThreadsPage() {
           )}
         </div>
 
-        <div className="shrink-0 border-t border-border px-3 py-2 text-[11px] text-muted-foreground">
+        <div className="shrink-0 border-t border-border px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[11px] text-muted-foreground">
           {enabledConnectors.length > 0 ? (
             <span>已启用 {enabledConnectors.length} 个 QQ 连接器 · 全员可见</span>
           ) : (
@@ -645,7 +645,7 @@ export function QqThreadsPage() {
           </div>
         ) : (
           <>
-            <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-4">
+            <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-4">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
@@ -654,7 +654,7 @@ export function QqThreadsPage() {
                     setActiveId(null);
                     navigate("/qq");
                   }}
-                  className="flex size-7 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
+                  className="flex size-8 shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground md:hidden"
                 >
                   <ArrowLeft className="size-4" />
                 </button>
@@ -838,7 +838,7 @@ export function QqThreadsPage() {
               </div>
             </div>
 
-            <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-2 text-[11.5px] text-muted-foreground sm:px-4">
+            <footer className="flex shrink-0 items-center justify-between gap-2 border-t border-border bg-muted/20 px-3 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))] text-[11.5px] text-muted-foreground sm:px-4">
               <span className="min-w-0 truncate sm:whitespace-normal">
                 来自连接器「{activeThread.connectorName}」· 实时同步 QQ 与个人助手的对话流（所有用户可见）
               </span>

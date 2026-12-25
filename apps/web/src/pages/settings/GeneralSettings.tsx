@@ -3,7 +3,9 @@ import type { Mem0Config, Mem0Mode } from "@cca/protocol";
 import { useApp } from "../../lib/store";
 import { testBotMem0Connection } from "../../lib/botClient";
 import { THEME_OPTIONS, useTheme, type ThemePreference } from "../../lib/theme";
+import { getBrowserPwaEnvironment } from "../../lib/pwa";
 import { ComposerModelPicker } from "../../components/ComposerModelPicker";
+import { IosInstallGuideDialog } from "../../components/IosInstallPrompt";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -25,6 +27,8 @@ export function GeneralSettings() {
   const settings = useApp((s) => s.settings);
   const updateSettings = useApp((s) => s.updateSettings);
   const { theme, resolvedTheme, setTheme } = useTheme();
+  const [pwaEnv] = useState(getBrowserPwaEnvironment);
+  const [iosGuideOpen, setIosGuideOpen] = useState(false);
   const [updatingImageGeneration, setUpdatingImageGeneration] = useState(false);
   const [imageGenerationError, setImageGenerationError] = useState("");
 
@@ -181,6 +185,36 @@ export function GeneralSettings() {
             </Select>
           </div>
         </div>
+      </section>
+
+      <section>
+        <h2 className="mb-3 text-base">手机桌面应用</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
+          <div className="min-w-0 flex-1">
+            <div className="text-sm">添加到主屏幕（iOS / PWA）</div>
+            <div className="text-xs text-muted-foreground">
+              {pwaEnv.isStandalone
+                ? "当前已通过主屏幕独立应用模式运行"
+                : "在 iPhone / iPad 的 Safari 中选择「分享 → 添加到主屏幕」，即可全屏启动"}
+            </div>
+          </div>
+          {!pwaEnv.isStandalone && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setIosGuideOpen(true)}
+            >
+              查看添加步骤
+            </Button>
+          )}
+        </div>
+        <IosInstallGuideDialog
+          open={iosGuideOpen}
+          onOpenChange={setIosGuideOpen}
+          isSafari={pwaEnv.isIosSafari}
+          isSupportedBrowser={!pwaEnv.isIos || pwaEnv.isIosSupportedBrowser}
+        />
       </section>
 
       <GitBindingsSettings />

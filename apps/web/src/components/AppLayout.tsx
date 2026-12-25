@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { ArrowLeftRight, Menu, PanelRightOpen, Share2, WifiOff } from "lucide-react";
+import { Menu, PanelRightOpen, Share2, WifiOff } from "lucide-react";
 import { Outlet, useLocation } from "react-router-dom";
 import { NavRail } from "./NavRail";
 import { Sidebar } from "./Sidebar";
@@ -7,6 +7,7 @@ import { useApp } from "../lib/store";
 import { Button } from "@/components/ui/button";
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet";
 import { BrandLogo } from "./BrandLogo";
+import { IosInstallBanner } from "./IosInstallPrompt";
 
 const SIDEBAR_COLLAPSED_STORAGE_KEY = "cloud-coding-agent:sidebar-collapsed";
 
@@ -24,8 +25,6 @@ export function AppLayout() {
   const workspacePanelOpen = useApp((s) => s.workspacePanelOpen);
   const setWorkspacePanelOpen = useApp((s) => s.setWorkspacePanelOpen);
   const setShareDialogOpen = useApp((s) => s.setShareDialogOpen);
-  const panelPlacement = useApp((s) => s.panelPlacement);
-  const setPanelPlacement = useApp((s) => s.setPanelPlacement);
   const location = useLocation();
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(readSidebarCollapsed);
@@ -53,7 +52,17 @@ export function AppLayout() {
   );
   const appName = "Kloud Coding Agent";
   const mobileTitle =
-    location.pathname === "/bot" ? "个人助手" : (routeThread?.title ?? appName);
+    location.pathname === "/bot"
+      ? "个人助手"
+      : location.pathname === "/qq" || location.pathname.startsWith("/qq/")
+        ? "QQ 会话"
+        : location.pathname === "/skills"
+          ? "技能"
+          : location.pathname === "/plugins"
+            ? "插件"
+            : location.pathname.startsWith("/settings")
+              ? "设置"
+              : (routeThread?.title ?? appName);
   const canManageThread = routeThread?.access === "owner";
   const onNewChat = location.pathname === "/";
   const canOpenWorkspacePanel = Boolean(routeThreadId && canManageThread) || (onNewChat && hasProjects);
@@ -74,6 +83,29 @@ export function AppLayout() {
     return () => desktop.removeEventListener("change", closeDesktopSheet);
   }, []);
 
+  // iOS Safari 软键盘弹出时通过 visualViewport 同步可视高度，避免底部输入框被键盘遮挡或顶栏滚出视野
+  useEffect(() => {
+    const vv = window.visualViewport;
+    const isCoarse = window.matchMedia?.("(pointer: coarse)").matches;
+    if (!vv || !isCoarse) return;
+    const syncHeight = () => {
+      const keyboardOpen = vv.height < window.innerHeight - 80;
+      if (keyboardOpen) {
+        document.documentElement.style.setProperty("--app-viewport-height", `${Math.round(vv.height)}px`);
+        if (window.scrollY > 0) window.scrollTo(0, 0);
+      } else {
+        document.documentElement.style.removeProperty("--app-viewport-height");
+      }
+    };
+    vv.addEventListener("resize", syncHeight);
+    vv.addEventListener("scroll", syncHeight);
+    return () => {
+      vv.removeEventListener("resize", syncHeight);
+      vv.removeEventListener("scroll", syncHeight);
+      document.documentElement.style.removeProperty("--app-viewport-height");
+    };
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "b") {
@@ -86,7 +118,7 @@ export function AppLayout() {
   }, []);
 
   return (
-    <div className="relative flex h-dvh overflow-hidden bg-sidebar">
+    <div className="relative flex h-[var(--app-viewport-height,100dvh)] overflow-hidden bg-sidebar">
       <div className="hidden h-full min-h-0 shrink-0 md:flex">
         <NavRail
           sidebarCollapsed={sidebarCollapsed}
@@ -98,11 +130,15 @@ export function AppLayout() {
         <SheetContent
           side="left"
           showCloseButton={false}
-          className={`${showSidebar ? "w-[min(92vw,23rem)]" : "w-auto"} max-w-none gap-0 p-0 md:hidden sm:max-w-none`}
+          className={`${showSidebar ? "w-[min(92vw,23rem)]" : "w-60"} max-w-none gap-0 bg-sidebar p-0 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] pl-[env(safe-area-inset-left)] md:hidden sm:max-w-none`}
         >
           <SheetTitle className="sr-only">导航</SheetTitle>
           <div className="flex h-full min-h-0">
-            <NavRail onNavigate={() => setSidebarOpen(false)} />
+            <NavRail
+              expanded={!showSidebar}
+              onNavigate={() => setSidebarOpen(false)}
+              onClose={() => setSidebarOpen(false)}
+            />
             {showSidebar && (
               <div className="min-w-0 flex-1">
                 <Sidebar
@@ -122,20 +158,20 @@ export function AppLayout() {
           </div>
         )}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center gap-3 border-b border-border bg-background px-3 md:hidden">
+          <header className="flex min-h-[calc(var(--workspace-topbar-height)+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-background pt-[env(safe-area-inset-top)] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] md:hidden">
             <Button
               type="button"
               variant="ghost"
               size="icon"
               aria-label="打开侧栏"
               title="打开侧栏"
-              className="text-muted-foreground"
+              className="size-9 shrink-0 text-muted-foreground"
               onClick={() => setSidebarOpen(true)}
             >
               <Menu className="h-5 w-5" />
             </Button>
             <div className="flex min-w-0 flex-1 items-center gap-2">
-              <BrandLogo className="h-5 w-5" />
+              <BrandLogo className="h-5 w-5 shrink-0" />
               <span className="truncate text-sm font-medium">{mobileTitle}</span>
             </div>
             {routeThreadId && canManageThread && (
@@ -145,43 +181,30 @@ export function AppLayout() {
                 size="icon"
                 aria-label="分享会话"
                 title="分享会话"
-                className="text-muted-foreground"
+                className="size-9 shrink-0 text-muted-foreground"
                 onClick={() => setShareDialogOpen(true)}
               >
                 <Share2 className="h-4 w-4" />
               </Button>
             )}
             {canOpenWorkspacePanel && (
-              <>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="打开工作区面板"
-                  title="打开工作区面板"
-                  aria-controls="thread-workspace-panel"
-                  aria-expanded={workspacePanelOpen}
-                  className="text-muted-foreground"
-                  onClick={() => setWorkspacePanelOpen(true)}
-                >
-                  <PanelRightOpen className="h-4 w-4" />
-                </Button>
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="icon"
-                  aria-label="互换对话区与工作区位置"
-                  title={panelPlacement === "right" ? "将工作区移到左侧" : "将工作区移到右侧"}
-                  className="text-muted-foreground"
-                  onClick={() => setPanelPlacement(panelPlacement === "right" ? "left" : "right")}
-                >
-                  <ArrowLeftRight className="h-4 w-4" />
-                </Button>
-              </>
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                aria-label="打开工作区面板"
+                title="打开工作区面板"
+                aria-controls="thread-workspace-panel"
+                aria-expanded={workspacePanelOpen}
+                className="size-9 shrink-0 text-muted-foreground"
+                onClick={() => setWorkspacePanelOpen(true)}
+              >
+                <PanelRightOpen className="h-4 w-4" />
+              </Button>
             )}
             {!connected && (
               <span
-                className="flex items-center gap-1 text-xs text-amber-600 dark:text-amber-400"
+                className="flex shrink-0 items-center gap-1 pr-1 text-xs text-amber-600 dark:text-amber-400"
                 title="正在连接服务器"
               >
                 <WifiOff className="h-3.5 w-3.5" />
@@ -189,6 +212,7 @@ export function AppLayout() {
               </span>
             )}
           </header>
+          <IosInstallBanner />
           <div className="relative min-h-0 flex-1">
             <Outlet />
           </div>

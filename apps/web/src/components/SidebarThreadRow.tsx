@@ -172,7 +172,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
                 : thread.title
           }
           className={cn(
-            "flex h-8 items-center gap-1.5 rounded-md px-2 text-[13px] leading-5 transition-colors",
+            "flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] leading-5 transition-colors md:h-8",
             active
               ? "bg-sidebar-row-active font-medium text-sidebar-foreground"
               : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
@@ -210,7 +210,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
               aria-label={`会话操作 ${thread.title}`}
               title="会话操作"
               className={cn(
-                "absolute right-1 top-1/2 flex size-6 -translate-y-1/2 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground",
+                "absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground md:size-6",
                 active || menuOpen
                   ? "pointer-events-auto opacity-100"
                   : "pointer-events-none opacity-0 group-hover/thread:pointer-events-auto group-hover/thread:opacity-100 group-focus-within/thread:pointer-events-auto group-focus-within/thread:opacity-100",

@@ -1840,14 +1840,14 @@ export function BotPage() {
             type="button"
             aria-label="回到底部"
             onClick={() => scrollToBottom("smooth")}
-            className="dsb-round-btn absolute right-6 bottom-[88px] z-20 flex size-8 items-center justify-center rounded-full shadow-sm"
+            className="dsb-round-btn absolute right-4 bottom-[calc(88px+env(safe-area-inset-bottom))] z-20 flex size-8 items-center justify-center rounded-full shadow-sm sm:right-6"
           >
             <ArrowDown className="size-4" strokeWidth={1.8} />
           </button>
         )}
 
         {/* 底部渐隐区 + DS-Bot 胶囊输入框 */}
-        <div className="dsb-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 px-4 pt-6 pb-4 sm:px-6 sm:pb-5">
+        <div className="dsb-fade-bottom pointer-events-none absolute inset-x-0 bottom-0 z-20 px-3 pt-5 pb-[max(0.875rem,env(safe-area-inset-bottom))] sm:px-6 sm:pt-6 sm:pb-5">
           <div className="pointer-events-auto mx-auto w-full max-w-[748px]">
             {error && (
               <div
@@ -2069,7 +2069,7 @@ export function BotPage() {
       {detailsOpen && (
         <aside
           aria-label="个人助手详情"
-          className="fixed inset-y-0 right-0 z-40 flex w-[min(90vw,336px)] shrink-0 flex-col border-l border-[var(--bt-line)] bg-[var(--bt-panel)] lg:static lg:z-auto lg:w-[328px]"
+          className="fixed inset-y-0 right-0 z-40 flex w-[min(90vw,336px)] shrink-0 flex-col border-l border-[var(--bt-line)] bg-[var(--bt-panel)] pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] lg:static lg:z-auto lg:w-[328px] lg:pt-0 lg:pb-0"
         >
           {detailsView === "overview" ? (
             <>

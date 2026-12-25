@@ -132,7 +132,7 @@ export default function App() {
             path="skills"
             element={
               user.role === "admin" ? (
-                <div className="h-full overflow-y-auto p-4 sm:p-6">
+                <div className="h-full overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
                   <div className="mx-auto max-w-2xl">
                     <LazyRoute>
                       <SkillsSettings />
@@ -148,7 +148,7 @@ export default function App() {
             path="plugins"
             element={
               user.role === "admin" ? (
-                <div className="h-full overflow-y-auto p-4 sm:p-6">
+                <div className="h-full overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
                   <div className="mx-auto max-w-4xl">
                     <LazyRoute>
                       <PluginsPage />

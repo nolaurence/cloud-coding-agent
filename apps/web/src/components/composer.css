@@ -912,6 +912,44 @@
   to { transform: translateX(220%); }
 }
 
+@media (max-width: 640px) {
+  .composer-surface {
+    border-radius: 18px;
+  }
+
+  .composer-textarea {
+    margin-top: 6px;
+    padding: 4px 12px 6px;
+  }
+
+  .composer-toolbar {
+    margin-top: 6px;
+    padding: 2px 6px 6px;
+    gap: 6px;
+  }
+
+  .composer-leading-tools {
+    gap: 4px;
+  }
+
+  .composer-trailing-tools {
+    gap: 6px;
+  }
+
+  .composer-model-trigger {
+    max-width: 160px;
+    padding: 0 6px;
+  }
+
+  .composer-model-morph {
+    width: min(280px, calc(100vw - 24px));
+  }
+
+  .composer-action-menu {
+    width: min(300px, calc(100vw - 24px));
+  }
+}
+
 @media (pointer: coarse) {
   .composer-attachment-remove { opacity: 1; }
 }

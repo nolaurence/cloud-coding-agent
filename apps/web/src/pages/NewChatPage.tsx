@@ -258,11 +258,11 @@ export function NewChatPage() {
         </header>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col justify-center px-4 py-10">
-          <div className="mb-7 text-center">
-            <BrandLogo className="mx-auto mb-3.5 h-10 w-10" />
+        <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col justify-center px-3.5 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-10">
+          <div className="mb-6 text-center sm:mb-7">
+            <BrandLogo className="mx-auto mb-3 h-9 w-9 sm:mb-3.5 sm:h-10 sm:w-10" />
             {orderedProjects.length > 0 && effectiveProjectName ? (
-              <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[24px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1">
+              <h1 className="flex flex-wrap items-center justify-center gap-x-1.5 gap-y-1 text-[20px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1 sm:text-[24px]">
                 <span>我们应该在</span>
                 <WorkspacePicker
                   projects={orderedProjects}
@@ -273,7 +273,7 @@ export function NewChatPage() {
                 <span>中做些什么？</span>
               </h1>
             ) : (
-              <h1 className="text-[24px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1">
+              <h1 className="text-[20px] font-medium leading-[1.4] tracking-[-0.02em] text-label-1 sm:text-[24px]">
                 今天要处理什么？
               </h1>
             )}

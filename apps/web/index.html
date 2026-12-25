@@ -7,11 +7,18 @@
       content="width=device-width, initial-scale=1.0, viewport-fit=cover, interactive-widget=resizes-content"
     />
     <meta name="theme-color" content="#ffffff" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Kloud Agent" />
+    <meta name="format-detection" content="telephone=no" />
+    <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="icon" type="image/svg+xml" href="/kloud-logo.svg" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <script>
       (() => {
         const lightBackground = "#ffffff";
-        const darkBackground = "#09090b";
+        const darkBackground = "#151517";
         let theme = "system";
         try {
           const stored = window.localStorage.getItem("cca-theme");
@@ -26,6 +33,9 @@
         document.documentElement.dataset.theme = theme;
         document.documentElement.style.backgroundColor = background;
         document.querySelector('meta[name="theme-color"]')?.setAttribute("content", background);
+        document
+          .querySelector('meta[name="apple-mobile-web-app-status-bar-style"]')
+          ?.setAttribute("content", isDark ? "black-translucent" : "default");
       })();
     </script>
     <title>Kloud Coding Agent</title>

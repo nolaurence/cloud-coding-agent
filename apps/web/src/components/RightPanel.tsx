@@ -235,9 +235,9 @@ export function RightPanel({
     <Tabs
       value={resolvedActiveTab ?? ""}
       onValueChange={setActiveTab}
-      className="flex h-full min-h-0 w-full flex-col gap-0 bg-background"
+      className="flex h-full min-h-0 w-full flex-col gap-0 bg-background pb-[env(safe-area-inset-bottom)] lg:pb-0"
     >
-      <div className="flex h-[var(--workspace-topbar-height)] min-h-[var(--workspace-topbar-height)] shrink-0 items-center gap-1 border-b border-border pl-2 pr-2.5">
+      <div className="flex min-h-[calc(var(--workspace-topbar-height)+env(safe-area-inset-top))] shrink-0 items-center gap-1 border-b border-border pt-[env(safe-area-inset-top)] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.625rem,env(safe-area-inset-right))] lg:h-[var(--workspace-topbar-height)] lg:min-h-[var(--workspace-topbar-height)] lg:pt-0 lg:pl-2 lg:pr-2.5">
         <div className="flex min-w-0 flex-1 items-center gap-1 overflow-hidden">
           <TabsList variant="line" className="h-full min-w-0 max-w-[calc(100%_-_1.75rem)] flex-none justify-start gap-1 overflow-x-auto overflow-y-hidden rounded-none bg-transparent p-0 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
             {visibleTabs.map((item) => {
@@ -246,25 +246,25 @@ export function RightPanel({
                 <div
                   key={item.id}
                   data-active-tab={selected}
-                  className={`group/tab flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-2 text-xs transition-colors ${selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
+                  className={`group/tab flex h-7 max-w-36 shrink-0 items-center gap-0.5 rounded-md pl-1.5 pr-2 text-xs transition-colors lg:h-6 ${selected ? "bg-accent text-foreground" : "text-muted-foreground hover:bg-accent/60 hover:text-foreground"}`}
                 >
                   <button
                     type="button"
-                    className="group/close relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50"
+                    className="group/close relative flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-sm hover:bg-muted focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50 lg:size-4"
                     aria-label={`关闭${item.label}标签`}
                     title={`关闭${item.label}`}
                     onClick={() => closeTab(item.id)}
                   >
-                    <span className="relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden">
+                    <span className={`relative flex size-3 items-center justify-center group-hover/tab:hidden group-focus-visible/close:hidden ${selected ? "[@media(pointer:coarse)]:hidden" : ""}`}>
                       <item.icon className="size-3 shrink-0" />
                     </span>
-                    <X className="hidden size-3 group-hover/tab:block group-focus-visible/close:block" />
+                    <X className={`hidden size-3 group-hover/tab:block group-focus-visible/close:block ${selected ? "[@media(pointer:coarse)]:block" : ""}`} />
                   </button>
                   <TabsTrigger
                     value={item.id}
                     aria-label={item.label}
                     title={item.label}
-                    className="h-6 min-w-0 flex-none cursor-pointer justify-start rounded-none border-0 bg-transparent px-0.5 text-xs font-normal text-inherit shadow-none after:hidden hover:text-inherit data-active:bg-transparent data-active:text-inherit dark:text-inherit dark:hover:text-inherit dark:data-active:bg-transparent"
+                    className="h-7 min-w-0 flex-none cursor-pointer justify-start rounded-none border-0 bg-transparent px-0.5 text-xs font-normal text-inherit shadow-none after:hidden hover:text-inherit data-active:bg-transparent data-active:text-inherit lg:h-6 dark:text-inherit dark:hover:text-inherit dark:data-active:bg-transparent"
                   >
                     <span className="max-w-28 truncate">{item.label}</span>
                   </TabsTrigger>
@@ -278,12 +278,12 @@ export function RightPanel({
           type="button"
           variant="ghost"
           size="icon-xs"
-          className="shrink-0 text-muted-foreground hover:text-foreground"
+          className="size-8 shrink-0 text-muted-foreground hover:text-foreground lg:size-6"
           aria-label="关闭面板"
           title="关闭面板"
           onClick={onClose}
         >
-          <PanelRightClose className="size-3.5" />
+          <PanelRightClose className="size-4 lg:size-3.5" />
         </Button>
       </div>
       <div className="min-h-0 flex-1">
