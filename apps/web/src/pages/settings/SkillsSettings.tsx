@@ -41,11 +41,11 @@ export function SkillsSettings() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-base">技能 (Skills)</h2>
-          <p className="text-xs text-zinc-500">
-            可复用的提示词模块，在会话中通过输入框的 <span className="mono">/技能名</span> 调用
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">技能（Skills）</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            可复用的提示词模块，在会话中通过输入框的 <span className="mono text-foreground">/技能名</span> 调用。
           </p>
         </div>
         <Button
@@ -61,24 +61,26 @@ export function SkillsSettings() {
 
       <div className="mb-6 flex flex-col gap-3">
         {skills.length === 0 && (
-          <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500 dark:border-zinc-700">
+          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
             还没有技能
           </div>
         )}
         {skills.map((sk) => (
-          <div key={sk.name} className="rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div key={sk.name} className="rounded-xl border border-border bg-card px-4 py-3.5">
             <div className="flex items-center gap-3">
-              <Sparkles className="h-4 w-4 shrink-0 text-purple-400" />
+              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-info-foreground">
+                <Sparkles className="h-4 w-4" />
+              </span>
               <div className="min-w-0 flex-1">
                 <div className="flex min-w-0 items-center gap-2">
-                  <span className="mono truncate text-sm font-medium">/{sk.name}</span>
+                  <span className="mono truncate text-sm font-medium text-foreground">/{sk.name}</span>
                   {sk.plugin && (
-                    <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-[10px] leading-4 text-muted-foreground">
+                    <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] leading-4 text-muted-foreground">
                       插件 · {sk.plugin}
                     </span>
                   )}
                 </div>
-                {sk.description && <div className="truncate text-xs text-zinc-500">{sk.description}</div>}
+                {sk.description && <div className="truncate text-xs text-muted-foreground">{sk.description}</div>}
               </div>
               <Switch
                 checked={!sk.disabled}
@@ -88,9 +90,10 @@ export function SkillsSettings() {
               {!sk.plugin && (
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label={`编辑技能 ${sk.name}`}
                   title="编辑技能"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => {
                     setIsNew(false);
                     setEditing({ name: sk.name, description: sk.description, content: sk.content });
@@ -102,11 +105,13 @@ export function SkillsSettings() {
               {sk.builtin && (
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label={`删除技能 ${sk.name}`}
+                  title="删除技能"
+                  className="text-muted-foreground hover:text-error-foreground"
                   onClick={() => setDeletingSkill(sk.name)}
                 >
-                  <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               )}
             </div>
@@ -115,17 +120,18 @@ export function SkillsSettings() {
       </div>
 
       <section>
-        <h3 className="mb-2 text-sm">额外技能目录</h3>
-        <p className="mb-2 text-xs text-zinc-500">服务器上的目录，扫描其下一级子目录中的 SKILL.md</p>
+        <h3 className="mb-1 text-sm font-medium text-foreground">额外技能目录</h3>
+        <p className="mb-3 text-xs text-muted-foreground">服务器上的目录，扫描其下一级子目录中的 SKILL.md。</p>
         <div className="flex flex-col gap-2">
           {settings.skillDirectories.map((dir) => (
-            <div key={dir} className="flex items-center gap-2 rounded-md border border-zinc-200 px-3 py-2 dark:border-zinc-800">
-              <span className="mono min-w-0 flex-1 truncate text-xs">{dir}</span>
+            <div key={dir} className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
+              <span className="mono min-w-0 flex-1 truncate text-xs text-foreground">{dir}</span>
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label={`移除技能目录 ${dir}`}
                 title="移除技能目录"
+                className="text-muted-foreground hover:text-error-foreground"
                 onClick={() =>
                   void updateSettings({
                     ...settings,
@@ -133,7 +139,7 @@ export function SkillsSettings() {
                   })
                 }
               >
-                <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                <Trash2 className="h-3.5 w-3.5" />
               </Button>
             </div>
           ))}

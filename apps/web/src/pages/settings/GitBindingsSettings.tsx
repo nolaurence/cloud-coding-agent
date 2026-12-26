@@ -86,10 +86,10 @@ export function GitBindingsSettings() {
   return (
     <section aria-labelledby="git-bindings-title" className="space-y-3">
       <div>
-        <h2 id="git-bindings-title" className="text-base">
+        <h2 id="git-bindings-title" className="text-[15px] font-semibold tracking-tight text-foreground">
           代码托管账户
         </h2>
-        <p className="mt-1 text-sm text-zinc-500">
+        <p className="mt-1 text-xs leading-5 text-muted-foreground">
           绑定后，Agent 可按任务访问已授权仓库并执行 clone、pull、push。令牌由服务端加密保存。
         </p>
       </div>
@@ -97,7 +97,7 @@ export function GitBindingsSettings() {
       {error && (
         <div
           role="alert"
-          className="rounded-md bg-red-50 px-3 py-2 text-sm text-red-600 dark:bg-red-950/30 dark:text-red-400"
+          className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground"
         >
           {error}
         </div>
@@ -108,7 +108,7 @@ export function GitBindingsSettings() {
           {providers.map((provider) => (
             <div
               key={provider.id}
-              className="h-28 animate-pulse rounded-lg border border-zinc-200 bg-zinc-50 dark:border-zinc-800 dark:bg-zinc-900/60"
+              className="h-28 animate-pulse rounded-xl border border-border bg-muted/50"
             />
           ))}
         </div>
@@ -121,42 +121,42 @@ export function GitBindingsSettings() {
               <section
                 key={provider.id}
                 aria-labelledby={titleId}
-                className="rounded-lg border border-zinc-200 p-4 dark:border-zinc-800"
+                className="rounded-xl border border-border bg-card p-4"
               >
                 <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-md border border-zinc-200 bg-zinc-50 dark:border-zinc-700 dark:bg-zinc-900">
+                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
                     {provider.id === "github" ? (
-                      <Github className="h-5 w-5" />
+                      <Github className="h-5 w-5 text-foreground" />
                     ) : (
-                      <GitBranch className="h-5 w-5 text-red-600 dark:text-red-400" />
+                      <GitBranch className="h-5 w-5 text-error-foreground" />
                     )}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <h3 id={titleId} className="text-sm font-medium">
+                    <h3 id={titleId} className="text-sm font-medium text-foreground">
                       {provider.name}
                     </h3>
-                    <div className="text-xs text-zinc-500">{provider.description}</div>
+                    <div className="text-xs text-muted-foreground">{provider.description}</div>
                   </div>
                   {binding && (
-                    <Badge variant="outline" className="shrink-0 border-emerald-200 text-emerald-700 dark:border-emerald-900 dark:text-emerald-400">
+                    <Badge variant="outline" className="shrink-0 border-success/30 text-success-foreground">
                       <CheckCircle2 className="h-3.5 w-3.5" /> 已连接
                     </Badge>
                   )}
                 </div>
 
                 {binding ? (
-                  <div className="mt-4 flex flex-col gap-3 rounded-md bg-zinc-50 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between dark:bg-zinc-900">
+                  <div className="mt-4 flex flex-col gap-3 rounded-lg bg-muted/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
                     <a
                       href={binding.profileUrl}
                       target="_blank"
-                      rel="noreferrer"
-                      className="flex min-w-0 items-center gap-2 text-sm font-medium hover:underline"
+                      rel="noopener noreferrer"
+                      className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground hover:underline"
                     >
                       {binding.avatarUrl && (
                         <img
                           src={binding.avatarUrl}
                           alt=""
-                          className="h-7 w-7 shrink-0 rounded-full bg-zinc-200 object-cover dark:bg-zinc-700"
+                          className="h-7 w-7 shrink-0 rounded-full bg-secondary object-cover"
                         />
                       )}
                       <span className="min-w-0 truncate">@{binding.username}</span>

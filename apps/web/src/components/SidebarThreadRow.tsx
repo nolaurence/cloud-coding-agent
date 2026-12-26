@@ -173,6 +173,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
           }
           className={cn(
             "flex h-9 items-center gap-1.5 rounded-md px-2 text-[13px] leading-5 transition-colors md:h-8",
+            manage && "max-md:pr-9 [@media(hover:none)]:pr-9",
             active
               ? "bg-sidebar-row-active font-medium text-sidebar-foreground"
               : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
@@ -184,8 +185,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
             <Pin
               className={cn(
                 "size-3 shrink-0 text-sidebar-muted-foreground transition-opacity",
-                manage && !active && "group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
-                (active || menuOpen) && "opacity-0",
+                manage && !active && "md:[@media(hover:hover)]:group-hover/thread:opacity-0 md:[@media(hover:hover)]:group-focus-within/thread:opacity-0",
+                (active || menuOpen) && "md:[@media(hover:hover)]:opacity-0",
               )}
               strokeWidth={1.75}
               aria-label="已置顶"
@@ -194,8 +195,8 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
           <span
             className={cn(
               "shrink-0 text-[11px] leading-4 tabular-nums text-sidebar-muted-foreground/80 transition-opacity",
-              manage && !active && "group-hover/thread:opacity-0 group-focus-within/thread:opacity-0",
-              (active || menuOpen) && "opacity-0",
+              manage && !active && "md:[@media(hover:hover)]:group-hover/thread:opacity-0 md:[@media(hover:hover)]:group-focus-within/thread:opacity-0",
+              (active || menuOpen) && "md:[@media(hover:hover)]:opacity-0",
             )}
           >
             {updatedLabel}
@@ -213,7 +214,7 @@ export const SidebarThreadRow = memo(function SidebarThreadRow({
                 "absolute right-1 top-1/2 flex size-7 -translate-y-1/2 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-active hover:text-sidebar-foreground md:size-6",
                 active || menuOpen
                   ? "pointer-events-auto opacity-100"
-                  : "pointer-events-none opacity-0 group-hover/thread:pointer-events-auto group-hover/thread:opacity-100 group-focus-within/thread:pointer-events-auto group-focus-within/thread:opacity-100",
+                  : "pointer-events-auto opacity-100 md:[@media(hover:hover)]:pointer-events-none md:[@media(hover:hover)]:opacity-0 md:[@media(hover:hover)]:group-hover/thread:pointer-events-auto md:[@media(hover:hover)]:group-hover/thread:opacity-100 md:[@media(hover:hover)]:group-focus-within/thread:pointer-events-auto md:[@media(hover:hover)]:group-focus-within/thread:opacity-100",
               )}
               disabled={busy !== null}
             >

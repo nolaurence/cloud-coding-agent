@@ -104,7 +104,7 @@ function ToolTraceList({ tools }: { tools: BotToolTrace[] }) {
         <div className="mt-1 space-y-1 border-l-2 border-border pl-2.5 text-xs text-muted-foreground">
           {tools.map((t, idx) => (
             <div key={`${t.name}-${idx}`} className="flex min-w-0 items-center gap-1.5">
-              <span className={cn("shrink-0", t.ok ? "text-emerald-600 dark:text-emerald-400" : "text-destructive")}>
+              <span className={cn("shrink-0", t.ok ? "text-success-foreground" : "text-error-foreground")}>
                 {t.ok ? "✓" : "✕"}
               </span>
               <span className="shrink-0 font-medium text-foreground/80">{t.label}</span>
@@ -154,19 +154,19 @@ function QqTaskCards({
           status === "completed" ? "已完成" : status === "failed" ? "执行失败" : "运行中";
         const statusClass =
           status === "completed"
-            ? "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400"
+            ? "bg-success/15 text-success-foreground"
             : status === "failed"
-              ? "bg-destructive/15 text-destructive"
-              : "bg-blue-500/15 text-blue-700 dark:text-blue-400";
+              ? "bg-error-surface text-error-foreground"
+              : "bg-update-surface text-info-foreground";
         const href = task.link || `/thread/${encodeURIComponent(task.threadId)}`;
         return (
           <Link
             key={`${task.threadId}-${status}`}
             to={href}
-            className="flex min-w-0 items-center justify-between gap-2 rounded-lg border border-border bg-muted/40 px-2.5 py-1.5 text-xs transition-colors hover:bg-accent"
+            className="flex w-full min-w-0 max-w-full items-center justify-between gap-2 overflow-hidden rounded-lg border border-border bg-muted/50 px-2.5 py-1.5 text-xs transition-colors hover:bg-accent"
           >
             <div className="flex min-w-0 items-center gap-1.5">
-              <Terminal className="size-3.5 shrink-0 text-blue-500" strokeWidth={1.8} />
+              <Terminal className="size-3.5 shrink-0 text-info-foreground" strokeWidth={1.75} />
               <span className="shrink-0 font-medium text-foreground/80">[{task.projectName}]</span>
               <span className="min-w-0 truncate text-foreground">{task.title}</span>
             </div>
@@ -458,19 +458,19 @@ export function QqThreadsPage() {
       {/* 左侧 QQ 会话列表 */}
       <aside
         className={cn(
-          "flex h-full w-full shrink-0 flex-col border-r border-border bg-background md:w-[310px]",
+          "flex h-full w-full shrink-0 flex-col border-r border-sidebar-border bg-sidebar md:w-[310px]",
           activeThread ? "hidden md:flex" : "flex",
         )}
       >
-        <div className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-3.5">
+        <div className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-sidebar-border px-3.5">
           <div className="flex min-w-0 items-center gap-2">
-            <MessageCircle className="size-4 shrink-0 text-blue-500" strokeWidth={2} />
-            <h1 className="truncate text-sm font-semibold">QQ 会话</h1>
+            <MessageCircle className="size-4 shrink-0 text-info-foreground" strokeWidth={1.75} />
+            <h1 className="truncate text-sm font-semibold text-sidebar-foreground">QQ 会话</h1>
             <span
               title={sseConnected ? "实时同步已连接" : "正在连接实时流"}
               className={cn(
                 "size-2 shrink-0 rounded-full",
-                sseConnected ? "bg-emerald-500" : "bg-zinc-400",
+                sseConnected ? "bg-success" : "bg-muted-foreground/40",
               )}
             />
           </div>
@@ -479,7 +479,7 @@ export function QqThreadsPage() {
               <Link
                 to="/settings/connectors"
                 title="管理 QQ 连接器"
-                className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                className="flex size-7 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
               >
                 <Settings className="size-3.5" />
               </Link>
@@ -489,21 +489,21 @@ export function QqThreadsPage() {
               title="刷新列表"
               aria-label="刷新列表"
               onClick={() => void loadThreads()}
-              className="flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              className="flex size-7 items-center justify-center rounded-md text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground"
             >
               <RefreshCw className={cn("size-3.5", loadingList && "animate-spin")} />
             </button>
           </div>
         </div>
 
-        <div className="shrink-0 space-y-2 border-b border-border px-3 py-2.5">
+        <div className="shrink-0 space-y-2 border-b border-sidebar-border px-3 py-2.5">
           <div className="relative">
             <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground" />
             <Input
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="搜索私聊、群聊或消息…"
-              className="h-8 pl-8 text-xs"
+              className="h-8 bg-background pl-8 text-xs"
             />
           </div>
           <div className="flex flex-wrap gap-1">
@@ -522,8 +522,8 @@ export function QqThreadsPage() {
                 className={cn(
                   "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                   filterKind === item.value
-                    ? "border-primary/40 bg-primary/10 font-medium text-primary"
-                    : "border-border text-muted-foreground hover:text-foreground",
+                    ? "border-border bg-sidebar-row-active font-medium text-sidebar-foreground"
+                    : "border-transparent text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                 )}
               >
                 {item.label}
@@ -534,7 +534,7 @@ export function QqThreadsPage() {
 
         <div className="min-h-0 flex-1 overflow-y-auto p-2">
           {listError && (
-            <div className="mb-2 rounded-md bg-destructive/10 px-3 py-2 text-xs text-destructive">
+            <div className="mb-2 rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground">
               {listError}
             </div>
           )}
@@ -571,18 +571,18 @@ export function QqThreadsPage() {
                     className={cn(
                       "flex w-full items-start gap-2.5 rounded-lg px-2.5 py-2.5 text-left transition-colors",
                       selected
-                        ? "bg-accent text-accent-foreground"
-                        : "hover:bg-accent/50",
+                        ? "bg-sidebar-row-active text-sidebar-foreground"
+                        : "text-sidebar-foreground/85 hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
                     )}
                   >
                     <div
                       className={cn(
                         "mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-full",
                         t.chatKind === "group"
-                          ? "bg-emerald-500/15 text-emerald-600 dark:text-emerald-400"
+                          ? "bg-success/15 text-success-foreground"
                           : t.chatKind === "channel"
-                            ? "bg-violet-500/15 text-violet-600 dark:text-violet-400"
-                            : "bg-blue-500/15 text-blue-600 dark:text-blue-400",
+                            ? "bg-secondary text-secondary-foreground"
+                            : "bg-update-surface text-info-foreground",
                       )}
                     >
                       <ChatKindIcon kind={t.chatKind} />
@@ -590,20 +590,20 @@ export function QqThreadsPage() {
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-1.5">
                         <span className="truncate text-[13px] font-medium">{t.title}</span>
-                        <span className="shrink-0 text-[10.5px] tabular-nums text-muted-foreground">
+                        <span className="shrink-0 text-[10.5px] tabular-nums text-sidebar-muted-foreground">
                           {formatRelativeTime(t.updatedAt)}
                         </span>
                       </div>
-                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-muted-foreground">
-                        <span className="rounded bg-muted px-1 py-0.2 text-[10px]">
+                      <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-sidebar-muted-foreground">
+                        <span className="rounded bg-sidebar-control-surface px-1 py-0.2 text-[10px]">
                           {KIND_LABELS[t.chatKind]}
                         </span>
                         <span className="truncate">{t.connectorName}</span>
                         <span className="ml-auto shrink-0 tabular-nums">{t.messageCount} 条</span>
                       </div>
-                      <div className="mt-1 flex items-center gap-1.5 text-xs text-muted-foreground">
+                      <div className="mt-1 flex items-center gap-1.5 text-xs text-sidebar-muted-foreground">
                         {t.running ? (
-                          <span className="inline-flex items-center gap-1 text-blue-600 dark:text-blue-400">
+                          <span className="inline-flex items-center gap-1 text-info-foreground">
                             <Loader2 className="size-3 animate-spin" />
                             <span>回复中…</span>
                           </span>
@@ -645,7 +645,7 @@ export function QqThreadsPage() {
           </div>
         ) : (
           <>
-            <header className="flex h-13 shrink-0 items-center justify-between gap-2 border-b border-border px-3 sm:px-4">
+            <header className="flex h-[var(--workspace-topbar-height)] shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3 sm:px-4">
               <div className="flex min-w-0 items-center gap-2">
                 <button
                   type="button"
@@ -714,7 +714,7 @@ export function QqThreadsPage() {
                   className="hidden items-center gap-1 rounded-md border border-border px-2 py-1 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground sm:inline-flex"
                 >
                   <span className="font-mono">{shortPeerId(activeThread.peerId)}</span>
-                  {copiedPeerId ? <Check className="size-3 text-emerald-500" /> : <Copy className="size-3" />}
+                  {copiedPeerId ? <Check className="size-3 text-success-foreground" /> : <Copy className="size-3" />}
                 </button>
                 <button
                   type="button"
@@ -786,9 +786,9 @@ export function QqThreadsPage() {
                           ) : (
                             <>
                               {isTaskDispatched || isTaskResult ? (
-                                <Terminal className="size-3.5 shrink-0 text-blue-500" />
+                                <Terminal className="size-3.5 shrink-0 text-info-foreground" />
                               ) : (
-                                <Bot className="size-3.5 shrink-0 text-blue-500" />
+                                <Bot className="size-3.5 shrink-0 text-info-foreground" />
                               )}
                               <span>
                                 {isTaskDispatched
@@ -806,11 +806,11 @@ export function QqThreadsPage() {
                         </div>
 
                         {isUser ? (
-                          <div className="max-w-[85%] min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl rounded-tr-sm bg-primary px-3.5 py-2 text-[13.5px] leading-6 text-primary-foreground">
+                          <div className="max-w-[85%] min-w-0 whitespace-pre-wrap break-words [overflow-wrap:anywhere] rounded-2xl rounded-tr-sm bg-message px-3.5 py-2 text-[13.5px] leading-6 text-message-foreground">
                             {msg.content}
                           </div>
                         ) : (
-                          <div className="max-w-[90%] min-w-0 overflow-hidden break-words [overflow-wrap:anywhere] rounded-2xl rounded-tl-sm border border-border bg-card px-4 py-2.5 text-[13.5px] leading-6 text-card-foreground">
+                          <div className="max-w-full sm:max-w-[90%] min-w-0 overflow-x-hidden break-words [overflow-wrap:anywhere] rounded-2xl rounded-tl-sm border border-border bg-card px-4 py-2.5 text-[13.5px] leading-6 text-card-foreground">
                             {msg.reasoning && <ReasoningCollapse text={msg.reasoning} />}
                             {tools.length > 0 && <ToolTraceList tools={tools} />}
                             <Markdown>{msg.content}</Markdown>
@@ -829,7 +829,7 @@ export function QqThreadsPage() {
 
                 {activeThread.running && (
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
-                    <Loader2 className="size-3.5 animate-spin text-blue-500" />
+                    <Loader2 className="size-3.5 animate-spin text-info-foreground" />
                     <span>{liveActivity || "个人助手正在回复…"}</span>
                   </div>
                 )}

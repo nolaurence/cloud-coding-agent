@@ -228,33 +228,31 @@ export function NewChatPage() {
       }
     >
       {hasWorkspace && (
-        <header className="hidden shrink-0 bg-background md:block">
-          <div className="flex min-h-[56px] items-center justify-end gap-2 px-5 pb-2.5 pt-2.5">
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="打开工作区面板"
-              title="打开工作区面板"
-              aria-controls="thread-workspace-panel"
-              aria-expanded={panelOpen}
-              className="text-muted-foreground"
-              onClick={() => setPanelOpen(true)}
-            >
-              <PanelRightOpen className="h-4 w-4" />
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="icon"
-              aria-label="互换对话区与工作区位置"
-              title={panelPlacement === "right" ? "将工作区移到左侧" : "将工作区移到右侧"}
-              className="text-muted-foreground"
-              onClick={() => setPanelPlacement(panelPlacement === "right" ? "left" : "right")}
-            >
-              <ArrowLeftRight className="h-4 w-4" />
-            </Button>
-          </div>
+        <header className="hidden h-[var(--workspace-topbar-height)] shrink-0 items-center justify-end gap-1 border-b border-transparent bg-background px-5 md:flex">
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="打开工作区面板"
+            title="打开工作区面板"
+            aria-controls="thread-workspace-panel"
+            aria-expanded={panelOpen}
+            className={panelOpen ? "bg-accent text-foreground" : "text-muted-foreground"}
+            onClick={() => setPanelOpen(true)}
+          >
+            <PanelRightOpen className="h-4 w-4" />
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            aria-label="互换对话区与工作区位置"
+            title={panelPlacement === "right" ? "将工作区移到左侧" : "将工作区移到右侧"}
+            className="text-muted-foreground"
+            onClick={() => setPanelPlacement(panelPlacement === "right" ? "left" : "right")}
+          >
+            <ArrowLeftRight className="h-4 w-4" />
+          </Button>
         </header>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
@@ -315,7 +313,7 @@ export function NewChatPage() {
                 onSend(text, attachments, sentDraftAttachments)
               }
               autoFocus
-              placeholder="描述你的编码任务，@ 引用文件，/ 使用技能"
+              placeholder="描述编码任务，@ 引用文件，/ 使用技能"
               footerError={runtimeError || undefined}
               leadingControls={
                 <>

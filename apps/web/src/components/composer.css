@@ -1,19 +1,28 @@
 .composer-surface {
-  border: 0.5px solid var(--ds-line-2);
+  border: 1px solid var(--border);
   border-radius: 20px;
   background: var(--card);
-  box-shadow: 0 4px 20px rgb(17 24 39 / 4%), 0 1px 3px rgb(17 24 39 / 3%);
+  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
   transition: border-color 150ms ease, box-shadow 150ms ease;
 }
 
+.dark .composer-surface {
+  box-shadow: 0 14px 32px -18px rgb(0 0 0 / 75%);
+}
+
 .composer-surface:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 28%, var(--card));
-  box-shadow: 0 4px 20px rgb(17 24 39 / 6%), 0 1px 3px rgb(17 24 39 / 4%);
+  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  box-shadow: 0 2px 10px rgb(0 0 0 / 6%);
+}
+
+.dark .composer-surface:focus-within {
+  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
+  box-shadow: 0 14px 32px -18px rgb(0 0 0 / 82%);
 }
 
 .composer-surface.is-dragging {
-  border-color: #3b82f6;
-  background: color-mix(in srgb, #3b82f6 6%, var(--card));
+  border-color: var(--info);
+  background: color-mix(in srgb, var(--info) 6%, var(--card));
 }
 
 .composer-icon-button {
@@ -509,11 +518,11 @@
   min-height: 36px;
   max-height: 336px;
   margin-top: 8px;
-  padding: 4px 14px 8px;
+  padding: 6px 14px;
   resize: none;
   overflow-y: auto;
   background: transparent;
-  color: var(--ds-label-1);
+  color: var(--foreground);
   font-size: 14px;
   line-height: 24px;
   outline: none;
@@ -524,7 +533,7 @@
 }
 
 .composer-textarea::placeholder {
-  color: var(--ds-label-caption);
+  color: var(--placeholder);
 }
 
 .composer-textarea:disabled {
@@ -580,17 +589,13 @@
   width: 34px;
   height: 34px;
   border-radius: 50%;
-  background: #3964fe;
-  color: white;
+  background: var(--primary);
+  color: var(--primary-foreground);
   transition: opacity 120ms ease, transform 120ms ease;
 }
 
-.dark .composer-primary-button {
-  background: #679efe;
-}
-
 .composer-primary-button:hover:not(:disabled) {
-  opacity: 0.85;
+  opacity: 0.88;
 }
 
 .composer-primary-button:active:not(:disabled) {
@@ -620,26 +625,16 @@
   height: 30px;
   padding: 0 11px;
   border-radius: 15px;
-  border: 0.5px solid color-mix(in srgb, #3964fe 35%, var(--ds-line-2));
-  background: color-mix(in srgb, #3964fe 10%, var(--card));
-  color: #2f56e8;
+  border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border));
+  background: color-mix(in srgb, var(--info) 10%, var(--card));
+  color: var(--info-foreground);
   font-size: 12px;
   font-weight: 500;
   transition: background-color 120ms ease, opacity 120ms ease, transform 120ms ease;
 }
 
-.dark .composer-steer-button {
-  border-color: color-mix(in srgb, #679efe 40%, var(--ds-line-2));
-  background: color-mix(in srgb, #679efe 14%, var(--card));
-  color: #8ab4ff;
-}
-
 .composer-steer-button:hover:not(:disabled) {
-  background: color-mix(in srgb, #3964fe 18%, var(--card));
-}
-
-.dark .composer-steer-button:hover:not(:disabled) {
-  background: color-mix(in srgb, #679efe 24%, var(--card));
+  background: color-mix(in srgb, var(--info) 18%, var(--card));
 }
 
 .composer-steer-button:active:not(:disabled) {
@@ -680,11 +675,11 @@
 
 .composer-queue-card {
   margin-bottom: 8px;
-  border: 0.5px solid var(--ds-line-2);
-  border-radius: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
   background: var(--card);
   padding: 8px 12px;
-  box-shadow: 0 2px 10px rgb(17 24 39 / 4%);
+  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
 }
 
 .composer-drop-overlay {
@@ -696,10 +691,10 @@
   align-items: center;
   justify-content: center;
   gap: 6px;
-  border: 1px dashed #4d6bfe;
+  border: 1px dashed var(--info);
   border-radius: inherit;
-  background: color-mix(in srgb, var(--card) 95%, #4d6bfe);
-  color: var(--ds-link);
+  background: color-mix(in srgb, var(--card) 94%, var(--info));
+  color: var(--info-foreground);
   pointer-events: none;
 }
 
@@ -919,7 +914,13 @@
 
   .composer-textarea {
     margin-top: 6px;
-    padding: 4px 12px 6px;
+    padding: 6px 12px;
+    line-height: 24px;
+  }
+
+  /* 窄屏下占位符可能自动折为两行，预留两行高度防止第二行被截断半个字 */
+  .composer-textarea:placeholder-shown {
+    min-height: 60px;
   }
 
   .composer-toolbar {

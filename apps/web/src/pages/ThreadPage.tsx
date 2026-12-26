@@ -11,7 +11,7 @@ import { ComposerModelPicker } from "../components/ComposerModelPicker";
 import { ComposerPermissionPicker } from "../components/ComposerPermissionPicker";
 import { ErrorBoundary } from "../components/ErrorBoundary";
 import { RuntimeStatsBar } from "../components/RuntimeStatsBar";
-import { RightPanel } from "../components/RightPanel";
+import { RightPanel, type WorkspaceFileTarget } from "../components/RightPanel";
 import { ThreadShareDialog } from "../components/ThreadShareDialog";
 import { WorkspaceSplitLayout } from "../components/WorkspaceSplitLayout";
 import { Button } from "@/components/ui/button";
@@ -80,13 +80,14 @@ export function ThreadPage() {
   const [viewingSubagentId, setViewingSubagentId] = useState<string | null>(null);
   const [imageToOpen, setImageToOpen] = useState<ImagePreviewTarget | null>(null);
   const [htmlRenderToOpen, setHtmlRenderToOpen] = useState<HtmlRenderPreviewTarget | null>(null);
+  const [fileToOpen, setFileToOpen] = useState<WorkspaceFileTarget | null>(null);
   const [overviewOpen, setOverviewOpen] = useState(() => {
     try { return localStorage.getItem("cca:session-overview") !== "0"; } catch { return true; }
   });
   const [activePanelTab, setActivePanelTab] = useState<string | null>(null);
   const [panelTabCount, setPanelTabCount] = useState(0);
   const [revealTurn, setRevealTurn] = useState<{ turnId: string; requestId: number } | null>(null);
-  const [tabToOpen, setTabToOpen] = useState<{ id: "diff" | "overview"; requestId: number } | null>(null);
+  const [tabToOpen, setTabToOpen] = useState<{ id: "diff" | "overview" | "files"; requestId: number } | null>(null);
   const [composerHeight, setComposerHeight] = useState(0);
   const [layoutSizes, setLayoutSizes] = useState({ layoutWidth: 0, conversationWidth: 0 });
   const composerOverlayRef = useRef<HTMLDivElement>(null);
@@ -165,6 +166,15 @@ export function ThreadPage() {
     setPanelOpen(true);
   }, [setPanelOpen]);
 
+  const handleOpenWorkspaceFile = useCallback((filePath: string, line?: number) => {
+    setFileToOpen((previous) => ({
+      path: filePath,
+      ...(line !== undefined ? { line } : {}),
+      requestId: (previous?.requestId ?? 0) + 1,
+    }));
+    setPanelOpen(true);
+  }, [setPanelOpen]);
+
   const handleChatSendMessage = useCallback(
     (text: string) => (threadId ? sendMessage(threadId, text) : Promise.resolve()),
     [sendMessage, threadId],
@@ -227,6 +237,7 @@ export function ThreadPage() {
     setViewingSubagentId(null);
     setImageToOpen(null);
     setHtmlRenderToOpen(null);
+    setFileToOpen(null);
     setRevealTurn(null);
     setTabToOpen(null);
     setActivePanelTab(null);
@@ -288,38 +299,78 @@ export function ThreadPage() {
             }}
             imageToOpen={imageToOpen?.threadId === threadId ? imageToOpen : null}
             htmlRenderToOpen={htmlRenderToOpen?.threadId === threadId ? htmlRenderToOpen : null}
+            fileToOpen={fileToOpen}
             onClose={() => setPanelOpen(false)}
           />
         }
       >
-        {canManageThread && (
-          <div className="flex shrink-0 justify-end border-b border-line-2 px-3 py-1 md:hidden">
-            <Button type="button" variant="ghost" size="sm" aria-label="打开会话概览" onClick={toggleOverview}>
-              <ListChecks className="size-3.5" />会话概览
-            </Button>
-          </div>
-        )}
-        <header className="hidden shrink-0 bg-background md:block">
-          <div className="flex min-h-[56px] items-center gap-2 px-5 pb-2.5 pt-2.5">
+        <header
+          className={`flex shrink-0 items-center justify-between gap-2 border-b border-border bg-background px-3 md:h-[var(--workspace-topbar-height)] md:px-5 ${
+            trajectoryRuntime || canManageThread ? "h-10" : "hidden md:flex"
+          }`}
+        >
+          <div className="hidden min-w-0 flex-1 items-center gap-2 md:flex">
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[14px] leading-5 text-label-1">{thread?.title ?? "会话"}</div>
+              <div className="truncate text-[14px] font-medium leading-5 text-foreground">{thread?.title ?? "会话"}</div>
               {project && (
-                <div className="mt-0.5 flex items-center gap-1 text-[12px] leading-[18px] text-label-3">
-                  <FolderGit2 className="h-3 w-3 shrink-0" strokeWidth={1.8} />
+                <div className="mt-0.5 flex items-center gap-1 text-[11.5px] leading-4 text-muted-foreground">
+                  <FolderGit2 className="h-3 w-3 shrink-0" strokeWidth={1.75} />
                   <span className="truncate">{project.name}</span>
                 </div>
               )}
             </div>
-            {canManageThread && (
-              <>
+          </div>
+
+          {trajectoryRuntime && (
+            <div
+              role="tablist"
+              aria-label="会话视图"
+              className="inline-flex shrink-0 items-center gap-0.5 rounded-lg border border-border/80 bg-muted p-0.5"
+            >
+              {([["chat", "对话"], ["trajectory", "轨迹"]] as const).map(([id, label]) => (
+                <button
+                  key={id}
+                  id={`thread-${id}-tab`}
+                  type="button"
+                  role="tab"
+                  aria-selected={view === id}
+                  aria-controls="thread-view-panel"
+                  className={`rounded-md px-2.5 py-1 text-xs font-medium leading-4 transition-colors ${
+                    view === id
+                      ? "bg-background text-foreground shadow-xs"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                  onClick={() => selectView(id)}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {canManageThread && (
+            <div className="ml-auto flex shrink-0 items-center gap-0.5 md:ml-2">
+              <Button
+                type="button"
+                variant="ghost"
+                size="xs"
+                aria-label="打开会话概览"
+                aria-expanded={overviewVisible}
+                className="text-muted-foreground hover:text-foreground md:hidden"
+                onClick={toggleOverview}
+              >
+                <ListChecks className="size-3.5" />
+                概览
+              </Button>
+              <div className="hidden items-center gap-0.5 md:flex">
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="切换会话概览"
                   title="会话概览"
                   aria-expanded={overviewVisible}
-                  className="text-muted-foreground"
+                  className={overviewVisible ? "bg-accent text-foreground" : "text-muted-foreground"}
                   onClick={toggleOverview}
                 >
                   <ListChecks className="h-4 w-4" />
@@ -327,7 +378,7 @@ export function ThreadPage() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="分享会话"
                   title="分享会话"
                   className="text-muted-foreground"
@@ -338,12 +389,12 @@ export function ThreadPage() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="打开工作区面板"
                   title="打开工作区面板"
                   aria-controls="thread-workspace-panel"
                   aria-expanded={panelOpen}
-                  className="text-muted-foreground"
+                  className={panelOpen ? "bg-accent text-foreground" : "text-muted-foreground"}
                   onClick={() => setPanelOpen(true)}
                 >
                   <PanelRightOpen className="h-4 w-4" />
@@ -351,7 +402,7 @@ export function ThreadPage() {
                 <Button
                   type="button"
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label="互换对话区与工作区位置"
                   title={panelPlacement === "right" ? "将工作区移到左侧" : "将工作区移到右侧"}
                   className="text-muted-foreground"
@@ -359,38 +410,20 @@ export function ThreadPage() {
                 >
                   <ArrowLeftRight className="h-4 w-4" />
                 </Button>
-              </>
-            )}
-          </div>
+              </div>
+            </div>
+          )}
         </header>
         {archived && (
-          <p className="flex items-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-2 text-sm text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-100">
-            <Archive className="h-4 w-4 shrink-0" strokeWidth={1.8} />
+          <p className="flex items-center gap-2 border-b border-warning/30 bg-warning-surface px-4 py-2 text-xs text-foreground">
+            <Archive className="h-3.5 w-3.5 shrink-0 text-warning-foreground" strokeWidth={1.75} />
             该会话已归档，仅可查看。可在「设置 → 归档对话」中恢复后继续。
           </p>
         )}
         {legacySession && (
-          <p className="border-b px-4 py-2 text-sm text-muted-foreground">
+          <p className="border-b border-border bg-muted/50 px-4 py-2 text-xs text-muted-foreground">
             旧 Copilot 会话仅保留历史浏览，请新建 Codex 或 DSH 会话继续工作。
           </p>
-        )}
-        {trajectoryRuntime && (
-          <div role="tablist" aria-label="会话视图" className="flex shrink-0 gap-4 border-b px-4">
-            {([["chat", "对话"], ["trajectory", "轨迹"]] as const).map(([id, label]) => (
-              <button
-                key={id}
-                id={`thread-${id}-tab`}
-                type="button"
-                role="tab"
-                aria-selected={view === id}
-                aria-controls="thread-view-panel"
-                className={`border-b-2 px-1 py-2 text-[13px] transition-colors ${view === id ? "border-primary text-foreground" : "border-transparent text-muted-foreground hover:text-foreground"}`}
-                onClick={() => selectView(id)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
         )}
         <div
           id="thread-view-panel"
@@ -412,6 +445,7 @@ export function ThreadPage() {
                 onSubagentViewChange={setViewingSubagentId}
                 onOpenImage={canManageThread ? handleOpenImage : undefined}
                 onOpenHtmlRender={canManageThread ? handleOpenHtmlRender : undefined}
+                onOpenWorkspaceFile={canManageThread ? handleOpenWorkspaceFile : undefined}
                 onSendMessage={canInteract ? handleChatSendMessage : undefined}
               />
             )}
@@ -448,12 +482,12 @@ export function ThreadPage() {
               <div className="relative mx-auto w-full max-w-[var(--chat-content-max-width)] px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
                 <div className="pointer-events-auto">
                   {pendingPermission && (
-                    <div className="mx-auto mb-2 w-full rounded-[16px] border border-amber-200 bg-amber-50 p-3 text-amber-950 shadow-sm dark:border-amber-900/60 dark:bg-amber-950/40 dark:text-amber-50">
+                    <div className="mx-auto mb-2 w-full rounded-2xl border border-warning/35 bg-warning-surface p-3 text-foreground shadow-sm">
                       <div className="flex items-start gap-2">
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-500" />
+                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning-foreground" />
                         <div className="min-w-0 flex-1">
                           <div className="text-[13px] font-medium">{thread?.runtime === "dsh" ? "DSH" : "Codex"} 请求权限</div>
-                          <div className="mt-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                          <div className="mt-0.5 text-[11px] text-warning-foreground">
                             {pendingPermission.kind === "command"
                               ? "执行命令"
                               : pendingPermission.kind === "file"
@@ -461,12 +495,12 @@ export function ThreadPage() {
                                 : "访问额外权限"}
                           </div>
                           {pendingPermission.command && (
-                            <pre className="mt-2 max-h-28 overflow-auto rounded-md bg-amber-100/80 px-2 py-1.5 text-[11px] leading-4 whitespace-pre-wrap break-all dark:bg-amber-900/40">
+                            <pre className="mt-2 max-h-28 overflow-auto rounded-md border border-border/60 bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all text-foreground">
                               {pendingPermission.command}
                             </pre>
                           )}
                           {pendingPermission.reason && (
-                            <p className="mt-1.5 text-[11px] leading-4 text-amber-800/90 dark:text-amber-200/90">
+                            <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
                               {pendingPermission.reason}
                             </p>
                           )}

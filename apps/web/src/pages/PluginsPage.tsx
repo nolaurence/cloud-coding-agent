@@ -59,17 +59,17 @@ function MarketplaceCard({
   onInstall: () => void;
 }) {
   return (
-    <article className="flex h-full flex-col gap-3 rounded-[16px] border-[0.5px] border-line-3 bg-elevated p-4">
+    <article className="flex h-full flex-col gap-3 rounded-xl border border-border bg-card p-4 transition-colors">
       <div className="flex min-w-0 items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-hover text-[15px] font-semibold text-label-2">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-[15px] font-semibold text-muted-foreground">
           {initialOf(plugin.name)}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center gap-2">
-            <h3 className="min-w-0 truncate text-[14px] font-medium leading-5 text-label-1">{plugin.name}</h3>
-            {plugin.version && <span className="shrink-0 text-[11px] text-label-3">v{plugin.version}</span>}
+            <h3 className="min-w-0 truncate text-[14px] font-medium leading-5 text-foreground">{plugin.name}</h3>
+            {plugin.version && <span className="shrink-0 text-[11px] text-muted-foreground">v{plugin.version}</span>}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-4 text-label-3">
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px] leading-4 text-muted-foreground">
             {plugin.author && <span className="truncate">{plugin.author}</span>}
             <span>{plugin.category}</span>
             {plugin.license && <span>{plugin.license}</span>}
@@ -77,20 +77,20 @@ function MarketplaceCard({
         </div>
         {plugin.installed && <Badge variant="secondary">已安装</Badge>}
       </div>
-      <p className="line-clamp-3 text-[13px] leading-5 text-label-2">
+      <p className="line-clamp-3 text-[13px] leading-5 text-muted-foreground">
         {plugin.description || "暂无描述"}
       </p>
       {plugin.tags.length > 0 && (
         <div className="flex flex-wrap gap-1">
           {plugin.tags.slice(0, 5).map((tag) => (
-            <span key={tag} className="rounded-[6px] bg-hover px-1.5 py-0.5 text-[11px] text-label-3">
+            <span key={tag} className="rounded-md bg-secondary px-1.5 py-0.5 text-[11px] text-muted-foreground">
               {tag}
             </span>
           ))}
         </div>
       )}
       <div className="mt-auto flex items-end justify-between gap-2 pt-1">
-        <span className="min-w-0 truncate text-[11px] text-label-3" title={plugin.source}>
+        <span className="min-w-0 truncate text-[11px] text-secondary-label" title={plugin.source}>
           {sourceLabel(plugin)}
         </span>
         <Button
@@ -123,28 +123,28 @@ function InstalledCard({
   const invalidComponents = plugin.skills.some((skill) => !skill.valid)
     || plugin.mcpServers.some((server) => !server.valid);
   return (
-    <article className="rounded-[16px] border-[0.5px] border-line-3 bg-elevated p-4">
+    <article className="rounded-xl border border-border bg-card p-4">
       <div className="flex min-w-0 items-start gap-3">
-        <span className="flex size-9 shrink-0 items-center justify-center rounded-[10px] bg-hover text-[15px] font-semibold text-label-2">
+        <span className="flex size-9 shrink-0 items-center justify-center rounded-lg bg-muted text-[15px] font-semibold text-muted-foreground">
           {initialOf(plugin.name)}
         </span>
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h3 className="min-w-0 truncate text-[14px] font-medium leading-5 text-label-1">
+            <h3 className="min-w-0 truncate text-[14px] font-medium leading-5 text-foreground">
               {plugin.displayName || plugin.name}
             </h3>
-            {plugin.version && <span className="text-[11px] text-label-3">v{plugin.version}</span>}
+            {plugin.version && <span className="text-[11px] text-muted-foreground">v{plugin.version}</span>}
             <Badge variant={plugin.conformance === "agent-plugins-1.0.0" ? "secondary" : "outline"}>
               {plugin.conformance === "agent-plugins-1.0.0" ? "Agent Plugins 1.0" : "兼容模式"}
             </Badge>
-            {!plugin.enabled && <span className="text-[11px] text-label-3">已停用</span>}
+            {!plugin.enabled && <span className="text-[11px] text-secondary-label">已停用</span>}
           </div>
-          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] leading-4 text-label-3">
+          <div className="mt-0.5 flex flex-wrap items-center gap-x-2 text-[12px] leading-4 text-muted-foreground">
             <span className="truncate">{sourceLabel(plugin)}</span>
             {plugin.license && <span>{plugin.license}</span>}
           </div>
           {plugin.description && (
-            <p className="mt-1.5 text-[13px] leading-5 text-label-2">{plugin.description}</p>
+            <p className="mt-1.5 text-[13px] leading-5 text-muted-foreground">{plugin.description}</p>
           )}
           <ComponentChips plugin={plugin} />
         </div>
@@ -160,7 +160,7 @@ function InstalledCard({
             size="icon-sm"
             aria-label={`卸载 ${plugin.name}`}
             title="卸载插件"
-            className="text-label-3 hover:text-destructive"
+            className="text-muted-foreground hover:text-error-foreground"
             onClick={onUninstall}
           >
             <Trash2 className="h-3.5 w-3.5" />
@@ -169,7 +169,7 @@ function InstalledCard({
       </div>
 
       {plugin.error && (
-        <p className="mt-3 flex items-start gap-2 rounded-[10px] bg-destructive/10 px-3 py-2 text-[12px] leading-5 text-destructive">
+        <p className="mt-3 flex items-start gap-2 rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-[12px] leading-5 text-error-foreground">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{plugin.error}</span>
         </p>
@@ -318,14 +318,14 @@ export function PluginsPage() {
     <div className="space-y-5">
       <header className="flex flex-wrap items-start justify-between gap-3">
         <div className="min-w-0">
-          <h2 className="text-[16px] leading-6 text-label-1">插件</h2>
-          <p className="mt-1 text-[13px] leading-5 text-label-3">
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">插件</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
             兼容{" "}
             <a
-              className="text-[var(--ds-link)] hover:underline"
+              className="text-info-foreground hover:underline"
               href="https://agent-plugins.org/specification"
               target="_blank"
-              rel="noreferrer"
+              rel="noopener noreferrer"
             >
               Agent Plugins 1.0.0
             </a>{" "}
@@ -333,7 +333,7 @@ export function PluginsPage() {
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
-          <Button type="button" variant="ghost" size="sm" disabled={loading || busy} onClick={() => void refresh()}>
+          <Button type="button" variant="outline" size="sm" disabled={loading || busy} onClick={() => void refresh()}>
             <RefreshCw className={cn("h-3.5 w-3.5", (loading || busy) && "animate-spin")} />
             刷新
           </Button>
@@ -345,7 +345,7 @@ export function PluginsPage() {
       </header>
 
       {installOpen && (
-        <div className="rounded-[16px] border-[0.5px] border-line-3 bg-elevated p-3">
+        <div className="rounded-xl border border-border bg-card p-3.5">
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               value={installSource}
@@ -372,7 +372,7 @@ export function PluginsPage() {
             placeholder="可选：仓库内子目录，例如 plugins/aws-serverless"
             aria-label="插件子目录"
           />
-          <p className="mt-2 text-[12px] leading-5 text-label-3">
+          <p className="mt-2 text-xs leading-5 text-muted-foreground">
             支持标准 Agent Plugin（<code>plugin.json</code> 声明 <code>$schema</code>），也支持
             Claude/Codex/Copilot 的插件目录（<code>.codex-plugin/plugin.json</code> 等，按兼容模式加载）。
           </p>
@@ -380,20 +380,20 @@ export function PluginsPage() {
       )}
 
       {error && (
-        <div className="flex items-start gap-2 rounded-[12px] bg-destructive/10 px-3 py-2 text-[13px] leading-5 text-destructive">
+        <div className="flex items-start gap-2 rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs leading-5 text-error-foreground">
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
           <span className="min-w-0 [overflow-wrap:anywhere]">{error}</span>
         </div>
       )}
       {notice && (
-        <div className="flex items-start gap-2 rounded-[12px] bg-hover px-3 py-2 text-[13px] leading-5 text-label-2">
-          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+        <div className="flex items-start gap-2 rounded-lg border border-border bg-muted px-3 py-2 text-xs leading-5 text-foreground">
+          <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success-foreground" />
           <span className="min-w-0">{notice}</span>
         </div>
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-1 rounded-[12px] bg-hover p-1">
+        <div className="inline-flex items-center gap-0.5 rounded-lg border border-border/80 bg-muted p-0.5">
           {([
             ["market", "市场"],
             ["installed", plugins.length > 0 ? `已安装 · ${plugins.length}` : "已安装"],
@@ -402,8 +402,8 @@ export function PluginsPage() {
               key={value}
               type="button"
               className={cn(
-                "rounded-[9px] px-2.5 py-1 text-[13px] leading-5 transition-colors",
-                tab === value ? "bg-elevated text-label-1 shadow-sm" : "text-label-3 hover:text-label-2",
+                "rounded-md px-2.5 py-1 text-xs font-medium leading-4 transition-colors",
+                tab === value ? "bg-background text-foreground shadow-xs" : "text-muted-foreground hover:text-foreground",
               )}
               onClick={() => setTab(value)}
             >
@@ -429,7 +429,7 @@ export function PluginsPage() {
       </div>
 
       {tab === "market" && marketOpen && (
-        <div className="rounded-[16px] border-[0.5px] border-line-3 bg-elevated p-3">
+        <div className="rounded-xl border border-border bg-card p-3.5">
           <div className="flex flex-col gap-2 sm:flex-row">
             <Input
               value={marketSource}
@@ -498,16 +498,16 @@ export function PluginsPage() {
             </div>
           )}
           {filtered.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-[16px] border-[0.5px] border-line-3 bg-elevated px-4 py-10 text-center">
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-10 text-center">
               {(loading || busy) && catalog.length === 0 ? (
                 <>
-                  <Loader2 className="h-5 w-5 animate-spin text-label-caption" />
-                  <p className="text-[13px] text-label-3">正在加载插件市场…</p>
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground">正在加载插件市场…</p>
                 </>
               ) : (
                 <>
-                  <Package className="h-5 w-5 text-label-caption" />
-                  <p className="text-[13px] text-label-3">
+                  <Package className="h-5 w-5 text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground">
                     {catalog.length === 0 ? "当前没有市场条目，请检查网络后刷新，或添加自己的市场源。" : "没有匹配的插件。"}
                   </p>
                 </>
@@ -532,16 +532,16 @@ export function PluginsPage() {
       {tab === "installed" && (
         <div className="space-y-3">
           {plugins.length === 0 ? (
-            <div className="flex flex-col items-center gap-2 rounded-[16px] border-[0.5px] border-line-3 bg-elevated px-4 py-10 text-center">
+            <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-10 text-center">
               {loading || busy ? (
                 <>
-                  <Loader2 className="h-5 w-5 animate-spin text-label-caption" />
-                  <p className="text-[13px] text-label-3">正在加载已安装插件…</p>
+                  <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground">正在加载已安装插件…</p>
                 </>
               ) : (
                 <>
-                  <Package className="h-5 w-5 text-label-caption" />
-                  <p className="text-[13px] text-label-3">还没有安装插件。</p>
+                  <Package className="h-5 w-5 text-muted-foreground" />
+                  <p className="text-xs text-muted-foreground">还没有安装插件。</p>
                   <Button type="button" variant="outline" size="sm" onClick={() => setTab("market")}>
                     去市场看看
                   </Button>

@@ -264,54 +264,56 @@ export function ProvidersSettings() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
-        <div>
-          <h2 className="text-base">模型服务</h2>
-          <p className="text-xs text-muted-foreground">Codex 支持原生 Responses；Chat Completions 由内置网关转换。上游需支持流式工具调用。Anthropic 请使用 OpenAI 兼容接口。</p>
-          <p className="text-xs text-zinc-500">
-            支持 OpenAI 兼容协议(Chat Completions)和 OpenAI Responses 协议,以及 Azure / Anthropic
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">模型服务</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            支持 OpenAI 兼容协议（Chat Completions）、OpenAI Responses 协议及 Azure OpenAI；Codex 支持原生 Responses，Chat Completions 由内置网关转换（上游需支持流式工具调用）；Anthropic 请使用 OpenAI 兼容接口。
           </p>
         </div>
-        <Button size="sm" onClick={() => openEdit()}>
+        <Button size="sm" className="shrink-0" onClick={() => openEdit()}>
           <Plus className="h-3.5 w-3.5" /> 添加
         </Button>
       </div>
 
       <div className="flex flex-col gap-3">
         {settings.providers.length === 0 && (
-          <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500 dark:border-zinc-700">
+          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
             还没有配置模型服务
           </div>
         )}
         {settings.providers.map((p) => (
-          <div key={p.id} className="rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div key={p.id} className="rounded-xl border border-border bg-card px-4 py-3.5 transition-colors">
             <div className="flex items-center gap-2">
               <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium">{p.name}</div>
-                <div className="mono truncate text-xs text-zinc-500">{p.baseUrl}</div>
+                <div className="text-sm font-medium text-foreground">{p.name}</div>
+                <div className="mono truncate text-xs text-muted-foreground">{p.baseUrl}</div>
               </div>
               <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[10px] font-normal">
                 {p.type === "openai" ? (p.wireApi === "responses" ? "openai-responses" : "openai") : p.type}
               </Badge>
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label={`编辑 ${p.name}`}
                 title="编辑"
+                className="text-muted-foreground hover:text-foreground"
                 onClick={() => openEdit(p)}
               >
                 <Pencil className="h-3.5 w-3.5" />
               </Button>
               <Button
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label={`删除 ${p.name}`}
+                title="删除"
+                className="text-muted-foreground hover:text-error-foreground"
                 onClick={() => setDeleting(p)}
               >
-                <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                <Trash2 className="h-3.5 w-3.5" />
               </Button>
             </div>
-            <div className="mt-2 flex flex-wrap gap-1">
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
               {p.models.map((m) => (
                 <Badge key={m.id} variant="secondary" className="h-5 px-1.5 font-mono text-[10px] font-normal">
                   {m.name ?? m.id}
@@ -356,17 +358,17 @@ export function ProvidersSettings() {
               />
             </LabeledField>
             {editing.type !== "anthropic" && (
-              <LabeledField label="协议 (Wire API)">
+              <LabeledField label="协议（Wire API）">
                 <Select
                   value={editing.wireApi ?? "completions"}
                   onValueChange={(wireApi) => setEditing({ ...editing, wireApi: wireApi as WireApi })}
                 >
-                  <SelectTrigger className="w-full" aria-label="协议 (Wire API)">
+                  <SelectTrigger className="w-full" aria-label="协议（Wire API）">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="completions">openai(Chat Completions)</SelectItem>
-                    <SelectItem value="responses">openai-responses(Responses API)</SelectItem>
+                    <SelectItem value="completions">OpenAI（Chat Completions）</SelectItem>
+                    <SelectItem value="responses">OpenAI Responses（Responses API）</SelectItem>
                   </SelectContent>
                 </Select>
               </LabeledField>
@@ -389,7 +391,7 @@ export function ProvidersSettings() {
             )}
             <div className="mb-3">
               <div className="mb-2 flex min-h-7 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-xs font-medium text-zinc-500 dark:text-zinc-400">模型列表</div>
+                <div className="text-xs font-medium text-muted-foreground">模型列表</div>
                 <div className="flex shrink-0 justify-end gap-1.5">
                   {editing.type === "openai" && (
                     <Button
@@ -409,7 +411,7 @@ export function ProvidersSettings() {
                   </Button>
                 </div>
               </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] gap-2 px-2 pb-1 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] gap-2 px-2 pb-1 text-[11px] text-muted-foreground">
                 <span>模型 ID</span>
                 <span>显示名称</span>
                 <span>上下文 Token</span>
@@ -417,7 +419,7 @@ export function ProvidersSettings() {
               </div>
               <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
                 {editing.models.map((model, index) => (
-                  <div key={index} className="rounded-lg border border-zinc-200 p-2 dark:border-zinc-800">
+                  <div key={index} className="rounded-lg border border-border bg-muted/30 p-2">
                     <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] items-center gap-2">
                       <Input
                         className="font-mono"
@@ -446,7 +448,7 @@ export function ProvidersSettings() {
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="text-zinc-500 hover:text-red-500"
+                        className="text-muted-foreground hover:text-error-foreground"
                         title="删除模型"
                         aria-label={`删除第 ${index + 1} 个模型`}
                         onClick={() => removeModel(index)}
@@ -455,7 +457,7 @@ export function ProvidersSettings() {
                       </Button>
                     </div>
                     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span className="mr-0.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+                      <span className="mr-0.5 text-[11px] text-muted-foreground">
                         推理强度
                       </span>
                       <ReasoningEffortPill
@@ -484,7 +486,7 @@ export function ProvidersSettings() {
                       })}
                       {model.supportedReasoningEfforts && model.supportedReasoningEfforts.length > 0 && (
                         <div className="ml-auto flex items-center gap-1.5 pl-2">
-                          <span className="text-[11px] text-zinc-500 dark:text-zinc-400">默认</span>
+                          <span className="text-[11px] text-muted-foreground">默认</span>
                           <Select
                             value={model.defaultReasoningEffort ?? "model-default"}
                             onValueChange={(value) =>
@@ -516,18 +518,18 @@ export function ProvidersSettings() {
                   </div>
                 ))}
                 {editing.models.length === 0 && (
-                  <div className="rounded-lg border border-dashed px-3 py-4 text-center text-xs text-zinc-500">
+                  <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
                     暂无模型，请点击“添加模型”
                   </div>
                 )}
               </div>
-              <p className="mt-1.5 text-[11px] text-zinc-500 dark:text-zinc-400">
+              <p className="mt-1.5 text-[11px] text-muted-foreground">
                 上下文留空、推理强度选择“自动”时，优先使用模型服务返回的能力或内置默认值。
               </p>
             </div>
             <div aria-live="polite">
-              {error && <div className="mb-2 text-xs text-red-500">{error}</div>}
-              {!error && notice && <div className="mb-2 text-xs text-emerald-600 dark:text-emerald-400">{notice}</div>}
+              {error && <div className="mb-2 text-xs text-error-foreground">{error}</div>}
+              {!error && notice && <div className="mb-2 text-xs text-success-foreground">{notice}</div>}
             </div>
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setEditing(null)}>

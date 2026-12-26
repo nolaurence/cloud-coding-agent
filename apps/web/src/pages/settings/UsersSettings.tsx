@@ -159,7 +159,7 @@ export function UsersSettings() {
 
   if (loading) {
     return (
-      <div className="flex min-h-48 items-center justify-center text-zinc-400">
+      <div className="flex min-h-48 items-center justify-center text-muted-foreground">
         <Loader2 className="h-5 w-5 animate-spin" aria-label="正在加载" />
       </div>
     );
@@ -170,7 +170,7 @@ export function UsersSettings() {
       {error && (
         <div
           role="alert"
-          className="rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-700 dark:border-red-950 dark:bg-red-950/30 dark:text-red-300"
+          className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground"
         >
           <div className="flex items-center justify-between gap-3">
             <span>{error}</span>
@@ -186,15 +186,15 @@ export function UsersSettings() {
       {registration && (
         <section>
           <div className="mb-3">
-            <h2 className="text-base">注册设置</h2>
-            <p className="text-xs text-zinc-500">控制新用户是否必须使用有效邀请码注册</p>
+            <h2 className="text-[15px] font-semibold tracking-tight text-foreground">注册设置</h2>
+            <p className="mt-1 text-xs text-muted-foreground">控制新用户是否必须使用有效邀请码注册。</p>
           </div>
 
-          <div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800">
-            <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <div className="overflow-hidden rounded-xl border border-border bg-card">
+            <div className="flex items-center justify-between gap-4 px-4 py-3.5">
               <div className="min-w-0">
-                <div className="text-sm font-medium">要求邀请码</div>
-                <div className="text-xs text-zinc-500">
+                <div className="text-sm font-medium text-foreground">要求邀请码</div>
+                <div className="text-xs text-muted-foreground">
                   关闭后，任何人都可以直接创建普通用户账户
                 </div>
               </div>
@@ -206,11 +206,11 @@ export function UsersSettings() {
               />
             </div>
 
-            <div className="border-t border-zinc-200 px-4 py-3 dark:border-zinc-800">
+            <div className="border-t border-border px-4 py-3.5">
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div>
-                  <div className="text-sm font-medium">有效邀请码</div>
-                  <div className="text-xs text-zinc-500">完整邀请码仅在创建时显示</div>
+                  <div className="text-sm font-medium text-foreground">有效邀请码</div>
+                  <div className="text-xs text-muted-foreground">完整邀请码仅在创建时显示</div>
                 </div>
                 <Button size="sm" disabled={creatingInvite} onClick={() => void generateInvite()}>
                   {creatingInvite ? (
@@ -223,20 +223,20 @@ export function UsersSettings() {
               </div>
 
               {registration.inviteRequired && registration.invites.length === 0 && (
-                <div className="mb-3 rounded-md bg-amber-50 px-3 py-2 text-xs text-amber-700 dark:bg-amber-950/30 dark:text-amber-300">
+                <div className="mb-3 rounded-lg border border-warning/30 bg-warning-surface px-3 py-2 text-xs text-warning-foreground">
                   当前没有有效邀请码，新用户暂时无法注册。
                 </div>
               )}
 
               {registration.invites.length === 0 ? (
-                <div className="py-4 text-center text-sm text-zinc-500">还没有邀请码</div>
+                <div className="py-4 text-center text-sm text-muted-foreground">还没有邀请码</div>
               ) : (
-                <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+                <div className="divide-y divide-border">
                   {registration.invites.map((invite) => (
                     <div key={invite.id} className="flex items-center gap-3 py-2.5">
                       <div className="min-w-0 flex-1">
-                        <div className="font-mono text-sm">{invite.hint}</div>
-                        <div className="truncate text-xs text-zinc-500">
+                        <div className="font-mono text-sm text-foreground">{invite.hint}</div>
+                        <div className="truncate text-xs text-muted-foreground">
                           {invite.createdBy} 创建于 {formatDate(invite.createdAt)}
                         </div>
                       </div>
@@ -245,9 +245,10 @@ export function UsersSettings() {
                         size="icon-sm"
                         aria-label={`撤销邀请码 ${invite.hint}`}
                         title="撤销邀请码"
+                        className="text-muted-foreground hover:text-error-foreground"
                         onClick={() => setRevokeTarget(invite)}
                       >
-                        <Trash2 className="h-4 w-4 text-red-500" />
+                        <Trash2 className="h-3.5 w-3.5" />
                       </Button>
                     </div>
                   ))}
@@ -261,17 +262,17 @@ export function UsersSettings() {
       <section>
         <div className="mb-3 flex items-end justify-between gap-3">
           <div>
-            <h2 className="text-base">注册用户</h2>
-            <p className="text-xs text-zinc-500">管理员可以调整其他用户的系统角色</p>
+            <h2 className="text-[15px] font-semibold tracking-tight text-foreground">注册用户</h2>
+            <p className="mt-1 text-xs text-muted-foreground">管理员可以调整其他用户的系统角色。</p>
           </div>
           <Badge variant="secondary">{users.length} 位用户</Badge>
         </div>
 
-        <div className="overflow-hidden rounded-lg border border-zinc-200 dark:border-zinc-800">
+        <div className="overflow-hidden rounded-xl border border-border bg-card">
           {users.length === 0 ? (
-            <div className="p-6 text-center text-sm text-zinc-500">暂无注册用户</div>
+            <div className="p-6 text-center text-sm text-muted-foreground">暂无注册用户</div>
           ) : (
-            <div className="divide-y divide-zinc-200 dark:divide-zinc-800">
+            <div className="divide-y divide-border">
               {users.map((managedUser) => {
                 const isCurrent = managedUser.username === currentUser?.username;
                 const roleLocked = managedUser.protected || isCurrent;
@@ -280,20 +281,20 @@ export function UsersSettings() {
                     key={managedUser.username}
                     className="flex flex-wrap items-center gap-3 px-4 py-3"
                   >
-                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-md bg-zinc-100 dark:bg-zinc-800">
+                    <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-muted">
                       {managedUser.role === "admin" ? (
-                        <ShieldCheck className="h-4 w-4 text-blue-500" />
+                        <ShieldCheck className="h-4 w-4 text-info-foreground" />
                       ) : (
-                        <UserRound className="h-4 w-4 text-zinc-500" />
+                        <UserRound className="h-4 w-4 text-muted-foreground" />
                       )}
                     </div>
                     <div className="min-w-40 flex-1">
                       <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="truncate text-sm font-medium">{managedUser.username}</span>
+                        <span className="truncate text-sm font-medium text-foreground">{managedUser.username}</span>
                         {isCurrent && <Badge variant="outline">当前账户</Badge>}
                         {managedUser.protected && <Badge variant="outline">初始管理员</Badge>}
                       </div>
-                      <div className="text-xs text-zinc-500">
+                      <div className="text-xs text-muted-foreground">
                         注册于 {formatDate(managedUser.createdAt)}
                       </div>
                     </div>

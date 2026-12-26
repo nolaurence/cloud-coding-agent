@@ -26,27 +26,34 @@ export function SettingsLayout() {
         ];
 
   return (
-    <div className="flex h-full flex-col sm:flex-row">
-      <nav className="flex w-full shrink-0 gap-1 overflow-x-auto border-b border-zinc-200 p-2 [scrollbar-width:none] sm:w-44 sm:flex-col sm:overflow-x-visible sm:border-r sm:border-b-0 sm:p-3 dark:border-zinc-800 [&::-webkit-scrollbar]:hidden">
-        <div className="mb-3 hidden px-2 text-xs text-zinc-400 sm:block">设置</div>
+    <div className="flex h-full flex-col bg-background sm:flex-row">
+      <nav
+        aria-label="设置导航"
+        className="flex w-full shrink-0 gap-1 overflow-x-auto border-b border-sidebar-border bg-sidebar p-2 [scrollbar-width:none] sm:w-52 sm:flex-col sm:overflow-x-visible sm:border-r sm:border-b-0 sm:p-3 [&::-webkit-scrollbar]:hidden"
+      >
+        <div className="mb-2 hidden px-2.5 text-[11px] font-medium tracking-wide text-sidebar-muted-foreground sm:block">
+          设置
+        </div>
         {navItems.map((item) => (
           <NavLink
             key={item.to}
             to={item.to}
             className={({ isActive }) =>
               cn(
-                buttonVariants({ variant: isActive ? "secondary" : "ghost", size: "sm" }),
-                "shrink-0 justify-start sm:w-full",
-                !isActive && "text-muted-foreground",
+                buttonVariants({ variant: "ghost", size: "sm" }),
+                "h-8 shrink-0 justify-start gap-2 rounded-md px-2.5 text-[13px] font-normal transition-colors sm:w-full",
+                isActive
+                  ? "bg-sidebar-row-active font-medium text-sidebar-foreground hover:bg-sidebar-row-active"
+                  : "text-sidebar-muted-foreground hover:bg-sidebar-row-hover hover:text-sidebar-foreground",
               )
             }
           >
-            <item.icon className="h-4 w-4" />
+            <item.icon className="size-4 shrink-0" strokeWidth={1.75} />
             {item.label}
           </NavLink>
         ))}
       </nav>
-      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
+      <div className="min-h-0 min-w-0 flex-1 overflow-y-auto bg-background p-4 pb-[max(1.5rem,env(safe-area-inset-bottom))] sm:p-6">
         <div className="mx-auto max-w-2xl">
           <Outlet />
         </div>

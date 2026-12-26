@@ -67,7 +67,7 @@ function ResourceMeter({ label, percent, value, detail }: { label: string; perce
     <div className="flex items-center justify-between gap-2"><span>{label}</span><span className="font-mono text-[12px] tabular-nums text-label-1">{value ?? (percent === null ? "—" : `${percent.toFixed(1)}%`)}</span></div>
     {percent !== null && <div className="h-0.5 overflow-hidden rounded-full bg-muted" role="progressbar"
       aria-label={label} aria-valuenow={Math.max(0, Math.min(100, percent))} aria-valuemin={0} aria-valuemax={100}>
-      <div className={`h-full rounded-full transition-[width] ${percent >= 90 ? "bg-amber-500" : "bg-label-3"}`} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
+      <div className={`h-full rounded-full transition-[width] ${percent >= 90 ? "bg-warning" : "bg-label-3"}`} style={{ width: `${Math.max(0, Math.min(100, percent))}%` }} />
     </div>}
     <div className="text-[11px] leading-4 text-label-3">{detail}</div>
   </div>;
@@ -115,7 +115,7 @@ function ResourceCard({ threadId }: { threadId: string }) {
       </div>
       {resources.notice && <p className="text-[11px] leading-4 text-label-3">{resources.notice}</p>}
     </> : <p className="text-label-3">{loading ? "正在读取真实资源指标…" : "资源指标暂不可用"}</p>}
-    {(!connected || error) && <p role="status" className="text-[11px] text-amber-600 dark:text-amber-400">{!connected ? "连接已断开，指标已暂停更新" : error}</p>}
+    {(!connected || error) && <p role="status" className="text-[11px] text-warning-foreground">{!connected ? "连接已断开，指标已暂停更新" : error}</p>}
   </OverviewSection>;
 }
 
@@ -199,7 +199,7 @@ export function SessionOverview({ threadId, onClose, onJump, onOpenChanges, inli
   return <aside aria-label="会话概览" className={`flex min-h-0 flex-col ${inline ? "max-h-full" : "h-full bg-background"}`}>
     <div className={`min-h-0 overflow-y-auto [scrollbar-width:thin] ${inline ? "" : "flex-1 p-3"}`}>
       {error && <p role="alert" className="mb-2 rounded-lg border border-destructive/20 p-2 text-[12px] text-destructive">{error}</p>}
-      <div data-slot="overview-surface" className="divide-y divide-border overflow-hidden rounded-lg border border-border bg-card/40">
+      <div data-slot="overview-surface" className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card shadow-xs">
       <OverviewSection title="当前概况" actions={
         <>
           <span title={status} aria-label={status} className="flex size-7 items-center justify-center text-label-3"><Activity className={`size-3.5 ${running ? "animate-pulse text-label-1" : ""}`} /></span>

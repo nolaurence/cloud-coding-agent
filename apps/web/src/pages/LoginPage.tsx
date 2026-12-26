@@ -71,13 +71,13 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex h-dvh items-center justify-center overflow-y-auto bg-white px-6 pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)] dark:bg-zinc-950">
-      <div className="w-full max-w-sm py-8">
-        <div className="mb-7 flex flex-col items-center gap-2">
-          <BrandLogo className="mb-1 h-14 w-14" />
-          <h1 className="text-lg">云端编码助手</h1>
-          <p className="text-xs text-zinc-500">
-            {mode === "login" ? "登录以继续" : "创建新账户"}
+    <div className="flex h-dvh items-center justify-center overflow-y-auto bg-background px-4 text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+      <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-7">
+        <div className="mb-6 flex flex-col items-center gap-2 text-center">
+          <BrandLogo className="mb-1 h-12 w-12" />
+          <h1 className="text-lg font-semibold tracking-tight text-foreground">云端编码助手</h1>
+          <p className="text-xs text-muted-foreground">
+            {mode === "login" ? "登录以继续使用工作区与个人助手" : "创建新账户以开始使用"}
           </p>
         </div>
         <form onSubmit={(e) => void submit(e)} className="flex flex-col gap-3">
@@ -108,18 +108,18 @@ export function LoginPage() {
                 autoComplete="new-password"
               />
               {policyLoading && (
-                <div className="flex items-center gap-1.5 text-xs text-zinc-500">
+                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
                   <Loader2 className="h-3.5 w-3.5 animate-spin" />
                   正在检查注册要求
                 </div>
               )}
               {!policyLoading && policyError && (
-                <div className="flex items-center justify-between gap-2 text-xs text-red-500" role="alert">
+                <div className="flex items-center justify-between gap-2 rounded-lg border border-error/20 bg-error-surface px-2.5 py-1.5 text-xs text-error-foreground" role="alert">
                   <span>{policyError}</span>
                   <Button
                     type="button"
                     variant="link"
-                    className="h-auto shrink-0 px-0 text-xs"
+                    className="h-auto shrink-0 px-0 text-xs text-error-foreground"
                     onClick={() => void loadRegistrationPolicy()}
                   >
                     重试
@@ -139,7 +139,7 @@ export function LoginPage() {
             </>
           )}
           {error && (
-            <div className="text-xs text-red-500" role="alert">
+            <div className="rounded-lg border border-error/20 bg-error-surface px-2.5 py-1.5 text-xs text-error-foreground" role="alert">
               {error}
             </div>
           )}
@@ -157,12 +157,12 @@ export function LoginPage() {
             {busy ? "请稍候…" : mode === "login" ? "登录" : "注册并登录"}
           </Button>
         </form>
-        <div className="mt-4 text-center text-xs text-zinc-500">
+        <div className="mt-4 text-center text-xs text-muted-foreground">
           {mode === "login" ? (
             <Button
               type="button"
               variant="link"
-              className="h-auto px-0 text-xs font-normal"
+              className="h-auto px-0 text-xs font-normal text-muted-foreground hover:text-foreground"
               onClick={() => {
                 setMode("register");
                 setError("");
@@ -174,7 +174,7 @@ export function LoginPage() {
             <Button
               type="button"
               variant="link"
-              className="h-auto px-0 text-xs font-normal"
+              className="h-auto px-0 text-xs font-normal text-muted-foreground hover:text-foreground"
               onClick={() => {
                 setMode("login");
                 setError("");

@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ArrowDown, Loader2 } from "lucide-react";
+import { ChevronDown, Loader2 } from "lucide-react";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
 import { useApp, useThreadState } from "../lib/store";
 import { deriveChatTimeline } from "../lib/chatTimeline";
 import type { HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
+import { MarkdownLinkContext } from "./Markdown";
 import { MessageContext } from "./chat/MessageContext";
 import { AssistantMessage } from "./chat/MessageBlocks";
 import { WorkingIndicator } from "./chat/ProcessGroup";
@@ -20,6 +21,7 @@ export function ChatView({
   onSubagentViewChange,
   onOpenImage,
   onOpenHtmlRender,
+  onOpenWorkspaceFile,
   onSendMessage,
   revealTurn,
 }: {
@@ -32,6 +34,7 @@ export function ChatView({
   onSubagentViewChange?: (subagentId: string | null) => void;
   onOpenImage?: (image: ImagePreviewTarget) => void;
   onOpenHtmlRender?: (target: HtmlRenderPreviewTarget) => void;
+  onOpenWorkspaceFile?: (filePath: string, line?: number) => void;
   onSendMessage?: (text: string) => Promise<void>;
   revealTurn?: { turnId: string; requestId: number } | null;
 }) {
@@ -188,6 +191,11 @@ export function ChatView({
     [onOpenHtmlRender, onOpenImage, onSendMessage, shareToken, shouldShowAuthors, threadId],
   );
 
+  const markdownLinkContextValue = useMemo(
+    () => ({ onOpenWorkspaceFile }),
+    [onOpenWorkspaceFile],
+  );
+
   if (loadError && !state.loaded) {
     return (
       <div className="flex h-full items-center justify-center px-6">
@@ -206,6 +214,7 @@ export function ChatView({
 
   return (
     <MessageContext.Provider value={messageContextValue}>
+      <MarkdownLinkContext.Provider value={markdownLinkContextValue}>
       <div className="relative h-full">
         <div
           ref={scrollRef}
@@ -217,7 +226,7 @@ export function ChatView({
         >
           <div
             className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col gap-5 px-3 pt-4 sm:px-4 sm:pt-5"
-            style={{ paddingBottom: Math.max(24, bottomInset + 16) }}
+            style={{ paddingBottom: Math.max(48, bottomInset + 44) }}
           >
             {selectedSubagent ? (
               <SubagentDetail
@@ -297,18 +306,25 @@ export function ChatView({
         </div>
 
         {!selectedSubagent && !atBottom && (
-          <button
-            type="button"
-            aria-label="回到最新消息"
-            title="回到最新消息"
-            className="absolute right-[max(16px,calc((100%-var(--chat-content-max-width))/2))] z-10 flex size-8 items-center justify-center rounded-full border border-border bg-popover/90 text-foreground shadow-md backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-            style={{ bottom: bottomInset + 16 }}
-            onClick={scrollToBottom}
+          <div
+            className="pointer-events-none absolute inset-x-0 z-30 flex justify-center px-3"
+            style={{ bottom: Math.max(12, bottomInset + 6) }}
           >
-            <ArrowDown className="h-4 w-4" />
-          </button>
+            <button
+              type="button"
+              aria-label="回到最新消息"
+              title="回到最新消息"
+              onPointerDown={(event) => event.preventDefault()}
+              className="pointer-events-auto inline-flex h-7 items-center gap-1 rounded-full border border-border bg-popover/90 px-2.5 text-xs font-medium text-foreground shadow-sm backdrop-blur-md transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+              onClick={scrollToBottom}
+            >
+              <ChevronDown className="size-3.5 text-muted-foreground" />
+              <span>回到底部</span>
+            </button>
+          </div>
         )}
       </div>
+      </MarkdownLinkContext.Provider>
     </MessageContext.Provider>
   );
 }

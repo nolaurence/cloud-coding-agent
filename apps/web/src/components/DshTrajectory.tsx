@@ -4,6 +4,7 @@ import { TrajectoryProjector, TrajectoryView, trajectoryTranslate, type Trajecto
 import type { DshTrajectoryEvent, DshTrajectoryPage, DshTrajectoryQuery } from "@cca/protocol";
 import { request } from "../lib/client";
 import { useApp } from "../lib/store";
+import { normalizeTrajectoryEvents } from "./trajectorySummary";
 import { Button } from "./ui/button";
 
 const DURATION_KEY = "cca-trajectory-actual-duration";
@@ -35,10 +36,11 @@ const completeViewRequest = () => {};
 /** 原生轨迹视图;Codex 与 DSH 会话的原始事件都由服务端投影为同一事件流后交由 vendored 投影器渲染。 */
 export default function DshTrajectory({ threadId, composerHeight }: { threadId: string; composerHeight: number }) {
   const connected = useApp(state => state.connected);
+  const runtime = useApp(state => state.threads.find(candidate => candidate.id === threadId)?.runtime);
   const [history, setHistory] = useState<HistoryState>({ events: [], hasMoreBefore: false, loading: true, loadingOlder: false, error: null });
   const [actualDuration, setDuration] = useState(readDuration);
   const [retry, setRetry] = useState(0);
-  const projector = useMemo(() => new TrajectoryProjector(), [threadId]);
+  const projector = useMemo(() => new TrajectoryProjector(), [threadId, runtime]);
   const cursor = useRef<number | null>(null);
   const revision = useRef<string | undefined>(undefined);
   const olderRequest = useRef(false);
@@ -119,7 +121,14 @@ export default function DshTrajectory({ threadId, composerHeight }: { threadId: 
     }
   }, [getPage, history.events, history.hasMoreBefore]);
 
-  const snapshot = useMemo(() => projector.update(history.events, history.hasMoreBefore), [projector, history.events, history.hasMoreBefore]);
+  const normalizedEvents = useMemo(
+    () => normalizeTrajectoryEvents(history.events, runtime),
+    [history.events, runtime],
+  );
+  const snapshot = useMemo(
+    () => projector.update(normalizedEvents, history.hasMoreBefore),
+    [projector, normalizedEvents, history.hasMoreBefore],
+  );
   const setActualDuration = (value: boolean) => {
     setDuration(value);
     try { localStorage.setItem(DURATION_KEY, String(value)); }
@@ -128,9 +137,9 @@ export default function DshTrajectory({ threadId, composerHeight }: { threadId: 
   const style = { "--dsh-composer-height": `${composerHeight}px` } as CSSProperties;
 
   return (
-    <div className="flex h-full min-h-0 flex-col" style={style} data-dsh-trajectory>
+    <div className="flex h-full min-h-0 flex-col bg-background" style={style} data-dsh-trajectory>
       {history.error && (
-        <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-2 text-sm text-red-500">
+        <div role="alert" className="flex shrink-0 items-center justify-between gap-3 border-b border-error/20 bg-error-surface px-4 py-2 text-sm text-error-foreground">
           <span>{history.error}</span>
           <Button size="sm" variant="outline" onClick={() => { revision.current = undefined; setRetry(value => value + 1); }}>重试</Button>
         </div>

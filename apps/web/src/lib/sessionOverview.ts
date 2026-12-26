@@ -11,8 +11,18 @@ export interface OverviewArtifact {
   turnId: string;
 }
 
+function stripMarkdownLinks(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\((?:<[^>]+>|(?:[^()\s]|\([^()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1")
+    .replace(/\[([^\]]*)\]\((?:<[^>]+>|(?:[^()\s]|\([^()]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\)/g, "$1");
+}
+
 export function shortOverviewText(text: string, limit = 180): string {
-  return text.replace(/```[\s\S]*?```/g, " ").replace(/[#*`>]/g, "").replace(/\s+/g, " ").trim().slice(0, limit);
+  return stripMarkdownLinks(text.replace(/```[\s\S]*?```/g, " "))
+    .replace(/[#*`>]/g, "")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, limit);
 }
 
 function record(value: unknown): Record<string, unknown> {

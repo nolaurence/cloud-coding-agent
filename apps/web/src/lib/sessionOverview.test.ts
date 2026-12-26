@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage, ToolActivity } from "@cca/protocol";
-import { currentOverviewStep, overviewArtifacts, overviewChecks, overviewPlan } from "./sessionOverview.js";
+import { currentOverviewStep, overviewArtifacts, overviewChecks, overviewPlan, shortOverviewText } from "./sessionOverview.js";
 import { inlineOverviewWidth } from "./sessionOverviewLayout.js";
 
 test("inline overview only uses the spare right gutter without narrowing the conversation", () => {
@@ -71,4 +71,23 @@ test("verification is derived from execution records, not assistant claims", () 
 test("current step does not leave a completed tool or stale plan spinning", () => {
   assert.equal(currentOverviewStep([{ text: "计划步骤", status: "in_progress", turnId: "t" }], [], [], false), "当前没有运行中的任务");
   assert.match(currentOverviewStep([], [activity({ status: "running", toolName: "exec_command", args: '{"cmd":"npm test"}' })], [], true), /npm test/);
+});
+
+test("shortOverviewText strips markdown links and images down to readable labels", () => {
+  assert.equal(
+    shortOverviewText("已更新 [architecture.md](docs/architecture.md:1) 并核对 [官网文档](https://example.com/spec \"说明\")"),
+    "已更新 architecture.md 并核对 官网文档",
+  );
+  assert.equal(
+    shortOverviewText("修改了 [`sessionOverview.ts`](apps/web/src/lib/sessionOverview.ts#L10) 与 [Wiki](https://en.wikipedia.org/wiki/Rust_(lang))"),
+    "修改了 sessionOverview.ts 与 Wiki",
+  );
+  assert.equal(
+    shortOverviewText("![结构图](https://example.com/diagram.png) 与 ![](https://example.com/empty.png) 完成"),
+    "结构图 与 完成",
+  );
+  assert.equal(
+    shortOverviewText("保留普通方括号 [待确认] 文本与 <https://example.com>"),
+    "保留普通方括号 [待确认] 文本与 <https://example.com",
+  );
 });

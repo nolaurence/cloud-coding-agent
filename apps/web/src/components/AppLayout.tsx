@@ -158,30 +158,30 @@ export function AppLayout() {
           </div>
         )}
         <main className="relative flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="flex min-h-[calc(var(--workspace-topbar-height)+env(safe-area-inset-top))] shrink-0 items-center gap-2 border-b border-border bg-background pt-[env(safe-area-inset-top)] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] md:hidden">
+          <header className="flex min-h-[calc(48px+env(safe-area-inset-top))] shrink-0 items-center gap-1.5 border-b border-border bg-background/95 pt-[env(safe-area-inset-top)] pl-[max(0.5rem,env(safe-area-inset-left))] pr-[max(0.5rem,env(safe-area-inset-right))] backdrop-blur-sm md:hidden">
             <Button
               type="button"
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label="打开侧栏"
               title="打开侧栏"
-              className="size-9 shrink-0 text-muted-foreground"
+              className="size-8 shrink-0 text-muted-foreground"
               onClick={() => setSidebarOpen(true)}
             >
-              <Menu className="h-5 w-5" />
+              <Menu className="h-4 w-4" />
             </Button>
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <BrandLogo className="h-5 w-5 shrink-0" />
-              <span className="truncate text-sm font-medium">{mobileTitle}</span>
+              <span className="truncate text-sm font-medium text-foreground">{mobileTitle}</span>
             </div>
             {routeThreadId && canManageThread && (
               <Button
                 type="button"
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="分享会话"
                 title="分享会话"
-                className="size-9 shrink-0 text-muted-foreground"
+                className="size-8 shrink-0 text-muted-foreground"
                 onClick={() => setShareDialogOpen(true)}
               >
                 <Share2 className="h-4 w-4" />
@@ -191,12 +191,12 @@ export function AppLayout() {
               <Button
                 type="button"
                 variant="ghost"
-                size="icon"
+                size="icon-sm"
                 aria-label="打开工作区面板"
                 title="打开工作区面板"
                 aria-controls="thread-workspace-panel"
                 aria-expanded={workspacePanelOpen}
-                className="size-9 shrink-0 text-muted-foreground"
+                className="size-8 shrink-0 text-muted-foreground"
                 onClick={() => setWorkspacePanelOpen(true)}
               >
                 <PanelRightOpen className="h-4 w-4" />
@@ -204,7 +204,7 @@ export function AppLayout() {
             )}
             {!connected && (
               <span
-                className="flex shrink-0 items-center gap-1 pr-1 text-xs text-amber-600 dark:text-amber-400"
+                className="flex shrink-0 items-center gap-1 pr-1 text-xs text-warning-foreground"
                 title="正在连接服务器"
               >
                 <WifiOff className="h-3.5 w-3.5" />

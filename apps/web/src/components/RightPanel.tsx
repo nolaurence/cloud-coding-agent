@@ -1,5 +1,9 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import {
+  AlertCircle,
+  ArrowLeft,
+  Check,
+  Copy,
   ExternalLink,
   FileDiff,
   FolderTree,
@@ -16,7 +20,8 @@ import {
   X,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
-import { fetchBrowserStatus, issueBrowserTicket } from "../lib/client";
+import type { ProjectFileContent } from "@cca/protocol";
+import { fetchBrowserStatus, issueBrowserTicket, request } from "../lib/client";
 import { useApp, useThreadSelector } from "../lib/store";
 import { Button } from "@/components/ui/button";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -69,6 +74,180 @@ function PanelLoading() {
   );
 }
 
+export interface WorkspaceFileTarget {
+  path: string;
+  line?: number;
+  requestId: number;
+}
+
+function candidateWorkspacePaths(rawPath: string): string[] {
+  const normalized = rawPath.replace(/\\/g, "/").replace(/^\.\//, "").trim();
+  const candidates: string[] = [];
+  const push = (value: string) => {
+    const clean = value.replace(/^\/+/, "").trim();
+    if (clean && !candidates.includes(clean)) candidates.push(clean);
+  };
+  if (normalized) {
+    push(normalized);
+    // 剥离常见的容器/工作区前缀，例如 /workspace/<project>/src/a.ts 或 /app/...
+    const workspaceMatch = /^\/?(?:workspace|workspaces|repo|app)\/[^/]+\/(.+)$/i.exec(normalized);
+    if (workspaceMatch?.[1]) push(workspaceMatch[1]);
+    const singlePrefix = /^\/?(?:workspace|workspaces|repo|app)\/(.+)$/i.exec(normalized);
+    if (singlePrefix?.[1]) push(singlePrefix[1]);
+  }
+  return candidates;
+}
+
+function LinkedFileViewer({
+  projectId,
+  target,
+  onDismiss,
+  children,
+}: {
+  projectId: string;
+  target: WorkspaceFileTarget;
+  onDismiss: () => void;
+  children: ReactNode;
+}) {
+  const [content, setContent] = useState<ProjectFileContent | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [copied, setCopied] = useState(false);
+  const activeLineRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setLoading(true);
+    setError("");
+    setContent(null);
+    const candidates = candidateWorkspacePaths(target.path);
+    void (async () => {
+      for (const candidate of candidates) {
+        try {
+          const loaded = await request<ProjectFileContent>({
+            type: "project.file.read",
+            projectId,
+            path: candidate,
+          });
+          if (!cancelled) {
+            setContent(loaded);
+            setLoading(false);
+          }
+          return;
+        } catch {
+          // try next candidate
+        }
+      }
+      if (!cancelled) {
+        setError(`未在当前工作区找到「${target.path}」，可在文件树中搜索查看。`);
+        setLoading(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [projectId, target.path, target.requestId]);
+
+  useEffect(() => {
+    if (!loading && content && target.line && activeLineRef.current) {
+      activeLineRef.current.scrollIntoView({ block: "center" });
+    }
+  }, [content, loading, target.line]);
+
+  const copyPath = () => {
+    const label = target.line ? `${target.path}:${target.line}` : target.path;
+    if (navigator.clipboard?.writeText) {
+      void navigator.clipboard.writeText(label).then(() => {
+        setCopied(true);
+        window.setTimeout(() => setCopied(false), 1500);
+      }).catch(() => {});
+    }
+  };
+
+  if (loading) {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-background">
+        <div className="flex h-9 shrink-0 items-center gap-1 border-b border-border px-2">
+          <Button type="button" variant="ghost" size="icon-xs" aria-label="返回文件树" title="返回文件树" onClick={onDismiss}>
+            <ArrowLeft className="size-3.5" />
+          </Button>
+          <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground">{target.path}</span>
+        </div>
+        <div className="flex flex-1 items-center justify-center gap-2 text-xs text-muted-foreground">
+          <Loader2 className="size-4 animate-spin" />
+          正在打开文件…
+        </div>
+      </div>
+    );
+  }
+
+  if (error || !content) {
+    return (
+      <div className="flex h-full min-h-0 flex-col bg-background">
+        <div className="flex shrink-0 items-start gap-2 border-b border-border bg-muted/60 px-3 py-2 text-xs text-muted-foreground">
+          <AlertCircle className="mt-0.5 size-3.5 shrink-0 text-warning-foreground" />
+          <span className="min-w-0 flex-1 break-all">{error || `无法打开 ${target.path}`}</span>
+          <button
+            type="button"
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-foreground hover:bg-accent"
+            onClick={copyPath}
+          >
+            {copied ? <Check className="size-3 text-success-foreground" /> : <Copy className="size-3" />}
+            {copied ? "已复制" : "复制路径"}
+          </button>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            className="shrink-0 rounded p-0.5 hover:bg-accent hover:text-foreground"
+            onClick={onDismiss}
+          >
+            <X className="size-3.5" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1">{children}</div>
+      </div>
+    );
+  }
+
+  const lines = content.content.split("\n");
+  return (
+    <div className="flex h-full min-h-0 flex-col bg-background">
+      <div className="flex h-9 shrink-0 items-center gap-1.5 border-b border-border px-2">
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="返回文件树" title="返回文件树" onClick={onDismiss}>
+          <ArrowLeft className="size-3.5" />
+        </Button>
+        <span className="min-w-0 flex-1 truncate font-mono text-xs text-foreground" title={content.path}>
+          {content.path}
+          {target.line ? `:${target.line}` : ""}
+        </span>
+        <Button type="button" variant="ghost" size="icon-xs" aria-label="复制文件路径" title="复制路径" onClick={copyPath}>
+          {copied ? <Check className="size-3.5 text-success-foreground" /> : <Copy className="size-3.5" />}
+        </Button>
+      </div>
+      <div className="min-h-0 flex-1 overflow-auto bg-code px-3 py-2 font-mono text-xs leading-5">
+        {lines.map((lineText, idx) => {
+          const lineNo = idx + 1;
+          const highlighted = target.line === lineNo;
+          return (
+            <div
+              key={lineNo}
+              ref={highlighted ? activeLineRef : undefined}
+              className={`flex min-w-0 rounded-sm px-1 ${highlighted ? "bg-update-surface text-foreground" : ""}`}
+            >
+              <span className="w-10 shrink-0 select-none pr-3 text-right text-[11px] tabular-nums text-muted-foreground/70">
+                {lineNo}
+              </span>
+              <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-foreground">
+                {lineText || " "}
+              </span>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
 export function RightPanel({
   threadId,
   projectId,
@@ -77,6 +256,7 @@ export function RightPanel({
   panelVisible,
   imageToOpen,
   htmlRenderToOpen,
+  fileToOpen,
   tabToOpen,
   overview,
   overviewInline = false,
@@ -90,7 +270,8 @@ export function RightPanel({
   panelVisible: boolean;
   imageToOpen?: ImagePreviewTarget | null;
   htmlRenderToOpen?: HtmlRenderPreviewTarget | null;
-  tabToOpen?: { id: "diff" | "overview"; requestId: number } | null;
+  fileToOpen?: WorkspaceFileTarget | null;
+  tabToOpen?: { id: "diff" | "overview" | "files"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
   overviewInline?: boolean;
   canInlineOverview?: boolean;
@@ -98,6 +279,7 @@ export function RightPanel({
 }) {
   const [openTabs, setOpenTabs] = useState<PanelTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
+  const [linkedFile, setLinkedFile] = useState<WorkspaceFileTarget | null>(null);
   const thread = useApp((state) => state.threads.find((candidate) => candidate.id === threadId));
   const ownsProject = useApp((state) => Boolean(projectId && state.projects.some((candidate) => candidate.id === projectId)));
   const draftOwner = useApp((state) => state.user?.username ?? "anonymous");
@@ -178,6 +360,12 @@ export function RightPanel({
   }, [openTab, tabToOpen]);
 
   useEffect(() => {
+    if (!fileToOpen) return;
+    setLinkedFile(fileToOpen);
+    openTab("files");
+  }, [fileToOpen, openTab]);
+
+  useEffect(() => {
     if (!overviewInTab) return;
     if (canInlineOverview && !hasNonOverviewTab) return;
     const option = panelOptions.find((candidate) => candidate.id === "overview")!;
@@ -210,14 +398,26 @@ export function RightPanel({
       case "terminal":
         return <TerminalPanel threadId={threadId} projectId={projectId} />;
       case "files":
-        return projectId ? (
-          <FilesPanel
-            projectId={projectId}
-            threadId={threadId}
-            draftOwner={draftOwner}
-            editable={canManageWorkspace}
-          />
-        ) : <Empty text="项目不存在" />;
+        if (!projectId) return <Empty text="项目不存在" />;
+        {
+          const filesTree = (
+            <FilesPanel
+              projectId={projectId}
+              threadId={threadId}
+              draftOwner={draftOwner}
+              editable={canManageWorkspace}
+            />
+          );
+          return linkedFile ? (
+            <LinkedFileViewer
+              projectId={projectId}
+              target={linkedFile}
+              onDismiss={() => setLinkedFile(null)}
+            >
+              {filesTree}
+            </LinkedFileViewer>
+          ) : filesTree;
+        }
       case "diff":
         return projectId ? (
           <GitPanel

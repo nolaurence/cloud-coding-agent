@@ -20,7 +20,7 @@ function railItemClass(active: boolean) {
 
 function expandedItemClass(active: boolean) {
   return cn(
-    "flex h-10 w-full items-center gap-3 rounded-lg px-3 text-sm text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
+    "flex h-9 w-full items-center gap-2.5 rounded-md px-2.5 text-[13px] text-sidebar-muted-foreground transition-colors hover:bg-sidebar-row-hover hover:text-sidebar-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
     active && "bg-sidebar-row-active font-medium text-sidebar-foreground",
   );
 }

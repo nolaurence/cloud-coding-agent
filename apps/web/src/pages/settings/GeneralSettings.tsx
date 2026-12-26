@@ -159,10 +159,10 @@ export function GeneralSettings() {
   return (
     <div className="flex flex-col gap-6">
       <section>
-        <h2 className="mb-3 text-base">外观</h2>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
+        <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">外观</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
           <div>
-            <div className="text-sm">界面主题</div>
+            <div className="text-sm font-medium text-foreground">界面主题</div>
             <div className="text-xs text-muted-foreground">
               当前显示：{resolvedTheme === "dark" ? "深色" : "浅色"}
             </div>
@@ -188,10 +188,10 @@ export function GeneralSettings() {
       </section>
 
       <section>
-        <h2 className="mb-3 text-base">手机桌面应用</h2>
-        <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
+        <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">手机桌面应用</h2>
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
           <div className="min-w-0 flex-1">
-            <div className="text-sm">添加到主屏幕（iOS / PWA）</div>
+            <div className="text-sm font-medium text-foreground">添加到主屏幕（iOS / PWA）</div>
             <div className="text-xs text-muted-foreground">
               {pwaEnv.isStandalone
                 ? "当前已通过主屏幕独立应用模式运行"
@@ -221,10 +221,10 @@ export function GeneralSettings() {
 
       {user?.role === "admin" && (
         <section>
-          <h2 className="mb-3 text-base">默认模型</h2>
-          <div className="flex flex-col gap-3 rounded-lg border border-border px-4 py-3 xl:flex-row xl:items-center xl:justify-between">
+          <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">默认模型</h2>
+          <div className="flex flex-col gap-3 rounded-xl border border-border bg-card px-4 py-3.5 xl:flex-row xl:items-center xl:justify-between">
             <div>
-              <div className="text-sm">新会话默认使用的模型</div>
+              <div className="text-sm font-medium text-foreground">新会话默认使用的模型</div>
               <div className="text-xs text-muted-foreground">
                 可在「模型」页添加 OpenAI / OpenAI Responses 协议的服务
               </div>
@@ -242,10 +242,10 @@ export function GeneralSettings() {
 
       {user?.role === "admin" && (
         <section>
-          <h2 className="mb-3 text-base">图片生成</h2>
-          <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-4 py-3">
+          <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">图片生成</h2>
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
             <div>
-              <label htmlFor="image-generation-enabled" className="text-sm">启用生图功能</label>
+              <label htmlFor="image-generation-enabled" className="text-sm font-medium text-foreground">启用生图功能</label>
               <div id="image-generation-description" className="text-xs text-muted-foreground">
                 使用 Codex 原生生图工具。自定义模型服务会把图片请求转到「模型」页配置的 GPT Image 模型；原生 Codex 账号使用 ChatGPT 生图能力。修改前请先停止正在运行的任务。
               </div>
@@ -259,18 +259,18 @@ export function GeneralSettings() {
             />
           </div>
           {imageGenerationError && (
-            <p role="alert" className="mt-2 text-sm text-destructive">{imageGenerationError}</p>
+            <p role="alert" className="mt-2 text-xs text-error-foreground">{imageGenerationError}</p>
           )}
         </section>
       )}
 
       {user?.role === "admin" && (
         <section>
-          <h2 className="mb-3 text-base">个人助手记忆（Mem0）</h2>
-          <div className="flex flex-col gap-4 rounded-lg border border-border px-4 py-4">
+          <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">个人助手记忆（Mem0）</h2>
+          <div className="flex flex-col gap-4 rounded-xl border border-border bg-card px-4 py-4">
             <div className="flex items-center justify-between gap-3">
               <div>
-                <label htmlFor="mem0-enabled" className="text-sm">启用 Mem0 语义记忆引擎</label>
+                <label htmlFor="mem0-enabled" className="text-sm font-medium text-foreground">启用 Mem0 语义记忆引擎</label>
                 <div id="mem0-description" className="text-xs text-muted-foreground">
                   接入 Mem0 Cloud 或自托管 Mem0 服务，为个人助手提供语义向量召回与自动事实提炼；未启用或远端异常时自动使用本地四级记忆。
                 </div>
@@ -428,8 +428,8 @@ export function GeneralSettings() {
                 role="status"
                 className={
                   mem0Notice.ok
-                    ? "text-xs text-emerald-600 dark:text-emerald-400"
-                    : "text-xs text-destructive"
+                    ? "text-xs text-success-foreground"
+                    : "text-xs text-error-foreground"
                 }
               >
                 {mem0Notice.text}
@@ -460,9 +460,9 @@ export function GeneralSettings() {
       )}
 
       <section>
-        <h2 className="mb-3 text-base">运行环境</h2>
-        <div className="rounded-lg border border-border px-4 py-3 text-sm text-muted-foreground">
-          Agent 工具调用(读写文件、执行命令)由服务端自动批准并在服务器工作目录内执行,适合云端部署场景。
+        <h2 className="mb-2.5 text-[15px] font-semibold tracking-tight text-foreground">运行环境</h2>
+        <div className="rounded-xl border border-border bg-card px-4 py-3.5 text-sm leading-6 text-muted-foreground">
+          Agent 工具调用（读写文件、执行命令）由服务端自动批准并在服务器工作目录内执行，适合云端部署场景。
         </div>
       </section>
 

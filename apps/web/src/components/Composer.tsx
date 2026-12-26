@@ -160,6 +160,10 @@ export function Composer({
   const resizeTextarea = useCallback(() => {
     const element = textareaRef.current;
     if (!element) return;
+    if (!element.value) {
+      element.style.height = "";
+      return;
+    }
     element.style.height = "auto";
     element.style.height = `${Math.min(element.scrollHeight, 336)}px`;
   }, []);
@@ -516,7 +520,7 @@ export function Composer({
                   type="button"
                   disabled={steering}
                   onClick={() => void steerQueued()}
-                  className="font-medium text-[#3964fe] hover:underline disabled:opacity-50 dark:text-[#679efe]"
+                  className="font-medium text-info-foreground hover:underline disabled:opacity-50"
                 >
                   {steering ? "发送中…" : running ? "立刻插话" : "立即发送"}
                 </button>
@@ -556,7 +560,7 @@ export function Composer({
                       disabled={steering}
                       title={running ? "立刻插话发送该条" : "立即发送该条"}
                       onClick={() => void steerQueued(item.id)}
-                      className="shrink-0 text-[11px] font-medium text-[#3964fe] hover:underline disabled:opacity-50 dark:text-[#679efe]"
+                      className="shrink-0 text-[11px] font-medium text-info-foreground hover:underline disabled:opacity-50"
                     >
                       {running ? "插话" : "发送"}
                     </button>
@@ -640,8 +644,8 @@ export function Composer({
           placeholder={
             placeholder ??
             (running && canSendWhileRunning
-              ? "工作中… 回车排入队列，Alt+回车 立刻插话引导"
-              : "发送消息，或添加文件和图片；@ 引用文件，/ 使用技能")
+              ? "工作中… 回车排队，Alt+回车 立刻插话"
+              : "发送消息，@ 引用文件，/ 使用技能")
           }
           value={text}
           onChange={(event) => {
@@ -675,7 +679,7 @@ export function Composer({
           </div>
         )}
         {submitNotice && (
-          <div className="px-4 pb-2 text-xs text-emerald-600 dark:text-emerald-400" role="status">
+          <div className="px-4 pb-2 text-xs text-success-foreground" role="status">
             {submitNotice}
           </div>
         )}

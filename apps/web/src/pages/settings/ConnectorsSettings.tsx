@@ -158,10 +158,12 @@ export function ConnectorsSettings() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between gap-3">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-base">消息连接器</h2>
-          <p className="text-xs text-zinc-500">QQ 连接个人助手（每人/每群独立线程且全员可见）；飞书连接工作区 Coding Agent</p>
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">消息连接器</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            QQ 连接个人助手（每人／每群独立线程且全员可见）；飞书连接工作区 Coding Agent。
+          </p>
         </div>
         <div className="flex shrink-0 gap-2">
           <Button
@@ -179,12 +181,14 @@ export function ConnectorsSettings() {
       </div>
 
       {toggleError && (
-        <div className="mb-3 text-xs text-red-500" aria-live="polite">{toggleError}</div>
+        <div className="mb-3 rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground" aria-live="polite">
+          {toggleError}
+        </div>
       )}
 
       <div className="flex flex-col gap-3">
         {settings.connectors.length === 0 && (
-          <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500 dark:border-zinc-700">
+          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
             还没有配置消息连接器
           </div>
         )}
@@ -194,10 +198,10 @@ export function ConnectorsSettings() {
           const project = projects.find((candidate) => candidate.id === connector.projectId);
           const model = models.find((candidate) => modelValue(candidate.ref) === modelValue(connector.model));
           return (
-            <div key={connector.id} className="rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+            <div key={connector.id} className="rounded-xl border border-border bg-card px-4 py-3.5">
               <div className="flex items-center gap-2">
                 <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-sm font-medium">
+                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
                     {connector.name}
                     <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
                       {connector.platform === "qq" ? "QQ" : "飞书"}
@@ -209,7 +213,7 @@ export function ConnectorsSettings() {
                       {connector.preRelease ? "预发" : "线上"}
                     </Badge>
                   </div>
-                  <div className="truncate text-xs text-zinc-500">
+                  <div className="truncate text-xs text-muted-foreground">
                     {connector.platform === "qq"
                       ? "个人助手（QQ 会话）"
                       : (project?.name ?? "工作区不存在")} · {model?.label ?? connector.model.modelId}
@@ -231,24 +235,27 @@ export function ConnectorsSettings() {
                 </Badge>
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label={`编辑 ${connector.name}`}
                   title="编辑"
+                  className="text-muted-foreground hover:text-foreground"
                   onClick={() => openEdit(connector)}
                 >
                   <Pencil className="h-3.5 w-3.5" />
                 </Button>
                 <Button
                   variant="ghost"
-                  size="icon"
+                  size="icon-sm"
                   aria-label={`删除 ${connector.name}`}
+                  title="删除"
+                  className="text-muted-foreground hover:text-error-foreground"
                   onClick={() => setDeleting(connector)}
                 >
-                  <Trash2 className="h-3.5 w-3.5 text-red-500" />
+                  <Trash2 className="h-3.5 w-3.5" />
                 </Button>
               </div>
               {status?.message && (
-                <div className={`mt-2 text-xs ${state === "error" ? "text-red-500" : "text-zinc-500"}`}>
+                <div className={`mt-2 text-xs ${state === "error" ? "text-error-foreground" : "text-muted-foreground"}`}>
                   {status.message}
                 </div>
               )}
@@ -366,7 +373,7 @@ export function ConnectorsSettings() {
                 placeholder="留空表示允许所有平台用户"
               />
             </LabeledField>
-            {error && <div className="mb-2 text-xs text-red-500" aria-live="polite">{error}</div>}
+            {error && <div className="mb-2 text-xs text-error-foreground" aria-live="polite">{error}</div>}
             <div className="flex justify-end gap-2">
               <Button variant="outline" disabled={saving} onClick={() => setEditing(null)}>取消</Button>
               <Button disabled={saving} onClick={submit}>{saving ? "保存中" : "保存"}</Button>

@@ -99,10 +99,12 @@ export function McpSettings() {
 
   return (
     <div>
-      <div className="mb-4 flex items-center justify-between">
+      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h2 className="text-base">MCP 服务器</h2>
-          <p className="text-xs text-zinc-500">为 Agent 接入外部工具(数据库、浏览器、第三方 API 等)</p>
+          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">MCP 服务器</h2>
+          <p className="mt-1 text-xs leading-5 text-muted-foreground">
+            为 Agent 接入外部工具（数据库、浏览器、第三方 API 等）。
+          </p>
         </div>
         <Button size="sm" onClick={() => openEdit()}>
           <Plus className="h-3.5 w-3.5" /> 添加
@@ -111,20 +113,20 @@ export function McpSettings() {
 
       <div className="flex flex-col gap-3">
         {settings.mcpServers.length === 0 && (
-          <div className="rounded-lg border border-dashed border-zinc-300 p-6 text-center text-sm text-zinc-500 dark:border-zinc-700">
+          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
             还没有配置 MCP 服务器
           </div>
         )}
         {settings.mcpServers.map((s) => (
-          <div key={s.id} className="flex items-center gap-3 rounded-lg border border-zinc-200 px-4 py-3 dark:border-zinc-800">
+          <div key={s.id} className="flex items-center gap-3 rounded-xl border border-border bg-card px-4 py-3.5">
             <Switch
               checked={s.enabled}
               aria-label={`${s.enabled ? "停用" : "启用"} ${s.name}`}
               onCheckedChange={(enabled) => void saveMcpServer({ ...s, enabled })}
             />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium">{s.name}</div>
-              <div className="mono truncate text-xs text-zinc-500">
+              <div className="text-sm font-medium text-foreground">{s.name}</div>
+              <div className="mono truncate text-xs text-muted-foreground">
                 {s.type === "http" ? s.url : `${s.command} ${(s.args ?? []).join(" ")}`}
               </div>
             </div>
@@ -133,20 +135,23 @@ export function McpSettings() {
             </Badge>
             <Button
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label={`编辑 ${s.name}`}
               title="编辑"
+              className="text-muted-foreground hover:text-foreground"
               onClick={() => openEdit(s)}
             >
               <Pencil className="h-3.5 w-3.5" />
             </Button>
             <Button
               variant="ghost"
-              size="icon"
+              size="icon-sm"
               aria-label={`删除 ${s.name}`}
+              title="删除"
+              className="text-muted-foreground hover:text-error-foreground"
               onClick={() => setDeleting(s)}
             >
-              <Trash2 className="h-3.5 w-3.5 text-red-500" />
+              <Trash2 className="h-3.5 w-3.5" />
             </Button>
           </div>
         ))}
@@ -167,8 +172,8 @@ export function McpSettings() {
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value="local">本地(stdio 子进程)</SelectItem>
-                  <SelectItem value="http">远程(HTTP/SSE)</SelectItem>
+                  <SelectItem value="local">本地（stdio 子进程）</SelectItem>
+                  <SelectItem value="http">远程（HTTP / SSE）</SelectItem>
                 </SelectContent>
               </Select>
             </LabeledField>
@@ -177,10 +182,10 @@ export function McpSettings() {
                 <LabeledField label="启动命令">
                   <Input value={editing.command ?? ""} onChange={(e) => setEditing({ ...editing, command: e.target.value })} placeholder="npx" />
                 </LabeledField>
-                <LabeledField label="参数(空格分隔)">
+                <LabeledField label="参数（空格分隔）">
                   <Input className="mono" value={argsText} onChange={(e) => setArgsText(e.target.value)} placeholder="-y @modelcontextprotocol/server-filesystem /data" />
                 </LabeledField>
-                <LabeledField label="环境变量(每行 KEY=VALUE)">
+                <LabeledField label="环境变量（每行 KEY=VALUE）">
                   <Textarea rows={3} className="mono" value={envText} onChange={(e) => setEnvText(e.target.value)} />
                 </LabeledField>
               </>
@@ -189,15 +194,15 @@ export function McpSettings() {
                 <LabeledField label="URL">
                   <Input className="mono" value={editing.url ?? ""} onChange={(e) => setEditing({ ...editing, url: e.target.value })} placeholder="https://example.com/mcp" />
                 </LabeledField>
-                <LabeledField label="请求头(每行 KEY=VALUE)">
+                <LabeledField label="请求头（每行 KEY=VALUE）">
                   <Textarea rows={3} className="mono" value={headersText} onChange={(e) => setHeadersText(e.target.value)} placeholder="Authorization=Bearer xxx" />
                 </LabeledField>
               </>
             )}
-            <LabeledField label="允许的工具(逗号分隔,* 表示全部)">
+            <LabeledField label="允许的工具（逗号分隔，* 表示全部）">
               <Input className="mono" value={toolsText} onChange={(e) => setToolsText(e.target.value)} placeholder="*" />
             </LabeledField>
-            {error && <div className="mb-2 text-xs text-red-500">{error}</div>}
+            {error && <div className="mb-2 text-xs text-error-foreground">{error}</div>}
             <div className="flex justify-end gap-2">
               <Button variant="outline" onClick={() => setEditing(null)}>
                 取消
