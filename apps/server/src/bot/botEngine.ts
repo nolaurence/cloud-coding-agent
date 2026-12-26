@@ -465,6 +465,9 @@ export async function runBotToolLoop(
       ...(result.reasoningItems && result.reasoningItems.length > 0
         ? { reasoningItems: result.reasoningItems }
         : {}),
+      ...(result.thinkingBlocks && result.thinkingBlocks.length > 0
+        ? { thinkingBlocks: result.thinkingBlocks }
+        : {}),
       toolCalls: result.toolCalls,
     });
 

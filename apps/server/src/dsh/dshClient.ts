@@ -386,7 +386,14 @@ export class DshSession implements AgentSession {
       if (event.type === "tool.execution_start") {
         const server = event.data.mcpServerName;
         const tool = event.data.mcpToolName;
-        if (server && tool && server !== CCA_UI_MCP_SERVER_NAME && server !== CCA_THREAD_SEARCH_MCP_SERVER_NAME && server !== "cca_sandbox") {
+        if (
+          server &&
+          tool &&
+          server !== CCA_UI_MCP_SERVER_NAME &&
+          server !== CCA_THREAD_SEARCH_MCP_SERVER_NAME &&
+          server !== CCA_GIT_MCP_SERVER_NAME &&
+          server !== "cca_sandbox"
+        ) {
           this.mcpCallInfo.set(event.data.toolCallId, { server, tool });
         }
       } else if (event.type === "tool.execution_complete") {
@@ -586,6 +593,21 @@ export class DshSession implements AgentSession {
           serverName: CCA_THREAD_SEARCH_MCP_SERVER_NAME,
           url: this.threadSearchServer.url,
           headers: { Authorization: "Bearer " + this.threadSearchServer.token },
+        },
+      });
+      this.authenticatedGitServer ??= await startAuthenticatedGitMcpServer({
+        ownerId: this.config.ownerUserId,
+        cwd: this.cwd,
+      });
+      mcpRows.push({
+        id: "cca-authenticated-git",
+        serverName: CCA_GIT_MCP_SERVER_NAME,
+        timeoutMs: 130_000,
+        config: {
+          transport: "streamable-http",
+          serverName: CCA_GIT_MCP_SERVER_NAME,
+          url: this.authenticatedGitServer.url,
+          headers: { Authorization: "Bearer " + this.authenticatedGitServer.token },
         },
       });
     }

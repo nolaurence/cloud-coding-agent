@@ -6,6 +6,9 @@ import test from "node:test";
 import Fastify from "fastify";
 import type { ModelProviderConfig } from "@cca/protocol";
 import { closeDb, initDb, query, usingDatabase } from "../db.js";
+import { store } from "../store.js";
+import { createBotCodingBridge } from "./botCodingBridge.js";
+import { computeQqThreadId, QqBotService } from "./qqBot.js";
 import { BotStore } from "./botStore.js";
 import {
   buildFallbackSummary,
@@ -1143,6 +1146,286 @@ test("Responses API thinking mode passes reasoning_text item back across tool ro
   assert.equal(result.content, "查到了，已经停服了。");
   assert.equal(result.reasoning, "先查下资料");
 });
+
+test("Anthropic tool loop preserves thinking + signature blocks across rounds", async () => {
+  const capturedBodies: Array<Record<string, unknown>> = [];
+  let round = 0;
+  const provider: ModelProviderConfig = {
+    id: "claude-provider",
+    name: "Anthropic",
+    type: "anthropic",
+    baseUrl: "https://api.anthropic.test",
+    apiKey: "ant-test",
+    models: [{ id: "claude-sonnet-4" }],
+  };
+
+  const fetchImpl: typeof fetch = async (_url, init) => {
+    const body = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+    capturedBodies.push(body);
+    round += 1;
+    if (round === 1) {
+      return sseResponse([
+        'event: content_block_start\ndata: {"type":"content_block_start","index":0,"content_block":{"type":"thinking","thinking":""}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"thinking_delta","thinking":"先读取网页内容"}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"signature_delta","signature":"sig_abc_123"}}\n\n',
+        'event: content_block_start\ndata: {"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"toolu_1","name":"web_fetch","input":{}}}\n\n',
+        'event: content_block_delta\ndata: {"type":"content_block_delta","index":1,"delta":{"type":"input_json_delta","partial_json":"{\\"url\\":\\"https://example.com\\"}"}}\n\n',
+        'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+      ]);
+    }
+    return sseResponse([
+      'event: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"已经读完啦。"}}\n\n',
+      'event: message_stop\ndata: {"type":"message_stop"}\n\n',
+    ]);
+  };
+
+  const result = await runBotToolLoop(
+    { provider, modelId: "claude-sonnet-4", label: "Anthropic / claude-sonnet-4" },
+    [
+      { role: "system", content: "你是个人助手" },
+      { role: "user", content: "帮我看下 example.com" },
+    ],
+    {
+      userId: "alice",
+      botStore: new BotStore(path.join(fs.mkdtempSync(path.join(os.tmpdir(), "cca-bot-ant-")), "bot.json")),
+      webFetchImpl: async () => new Response("<html><title>Example</title><body>Hello</body></html>"),
+    },
+    {},
+    { fetchImpl },
+  );
+
+  assert.equal(round, 2);
+  assert.equal(result.content, "已经读完啦。");
+  const secondMessages = capturedBodies[1]?.messages as Array<{ role: string; content: unknown }>;
+  const assistantTurn = secondMessages.find((m) => m.role === "assistant");
+  assert.ok(Array.isArray(assistantTurn?.content));
+  const blocks = assistantTurn!.content as Array<Record<string, unknown>>;
+  assert.equal(blocks[0]?.type, "thinking");
+  assert.equal(blocks[0]?.thinking, "先读取网页内容");
+  assert.equal(blocks[0]?.signature, "sig_abc_123");
+  assert.equal(blocks[1]?.type, "tool_use");
+});
+
+test("QQ bot marks error replies with meta.error=true and skips them on subsequent turns", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cca-qq-err-"));
+  const testStore = new BotStore(path.join(tmpDir, "bot.json"));
+  let callCount = 0;
+  let secondRequestBody = "";
+  const provider: ModelProviderConfig = {
+    id: "qq-mock",
+    name: "Mock",
+    type: "openai",
+    baseUrl: "https://mock.test/v1",
+    wireApi: "completions",
+    models: [{ id: "m1" }],
+  };
+  const qqSvc = new QqBotService(testStore, undefined, undefined, {
+    getProviders: () => [provider],
+    getDefaultModel: () => ({ providerId: "qq-mock", modelId: "m1" }),
+    fetchImpl: async (_url, init) => {
+      callCount += 1;
+      if (callCount === 1) {
+        return new Response(JSON.stringify({ error: { message: "upstream 503 boom" } }), { status: 503 });
+      }
+      secondRequestBody = String(init?.body ?? "");
+      return sseResponse([
+        'data: {"choices":[{"delta":{"content":"恢复正常啦"}}]}\n\n',
+        "data: [DONE]\n\n",
+      ]);
+    },
+  });
+
+  const conn = {
+    id: "qq-err-test",
+    name: "QQ Test",
+    platform: "qq" as const,
+    enabled: true,
+    appId: "1",
+    appSecret: "2",
+    ownerId: "admin",
+    model: { providerId: "qq-mock", modelId: "m1" },
+  };
+  const target = { platform: "qq" as const, kind: "private" as const, id: "u-err" };
+
+  await qqSvc.handleInboundMessage(
+    conn,
+    {
+      eventId: "e1",
+      messageId: "m1",
+      conversationId: "private:u-err",
+      conversationLabel: "QQ 私聊 u-err",
+      senderId: "u-err",
+      text: "第一句",
+      target,
+    },
+    undefined,
+  );
+  await qqSvc.handleInboundMessage(
+    conn,
+    {
+      eventId: "e2",
+      messageId: "m2",
+      conversationId: "private:u-err",
+      conversationLabel: "QQ 私聊 u-err",
+      senderId: "u-err",
+      text: "第二句",
+      target,
+    },
+    undefined,
+  );
+
+  const threadId = computeQqThreadId(conn.id, "private", "u-err");
+  const msgs = await testStore.listMessages(threadId);
+  const errMsg = msgs.find((m) => m.content.includes("upstream 503 boom"));
+  assert.equal(errMsg?.meta?.error, true);
+  assert.equal(secondRequestBody.includes("upstream 503 boom"), false);
+  assert.equal(secondRequestBody.includes("第二句"), true);
+});
+
+test("BotStore JSON file mode upserts by message id without duplicating bubbles and compaction skips error messages", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cca-bot-upsert-"));
+  const testStore = new BotStore(path.join(tmpDir, "bot.json"));
+  const oldTs = Date.now() - 50 * 60 * 60 * 1000;
+
+  await testStore.appendMessage({
+    id: "dup_id_1",
+    userId: "alice",
+    role: "assistant",
+    content: "第一版气泡",
+    createdAt: oldTs,
+  });
+  await testStore.appendMessage({
+    id: "dup_id_1",
+    userId: "alice",
+    role: "assistant",
+    content: "第一版气泡",
+    reasoning: "附带思考链",
+    meta: { kind: "chat", tools: [{ name: "web_search", label: "联网搜索", summary: "ok", ok: true }] },
+    createdAt: oldTs,
+  });
+  await testStore.appendMessage({
+    id: "err_msg_old",
+    userId: "alice",
+    role: "assistant",
+    content: "处理消息失败：ERROR_SHOULD_NOT_ENTER_SUMMARY",
+    meta: { kind: "chat", error: true },
+    createdAt: oldTs + 1000,
+  });
+
+  const stored = await testStore.listMessages("alice");
+  assert.equal(stored.filter((m) => m.id === "dup_id_1").length, 1);
+  assert.equal(stored.find((m) => m.id === "dup_id_1")?.reasoning, "附带思考链");
+
+  const compaction = await compactExpiredBotMessages("alice", {
+    store: testStore,
+    summarizer: async ({ expiredMessages }) =>
+      expiredMessages.map((m) => m.content).join(" | "),
+  });
+  assert.equal(compaction.compactedCount, 2);
+  assert.equal(compaction.summary.includes("ERROR_SHOULD_NOT_ENTER_SUMMARY"), false);
+  assert.equal(compaction.summary.includes("第一版气泡"), true);
+});
+
+test("botCodingBridge does not write phantom task_result when dispatch fails after emitting error event", async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "cca-bridge-fail-"));
+  const testStore = new BotStore(path.join(tmpDir, "bot.json"));
+  const savedProjects = [...store.projects];
+  const savedThreads = [...store.threads];
+  const proj = { id: "p-bridge-fail", name: "BridgeFailProj", path: tmpDir, ownerId: "admin" };
+  store.projects.push(proj);
+
+  const listeners = new Set<(tid: string, ev: import("@cca/protocol").ThreadEvent) => void>();
+  let deletedThreadId = "";
+  const fakeManager = {
+    onThreadEvent(cb: (tid: string, ev: import("@cca/protocol").ThreadEvent) => void) {
+      listeners.add(cb);
+      return () => listeners.delete(cb);
+    },
+    async subscribe() {
+      return { kind: "snapshot", messages: [], activities: [], running: false };
+    },
+    unsubscribe() {},
+    async sendMessage(threadId: string) {
+      for (const cb of listeners) {
+        cb(threadId, { kind: "error", message: "engine crashed on startup" });
+        cb(threadId, { kind: "turn.end", turnId: "t1" });
+      }
+      throw new Error("engine crashed on startup");
+    },
+    async deleteThread(threadId: string) {
+      deletedThreadId = threadId;
+    },
+  } as unknown as import("../copilot.js").CopilotManager;
+
+  const bridge = createBotCodingBridge({
+    manager: fakeManager,
+    onThreadsChanged: () => {},
+    botStoreInstance: testStore,
+  });
+  const receivedTaskEvents: string[] = [];
+
+  try {
+    await assert.rejects(
+      bridge.dispatchTask({
+        userId: "admin",
+        conversationUserId: "qq_t_fail",
+        projectId: proj.id,
+        prompt: "修个 bug",
+        onTaskEvent: (ev) => {
+          receivedTaskEvents.push(ev.kind);
+        },
+      }),
+      /engine crashed on startup/,
+    );
+    await new Promise((r) => setTimeout(r, 20));
+    assert.ok(deletedThreadId.length > 0);
+    assert.deepEqual(receivedTaskEvents, []);
+    const msgs = await testStore.listMessages("qq_t_fail");
+    assert.equal(msgs.length, 0);
+  } finally {
+    bridge.shutdown();
+    store.projects.splice(0, store.projects.length, ...savedProjects);
+    store.threads.splice(0, store.threads.length, ...savedThreads);
+  }
+});
+
+test("botMem0 forwards rerank/keyword_search/threshold and filters low-score & expired memories", async () => {
+  const { searchMem0Memories } = await import("./botMem0.js");
+  let capturedBody: Record<string, unknown> = {};
+  const now = Date.now();
+  const hits = await searchMem0Memories("alice", "主题", {
+    deps: {
+      getConfig: () => ({
+        enabled: true,
+        mode: "cloud",
+        baseUrl: "https://api.mem0.ai",
+        apiKey: "m0-key",
+        rerank: true,
+        keywordSearch: true,
+        scoreThreshold: 0.7,
+      }),
+      env: {},
+      fetchImpl: async (_url, init) => {
+        capturedBody = JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>;
+        return Response.json({
+          results: [
+            { id: "keep", memory: "保留的高分记忆", score: 0.9, metadata: { expires_at: now + 60_000 } },
+            { id: "low", memory: "低分记忆应被过滤", score: 0.4 },
+            { id: "exp", memory: "已过期记忆应被过滤", score: 0.95, metadata: { expires_at: now - 1000 } },
+          ],
+        });
+      },
+    },
+  });
+  assert.equal(capturedBody.rerank, true);
+  assert.equal(capturedBody.keyword_search, true);
+  assert.equal(capturedBody.threshold, 0.7);
+  assert.deepEqual(
+    hits.map((h) => h.id),
+    ["keep"],
+  );
+});
+
 
 
 

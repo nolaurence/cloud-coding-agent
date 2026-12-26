@@ -1036,7 +1036,10 @@ export class CodexSession implements AgentSession {
         model: this.model, effort: this.effort, approvalPolicy: permission.approvalPolicy,
         sandboxPolicy: permission.sandboxPolicy, approvalsReviewer: permission.approvalsReviewer });
       const res = await this.startingTurn;
-      const startedId = optionalText(object(res?.turn).id) ?? optionalText(res?.turnId);
+      const turnObj = res?.turn && typeof res.turn === "object" && !Array.isArray(res.turn)
+        ? (res.turn as JsonObject)
+        : undefined;
+      const startedId = optionalText(turnObj?.id) ?? optionalText(res?.turnId);
       if (startedId && !this.turnId) this.turnId = startedId;
       return message.id;
     } catch (error) { this.pendingTurn = false; throw error; }

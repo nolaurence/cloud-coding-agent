@@ -432,7 +432,10 @@ export class QqBotService {
     this.publishLive({ type: "turn_start", threadId });
 
     try {
-      await compactExpiredBotMessages(threadId, { store: this.botStoreInstance });
+      await compactExpiredBotMessages(threadId, {
+        store: this.botStoreInstance,
+        llmDeps: this.llmDeps,
+      });
       const conv = await this.botStoreInstance.getConversation(threadId);
       const requested =
         config.model?.providerId && config.model?.modelId
@@ -557,7 +560,7 @@ export class QqBotService {
         userId: threadId,
         role: "assistant",
         content: errText,
-        meta: { kind: "chat", qq: qqMeta } as BotMessageMeta,
+        meta: { kind: "chat", qq: qqMeta, error: true } as BotMessageMeta,
         createdAt: errTs,
       };
       await this.botStoreInstance.appendMessage(errMsg);

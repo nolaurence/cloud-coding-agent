@@ -358,6 +358,29 @@ class BotMemorySystemTest {
         assertThat(memoryService.getMemory("admin", mem.id())).isNull();
     }
 
+    @Test
+    void compactionAndConsolidationSkipErrorMessagesAndClearMemoryResetsWatermark() {
+        String userId = "err-mem-u-" + UUID.randomUUID();
+        long now = System.currentTimeMillis();
+        long oldTs = now - (BotStoreService.BOT_MESSAGE_RETENTION_MS + 3600_000L);
+
+        botStore.appendMessage(userId, "user", "记录正常的历史讨论内容", null, null, null, oldTs);
+        botStore.appendMessage(userId, "assistant", "处理消息失败：ERR_NOISE_SHOULD_BE_SKIPPED",
+                null, null, Map.of("kind", "chat", "error", true), oldTs + 1000L);
+
+        botStore.setAutoExtract(userId, false);
+        var compaction = consolidationService.compactExpiredMessages(userId, now, BotStoreService.BOT_MESSAGE_RETENTION_MS);
+        assertThat(compaction.compactedCount()).isEqualTo(2);
+        assertThat(compaction.episode()).isNotNull();
+        assertThat(compaction.episode().summary()).contains("记录正常的历史讨论内容");
+        assertThat(compaction.episode().summary()).doesNotContain("ERR_NOISE_SHOULD_BE_SKIPPED");
+
+        // clearMemory 应同步重置 lastExtractedMsgAt，便于清空后重新整理
+        assertThat(botStore.getOrCreateConversation(userId).getLastExtractedMsgAt()).isNotNull();
+        botStore.clearMemory(userId);
+        assertThat(botStore.getOrCreateConversation(userId).getLastExtractedMsgAt()).isNull();
+    }
+
     private void registerMockProvider(String providerId, int port, String wireApi) {
         SettingsModels.ModelProviderConfig provider = new SettingsModels.ModelProviderConfig(
                 providerId, "MockMemProvider", "openai",

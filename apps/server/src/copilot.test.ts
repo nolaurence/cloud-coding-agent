@@ -2279,3 +2279,72 @@ test("falls back to abort + send when engine has no native steer (DSH) and suppo
   assert.equal(manager.isRunning(threadId), false);
 });
 
+test("does not drop queued turn if another turn starts before microtask auto-drain runs", async (t) => {
+  const threadId = randomUUID();
+  setupStore(t, threadId);
+  const session = new FakeSession();
+  const client = new FakeClient(session);
+  const manager = new CopilotManager(() => client as unknown as CopilotClient);
+  t.after(() => manager.shutdown());
+
+  await manager.sendMessage(threadId, "初始任务");
+  await manager.sendMessage(threadId, "不应丢失的排队任务");
+
+  // 回合刚结束就同步启动新回合（早于 finishTurn 的 microtask），排队任务应保留而不是被提前 shift 丢弃
+  session.emit(sessionEvent("session.idle", {}));
+  await manager.sendMessage(threadId, "插队新任务");
+  await new Promise((resolve) => setTimeout(resolve, 10));
+
+  const snap = await manager.subscribe(threadId);
+  assert.equal(snap.kind, "snapshot");
+  if (snap.kind !== "snapshot") return;
+  assert.deepEqual(
+    snap.queuedMessages?.map((item) => item.text),
+    ["不应丢失的排队任务"],
+  );
+
+  // 新任务完成后，保留的排队任务应正常自动消费
+  session.emit(sessionEvent("session.idle", {}));
+  await new Promise((resolve) => setTimeout(resolve, 10));
+  assert.equal(session.sent.length, 3);
+  assert.equal((session.sent[2] as { prompt?: string })?.prompt, "不应丢失的排队任务");
+  session.emit(sessionEvent("session.idle", {}));
+});
+
+test("normalizeMem0Settings preserves advanced retrieval fields and validates scoreThreshold", async () => {
+  const { normalizeMem0Settings } = await import("./hubValidation.js");
+  const normalized = normalizeMem0Settings(
+    {
+      enabled: true,
+      mode: "cloud",
+      baseUrl: " https://api.mem0.ai ",
+      topK: 8,
+      rerank: true,
+      keywordSearch: true,
+      scoreThreshold: 0.65,
+      profileEnabled: false,
+    },
+    { enabled: true, mode: "cloud", apiKey: "m0-existing-key" },
+  );
+  assert.deepEqual(normalized, {
+    enabled: true,
+    mode: "cloud",
+    baseUrl: "https://api.mem0.ai",
+    apiKey: "m0-existing-key",
+    topK: 8,
+    rerank: true,
+    keywordSearch: true,
+    scoreThreshold: 0.65,
+    profileEnabled: false,
+  });
+  assert.throws(
+    () =>
+      normalizeMem0Settings(
+        { enabled: true, mode: "cloud", scoreThreshold: 1.5 },
+        undefined,
+      ),
+    /scoreThreshold/,
+  );
+});
+
+

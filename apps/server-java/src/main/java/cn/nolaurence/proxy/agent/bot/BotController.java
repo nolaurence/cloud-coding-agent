@@ -5,6 +5,7 @@ import cn.nolaurence.proxy.agent.config.ApiException;
 import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
 import cn.nolaurence.proxy.agent.protocol.model.AuthModels;
 import cn.nolaurence.proxy.agent.protocol.model.SettingsModels;
+import jakarta.annotation.PreDestroy;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
@@ -38,8 +39,16 @@ public class BotController {
     private final BotToolService toolService;
 
     private final Map<String, AtomicBoolean> inFlightCancels = new ConcurrentHashMap<>();
-    private final ExecutorService streamExecutor = Executors.newCachedThreadPool();
-    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor();
+    private final ExecutorService streamExecutor = Executors.newCachedThreadPool(r -> {
+        Thread t = new Thread(r, "bot-sse-stream");
+        t.setDaemon(true);
+        return t;
+    });
+    private final ScheduledExecutorService heartbeatScheduler = Executors.newSingleThreadScheduledExecutor(r -> {
+        Thread t = new Thread(r, "bot-sse-heartbeat");
+        t.setDaemon(true);
+        return t;
+    });
 
     public BotController(
             AuthService authService,
@@ -59,6 +68,12 @@ public class BotController {
         this.mem0Service = mem0Service;
         this.consolidationService = consolidationService;
         this.toolService = toolService;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        heartbeatScheduler.shutdownNow();
+        streamExecutor.shutdownNow();
     }
 
     public record CronPayload(String name, String cronExpr, String prompt, Boolean enabled) {

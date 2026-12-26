@@ -457,7 +457,7 @@ public class AuthenticatedGitService {
             throw new IllegalStateException("git " + action + " 失败: " + redact(firstError(authResult), secrets));
         }
         if (localCommand == null) {
-            return formatOutput(action, authResult.stdout(), authResult.stderr());
+            return redact(formatOutput(action, authResult.stdout(), authResult.stderr()), secrets);
         }
 
         Map<String, String> localEnv = Map.of("GIT_LFS_SKIP_SMUDGE", "1");
@@ -467,7 +467,7 @@ public class AuthenticatedGitService {
         }
         String stdout = joinNonBlank(authResult.stdout(), localResult.stdout());
         String stderr = joinNonBlank(authResult.stderr(), localResult.stderr());
-        return formatOutput(action, stdout, stderr);
+        return redact(formatOutput(action, stdout, stderr), secrets);
     }
 
     private FileGitModels.GitCommitResult commitChanges(
@@ -674,7 +674,17 @@ public class AuthenticatedGitService {
                 exchange.sendResponseHeaders(413, -1);
                 return;
             }
-            JsonNode req = objectMapper.readTree(body);
+            JsonNode req;
+            try {
+                req = objectMapper.readTree(body);
+            } catch (com.fasterxml.jackson.core.JsonProcessingException parseEx) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
+            if (req == null || !req.isObject()) {
+                exchange.sendResponseHeaders(400, -1);
+                return;
+            }
             JsonNode idNode = req.get("id");
             if (idNode == null || idNode.isNull()) {
                 exchange.sendResponseHeaders(202, -1);
@@ -689,7 +699,7 @@ public class AuthenticatedGitService {
                     sendJsonRpcResult(exchange, idNode, Map.of(
                             "protocolVersion", negotiated,
                             "capabilities", Map.of("tools", Map.of()),
-                            "serverInfo", Map.of("name", "cca-git", "version", "1.0.0")
+                            "serverInfo", Map.of("name", CCA_GIT_MCP_SERVER_NAME, "version", "1.0.0")
                     ));
                 }
                 case "ping" -> sendJsonRpcResult(exchange, idNode, Map.of());

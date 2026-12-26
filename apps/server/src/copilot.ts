@@ -4,21 +4,16 @@ import { DshClient } from "./dsh/dshClient.js";
 import { readDshContextBreakdown } from "./dsh/dshContext.js";
 import type { AgentClient as CopilotClient, AgentSession as CopilotSession } from "./agentRuntime.js";
 import type {
-  ModelCapabilitiesOverride,
   SessionConfig,
   SessionEvent,
 } from "@github/copilot-sdk";
 import {
   CCA_UI_MCP_SERVER_NAME,
   DEFAULT_MODEL_PROVIDER_ID,
-  extractHtmlRenderFromToolOutput,
-  extractMcpAppFromToolOutput,
-  flattenModels,
   forkedThreadTitle,
   isReasoningEffort,
   mcpAppToolCallableByApp,
   normalizeReasoningEfforts,
-  resolveModelContextWindowTokens,
   resolveThreadModel,
   resolveThreadModelProviderId,
 } from "@cca/protocol";
@@ -40,18 +35,16 @@ import type {
   PermissionMode,
   PermissionRequest,
   QueuedTurnItem,
-  ReasoningEffort,
   ResourceScope,
   RuntimeStats,
   SubagentActivity,
-  SubagentMessage,
   ThreadEvent,
   ThreadMeta,
   ToolActivity,
   TurnAttachment,
   TurnSendMode,
 } from "@cca/protocol";
-import { COPILOT_HOME, DATA_DIR } from "./env.js";
+import { DATA_DIR } from "./env.js";
 import { store } from "./store.js";
 import { createAuthenticatedGitTool } from "./gitOperations.js";
 import { createWorkspacePermissionHandler } from "./permissions.js";
@@ -68,36 +61,44 @@ import { usingDatabase } from "./db.js";
 import { readThreadEvents } from "./threadEvents.js";
 import { CCA_THREAD_SEARCH_MCP_SERVER_NAME } from "./threadSearchMcp.js";
 import { CCA_GIT_MCP_SERVER_NAME } from "./gitOperationsMcp.js";
+import {
+  COMMIT_MESSAGE_TIMEOUT_MS,
+  contextWindowTokensForThread,
+  copySubagent,
+  DETACH_IDLE_MS,
+  highestSupportedReasoningEffort,
+  MAX_QUEUED_TURNS,
+  modelCapabilitiesFor,
+  modelContextLimits,
+  normalizeContextUsage,
+  normalizeGeneratedCommitMessage,
+  sameContextUsage,
+  sessionReasoningEffort,
+  STANDARD_SYSTEM_INSTRUCTIONS,
+} from "./copilotHelpers.js";
+import {
+  commitPendingAssistant,
+  failRunningSubagents,
+  failRunningTools,
+  projectLiveSessionEvent,
+  replayHistoryEvents,
+  type ThreadProjectionState,
+} from "./threadEventProjector.js";
+
+export { normalizeGeneratedCommitMessage };
 
 interface QueuedTurnEntry extends QueuedTurnItem {
   actorId: string;
 }
 
-interface ThreadRuntime {
-  threadId: string;
+interface ThreadRuntime extends ThreadProjectionState {
   session: CopilotSession | null;
   attaching: Promise<CopilotSession> | null;
-  messages: ChatMessage[];
-  activities: ToolActivity[];
-  subagents: SubagentActivity[];
   contextUsage: ContextUsage | undefined;
   runtimeStats?: RuntimeStats;
-  lastError: string | null;
-  running: boolean;
   compacting: boolean;
   reconfiguring: Promise<void> | null;
   sdkSessionEstablished: boolean;
-  currentTurnId: string | null;
-  currentTurnStartedAt: number | null;
-  pendingAssistant: {
-    messageId: string | null;
-    turnId: string;
-    text: string;
-    reasoning: string;
-    startedAt: number;
-  } | null;
-  pendingUserAttachments: MessageAttachment[];
-  pendingUserAuthorId: string;
   pendingPermissions: Map<string, {
     request: PermissionRequest;
     resolve: (decision: PermissionDecision) => void;
@@ -109,7 +110,6 @@ interface ThreadRuntime {
   detachTimer: NodeJS.Timeout | null;
   subscribers: number;
   resourceConfigChanged: boolean;
-  historyLoaded: boolean;
 }
 
 export type ThreadEventSink = (threadId: string, event: ThreadEvent) => void;
@@ -117,245 +117,8 @@ export type ShellChangedSink = () => void;
 export type ResourcesChangedSink = (scope: ResourceScope) => void;
 export type CopilotClientFactory = () => CopilotClient;
 
-const DETACH_IDLE_MS = 10 * 60 * 1000;
-const MAX_QUEUED_TURNS = 20;
-const MAX_TOOL_RESULT_CHARS = 16_000;
-const COMMIT_MESSAGE_TIMEOUT_MS = 60_000;
-const MAX_GENERATED_COMMIT_MESSAGE_LENGTH = 2_000;
-const MAX_CONTEXT_OUTPUT_RESERVE_TOKENS = 16_000;
-const ULTRA_REASONING_PRIORITY: readonly ReasoningEffort[] = [
-  "max",
-  "xhigh",
-  "high",
-  "medium",
-  "low",
-  "minimal",
-  "none",
-];
-const STANDARD_SYSTEM_INSTRUCTIONS = [
-  "Standard mode is enabled and Ultra mode is disabled. Disregard any Ultra-mode instructions retained from earlier turns or resumed session state.",
-  "Do not proactively invoke the spawn_agent tool or create subagents in Standard mode unless the user explicitly requests delegation.",
-] as const;
-
-type ToolStartData = Extract<SessionEvent, { type: "tool.execution_start" }>["data"];
-type ToolCompleteData = Extract<SessionEvent, { type: "tool.execution_complete" }>["data"];
-type UsageInfoData = Extract<SessionEvent, { type: "session.usage_info" }>["data"];
 type CopilotSetModelOptions = NonNullable<Parameters<CopilotSession["setModel"]>[1]>;
 type CopilotReasoningEffort = NonNullable<CopilotSetModelOptions["reasoningEffort"]>;
-
-type SubagentStartData = Extract<SessionEvent, { type: "subagent.started" }>["data"];
-type UserMessageData = Extract<SessionEvent, { type: "user.message" }>["data"];
-
-function isInternalUserMessage(data: UserMessageData): boolean {
-  const source = data.source?.trim().toLowerCase();
-  return Boolean(
-    source === "jit-instruction" ||
-      source === "skill" ||
-      source?.startsWith("skill-") ||
-      source?.startsWith("skill:") ||
-      data.content.trimStart().startsWith("<skill-context"),
-  );
-}
-
-function stringifyArguments(args: ToolStartData["arguments"]): string | undefined {
-  if (!args) return undefined;
-  try {
-    return JSON.stringify(args);
-  } catch {
-    return String(args);
-  }
-}
-
-function toolResult(data: ToolCompleteData): string | undefined {
-  const value = data.success
-    ? data.result?.detailedContent ?? data.result?.content
-    : data.error?.message ?? data.result?.detailedContent ?? data.result?.content ?? "工具执行失败";
-  return value ? value.slice(0, MAX_TOOL_RESULT_CHARS) : undefined;
-}
-
-function enrichActivityArtifacts(activity: ToolActivity): void {
-  if (activity.status !== "complete" || !activity.result) return;
-  const htmlRender = extractHtmlRenderFromToolOutput(activity.toolName, activity.result);
-  if (htmlRender) activity.htmlRender = htmlRender;
-  const mcpApp = extractMcpAppFromToolOutput(activity.result);
-  if (mcpApp) activity.mcpApp = mcpApp.mcpApp;
-}
-
-const MCP_APP_CONTEXT_PREFIX = /^<mcp_app_context>[\s\S]*?<\/mcp_app_context>\s*/;
-
-function visibleUserMessageText(content: string): string {
-  return content.replace(MCP_APP_CONTEXT_PREFIX, "");
-}
-
-function activityName(data: ToolStartData): string {
-  const toolName = data.mcpToolName ?? data.toolName;
-  return data.mcpServerName ? `${data.mcpServerName}/${toolName}` : toolName;
-}
-
-function parseToolArguments(raw: string | undefined): Record<string, unknown> | undefined {
-  if (!raw) return undefined;
-  try {
-    const value = JSON.parse(raw) as unknown;
-    return value && typeof value === "object" && !Array.isArray(value)
-      ? value as Record<string, unknown>
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
-
-function stringArgument(
-  args: Record<string, unknown> | undefined,
-  ...keys: string[]
-): string | undefined {
-  for (const key of keys) {
-    const value = args?.[key];
-    if (typeof value === "string" && value.trim()) return value.trim();
-  }
-  return undefined;
-}
-
-function copySubagent(subagent: SubagentActivity): SubagentActivity {
-  return {
-    ...subagent,
-    messages: subagent.messages.map((message) => ({ ...message })),
-    activities: subagent.activities.map((activity) => ({ ...activity })),
-    live: subagent.live ? { ...subagent.live } : undefined,
-  };
-}
-
-function normalizeContextUsage(
-  value: ContextUsage | undefined,
-  maxTokensOverride?: number,
-): ContextUsage | undefined {
-  const maxTokens = maxTokensOverride ?? value?.maxTokens;
-  if (
-    !value ||
-    !Number.isFinite(value.usedTokens) ||
-    !Number.isFinite(maxTokens) ||
-    !maxTokens ||
-    maxTokens <= 0
-  ) {
-    return undefined;
-  }
-  const rawBreakdown = value.breakdown;
-  const breakdown =
-    rawBreakdown &&
-    [rawBreakdown.systemTokens, rawBreakdown.toolsTokens, rawBreakdown.messageTokens].every(
-      (tokens) => Number.isFinite(tokens) && tokens >= 0,
-    )
-      ? {
-          systemTokens: Math.round(rawBreakdown.systemTokens),
-          toolsTokens: Math.round(rawBreakdown.toolsTokens),
-          messageTokens: Math.round(rawBreakdown.messageTokens),
-        }
-      : undefined;
-  return {
-    usedTokens: Math.max(0, Math.round(value.usedTokens)),
-    maxTokens: Math.round(maxTokens),
-    ...(breakdown ? { breakdown } : {}),
-  };
-}
-
-function contextUsageFromData(data: UsageInfoData): ContextUsage | undefined {
-  return normalizeContextUsage({ usedTokens: data.currentTokens, maxTokens: data.tokenLimit });
-}
-
-function highestSupportedReasoningEffort(
-  settings: AppSettings,
-  model: ModelRef | undefined,
-  capabilityModels: readonly ModelOption[] = [],
-): ReasoningEffort | undefined {
-  if (!model) return undefined;
-  const option = [...flattenModels(settings, capabilityModels), ...capabilityModels].find(
-    (candidate) =>
-      candidate.ref.providerId === model.providerId && candidate.ref.modelId === model.modelId,
-  );
-  return ULTRA_REASONING_PRIORITY.find((effort) =>
-    option?.supportedReasoningEfforts?.includes(effort),
-  );
-}
-
-function sessionReasoningEffort(
-  thread: ThreadMeta | undefined,
-  settings: AppSettings,
-  model: ModelRef | undefined,
-  capabilityModels: readonly ModelOption[] = [],
-): ReasoningEffort | undefined {
-  if (thread?.agentMode === "ultra") {
-    return (
-      highestSupportedReasoningEffort(settings, model, capabilityModels) ??
-      model?.reasoningEffort
-    );
-  }
-  return model?.reasoningEffort;
-}
-
-function contextWindowTokensForThread(
-  thread: ThreadMeta | undefined,
-  settings: AppSettings,
-): number | undefined {
-  return resolveModelContextWindowTokens(
-    settings,
-    resolveThreadModel(thread, settings.defaultModel),
-  );
-}
-
-function modelContextLimits(
-  settings: AppSettings,
-  model: ModelRef | undefined,
-): { contextWindowTokens: number; promptTokens: number } | undefined {
-  const contextWindowTokens = resolveModelContextWindowTokens(settings, model);
-  if (!contextWindowTokens) return undefined;
-  const outputReserve = Math.min(
-    MAX_CONTEXT_OUTPUT_RESERVE_TOKENS,
-    Math.max(1, Math.floor(contextWindowTokens * 0.1)),
-  );
-  return {
-    contextWindowTokens,
-    promptTokens: Math.max(1, contextWindowTokens - outputReserve),
-  };
-}
-
-function modelCapabilitiesFor(
-  settings: AppSettings,
-  model: ModelRef | undefined,
-): ModelCapabilitiesOverride | undefined {
-  const limits = modelContextLimits(settings, model);
-  if (!limits) return undefined;
-  return {
-    limits: {
-      max_context_window_tokens: limits.contextWindowTokens,
-      max_prompt_tokens: limits.promptTokens,
-    },
-  };
-}
-
-function sameContextUsage(left: ContextUsage | undefined, right: ContextUsage | undefined) {
-  return (
-    left?.usedTokens === right?.usedTokens &&
-    left?.maxTokens === right?.maxTokens &&
-    left?.breakdown?.systemTokens === right?.breakdown?.systemTokens &&
-    left?.breakdown?.toolsTokens === right?.breakdown?.toolsTokens &&
-    left?.breakdown?.messageTokens === right?.breakdown?.messageTokens
-  );
-}
-
-export function normalizeGeneratedCommitMessage(value: string): string {
-  let message = value.trim();
-  const fenced = /^```(?:text|gitcommit)?\s*\n?([\s\S]*?)\n?```$/i.exec(message);
-  if (fenced?.[1]) message = fenced[1].trim();
-  message = message.replace(/^(?:commit message|提交信息)\s*:\s*/i, "").trim();
-  if ((message.startsWith('"') && message.endsWith('"')) || (message.startsWith("'") && message.endsWith("'"))) {
-    message = message.slice(1, -1).trim();
-  }
-  if (!message) throw new Error("模型未生成有效的提交信息");
-  if (message.includes("\0")) throw new Error("模型生成的提交信息包含无效字符");
-  if (message.length > MAX_GENERATED_COMMIT_MESSAGE_LENGTH) {
-    throw new Error(`模型生成的提交信息超过 ${MAX_GENERATED_COMMIT_MESSAGE_LENGTH} 个字符`);
-  }
-  return message;
-}
 
 // Paths that must never be contained by a registered workspace: the server's
 // own data directory and every other workspace, so a project cannot be
@@ -504,39 +267,6 @@ export class CopilotManager {
     return normalized;
   }
 
-  private ensurePendingAssistant(
-    rt: ThreadRuntime,
-    turnId: string,
-    startedAt: number,
-    messageId?: string,
-    emitPrevious = true,
-  ) {
-    const pending = rt.pendingAssistant;
-    if (
-      pending &&
-      (pending.turnId !== turnId ||
-        (messageId && pending.messageId && pending.messageId !== messageId))
-    ) {
-      this.commitPendingAssistant(rt, emitPrevious);
-    }
-    if (!rt.pendingAssistant) {
-      rt.pendingAssistant = {
-        messageId: messageId ?? null,
-        turnId,
-        text: "",
-        reasoning: "",
-        startedAt,
-      };
-    } else if (messageId && !rt.pendingAssistant.messageId) {
-      rt.pendingAssistant.messageId = messageId;
-    }
-    return rt.pendingAssistant;
-  }
-
-  private pendingReasoning(rt: ThreadRuntime): string | undefined {
-    return rt.pendingAssistant?.reasoning;
-  }
-
   private requestPermission(
     threadId: string,
     request: PermissionRequest,
@@ -579,187 +309,6 @@ export class CopilotManager {
     if (!rt) throw new Error("会话尚未加载");
     if (!rt.pendingPermissions.has(requestId)) throw new Error("权限请求不存在或已失效");
     this.settlePermission(rt, requestId, decision);
-  }
-
-  private commitPendingAssistant(rt: ThreadRuntime, emit = true) {
-    const pending = rt.pendingAssistant;
-    rt.pendingAssistant = null;
-    if (!pending || (!pending.text && !pending.reasoning)) return;
-
-    const message: ChatMessage = {
-      id: pending.messageId ?? `partial-${pending.turnId || "turn"}`,
-      role: "assistant",
-      text: pending.text,
-      reasoning: pending.reasoning || undefined,
-      turnId: pending.turnId,
-      createdAt: pending.startedAt,
-    };
-    const index = rt.messages.findIndex((candidate) => candidate.id === message.id);
-    if (index >= 0) rt.messages[index] = message;
-    else rt.messages.push(message);
-    if (emit) this.emit(rt.threadId, { kind: "assistant.message", message });
-  }
-
-  private emitSubagent(rt: ThreadRuntime, subagent: SubagentActivity) {
-    this.emit(rt.threadId, { kind: "subagent.update", subagent: copySubagent(subagent) });
-  }
-
-  private findSubagent(
-    rt: ThreadRuntime,
-    agentId: string | undefined,
-    toolCallId?: string,
-  ): SubagentActivity | undefined {
-    return rt.subagents.find(
-      (subagent) =>
-        (agentId && subagent.id === agentId) ||
-        (toolCallId && subagent.toolCallId === toolCallId),
-    );
-  }
-
-  private spawningActivity(rt: ThreadRuntime, toolCallId: string) {
-    const rootActivity = rt.activities.find((activity) => activity.id === toolCallId);
-    if (rootActivity) return { activity: rootActivity, parentAgentId: undefined };
-    for (const subagent of rt.subagents) {
-      const activity = subagent.activities.find((candidate) => candidate.id === toolCallId);
-      if (activity) return { activity, parentAgentId: subagent.id };
-    }
-    return undefined;
-  }
-
-  private enrichSubagentFromTool(
-    subagent: SubagentActivity,
-    activity: ToolActivity,
-    parentAgentId?: string,
-  ) {
-    const args = parseToolArguments(activity.args);
-    subagent.parentAgentId ??= parentAgentId;
-    subagent.prompt ??= stringArgument(args, "prompt", "task");
-    const description = stringArgument(args, "description", "name");
-    if (description) subagent.taskDescription = description;
-    const agentName = stringArgument(args, "subagent_type", "agent_type", "agentType");
-    if (agentName && subagent.agentName === "subagent") subagent.agentName = agentName;
-  }
-
-  private activateSubagent(subagent: SubagentActivity) {
-    if (subagent.status === "running") return;
-    subagent.status = "running";
-    subagent.idleSince = undefined;
-    subagent.endedAt = undefined;
-    subagent.durationMs = undefined;
-    subagent.totalTokens = undefined;
-    subagent.totalToolCalls = undefined;
-    subagent.error = undefined;
-  }
-
-  private ensureSubagent(
-    rt: ThreadRuntime,
-    agentId: string | undefined,
-    toolCallId: string | undefined,
-    startedAt: number,
-    data?: SubagentStartData,
-  ): SubagentActivity {
-    const existing = this.findSubagent(rt, agentId, toolCallId);
-    if (existing) {
-      if (toolCallId) existing.toolCallId = toolCallId;
-      if (data) {
-        existing.agentName = data.agentName;
-        existing.agentDisplayName = data.agentDisplayName;
-        existing.agentDescription = data.agentDescription;
-        existing.model = data.model ?? existing.model;
-      }
-      const spawning = toolCallId ? this.spawningActivity(rt, toolCallId) : undefined;
-      if (spawning) {
-        this.enrichSubagentFromTool(existing, spawning.activity, spawning.parentAgentId);
-      }
-      return existing;
-    }
-
-    const id = agentId ?? toolCallId ?? `subagent-${randomUUID()}`;
-    const resolvedToolCallId = toolCallId ?? id;
-    const subagent: SubagentActivity = {
-      id,
-      turnId: rt.currentTurnId ?? "",
-      toolCallId: resolvedToolCallId,
-      agentName: data?.agentName ?? "subagent",
-      agentDisplayName: data?.agentDisplayName ?? "子代理",
-      agentDescription: data?.agentDescription ?? "正在执行委派任务",
-      model: data?.model,
-      status: "running",
-      messages: [],
-      activities: [],
-      startedAt,
-    };
-    const spawning = this.spawningActivity(rt, resolvedToolCallId);
-    if (spawning) {
-      this.enrichSubagentFromTool(subagent, spawning.activity, spawning.parentAgentId);
-    }
-    rt.subagents.push(subagent);
-    return subagent;
-  }
-
-  private ensurePendingSubagentMessage(
-    subagent: SubagentActivity,
-    startedAt: number,
-    messageId?: string,
-  ) {
-    if (
-      subagent.live &&
-      messageId &&
-      subagent.live.messageId &&
-      subagent.live.messageId !== messageId
-    ) {
-      this.commitPendingSubagentMessage(subagent);
-    }
-    if (!subagent.live) {
-      subagent.live = { messageId, text: "", reasoning: "", startedAt };
-    } else if (messageId && !subagent.live.messageId) {
-      subagent.live.messageId = messageId;
-    }
-    return subagent.live;
-  }
-
-  private commitPendingSubagentMessage(subagent: SubagentActivity) {
-    const live = subagent.live;
-    subagent.live = undefined;
-    if (!live || (!live.text && !live.reasoning)) return;
-    this.upsertSubagentMessage(subagent, {
-      id: live.messageId ?? `partial-${subagent.id}-${subagent.messages.length}`,
-      role: "assistant",
-      text: live.text,
-      reasoning: live.reasoning || undefined,
-      createdAt: live.startedAt,
-    });
-  }
-
-  private upsertSubagentMessage(subagent: SubagentActivity, message: SubagentMessage) {
-    const index = subagent.messages.findIndex((candidate) => candidate.id === message.id);
-    if (index >= 0) subagent.messages[index] = message;
-    else subagent.messages.push(message);
-  }
-
-  private captureDelegatedToolResult(
-    rt: ThreadRuntime,
-    activity: ToolActivity,
-    createdAt: number,
-  ): SubagentActivity | undefined {
-    const subagent = this.findSubagent(rt, undefined, activity.id);
-    if (
-      !subagent ||
-      subagent.status !== "complete" ||
-      activity.status !== "complete" ||
-      !activity.result ||
-      subagent.messages.length > 0 ||
-      subagent.live
-    ) {
-      return subagent;
-    }
-    this.upsertSubagentMessage(subagent, {
-      id: `result-${activity.id}`,
-      role: "assistant",
-      text: activity.result,
-      createdAt,
-    });
-    return subagent;
   }
 
   private buildSessionConfig(
@@ -1002,7 +551,7 @@ export class CopilotManager {
     if (!rt.running) return;
     this.cancelPendingPermissions(rt);
     const turnId = rt.currentTurnId ?? "";
-    this.commitPendingAssistant(rt);
+    commitPendingAssistant(rt, (id, event) => this.emit(id, event));
     rt.running = false;
     rt.currentTurnId = null;
     rt.currentTurnStartedAt = null;
@@ -1023,12 +572,21 @@ export class CopilotManager {
     const suppressDrain = rt.suppressAutoDrain || Boolean(rt.lastError);
     rt.suppressAutoDrain = false;
     if (!suppressDrain && rt.queuedMessages.length > 0 && !rt.compacting && !rt.reconfiguring) {
-      const next = rt.queuedMessages.shift()!;
-      this.emitQueueUpdate(rt);
       queueMicrotask(() => {
-        if (rt.running || rt.compacting || rt.reconfiguring) return;
+        if (
+          rt.running ||
+          rt.compacting ||
+          rt.reconfiguring ||
+          rt.suppressAutoDrain ||
+          rt.lastError ||
+          rt.queuedMessages.length === 0
+        ) {
+          return;
+        }
         const thread = store.getThread(rt.threadId);
         if (!thread || thread.archived) return;
+        const next = rt.queuedMessages.shift()!;
+        this.emitQueueUpdate(rt);
         void this.sendMessage(
           rt.threadId,
           next.text,
@@ -1041,430 +599,19 @@ export class CopilotManager {
     }
   }
 
-  private failRunningTools(rt: ThreadRuntime, message: string, endedAt: number) {
-    for (const activity of rt.activities) {
-      if (activity.status !== "running") continue;
-      activity.status = "error";
-      activity.result = message;
-      activity.endedAt = endedAt;
-      this.emit(rt.threadId, { kind: "tool.complete", activity });
-    }
-  }
-
-  private failRunningSubagents(
-    rt: ThreadRuntime,
-    message: string,
-    endedAt: number,
-    status: "error" | "cancelled" = "error",
-    includeIdle = false,
-  ) {
-    for (const subagent of rt.subagents) {
-      if (subagent.status !== "running" && !(includeIdle && subagent.status === "idle")) {
-        continue;
-      }
-      this.commitPendingSubagentMessage(subagent);
-      subagent.status = status;
-      subagent.error = message;
-      subagent.idleSince = undefined;
-      subagent.endedAt = endedAt;
-      for (const activity of subagent.activities) {
-        if (activity.status !== "running") continue;
-        activity.status = "error";
-        activity.result = message;
-        activity.endedAt = endedAt;
-      }
-      this.emitSubagent(rt, subagent);
-    }
-  }
-
   private handleSessionEvent(rt: ThreadRuntime, event: SessionEvent) {
-    const threadId = rt.threadId;
-    const ts = Date.parse(event.timestamp) || Date.now();
-    switch (event.type) {
-      case "assistant.turn_start": {
-        if (event.agentId) break;
-        const turnId = rt.currentTurnId ?? event.data.turnId;
-        rt.currentTurnId = turnId;
-        if (!rt.running) {
-          rt.running = true;
-          rt.currentTurnStartedAt = ts;
-          this.emit(threadId, { kind: "turn.start", turnId, startedAt: ts });
-          this.shellChanged();
-        }
-        break;
-      }
-      case "assistant.turn_end": {
-        // A single user request can contain several assistant turns separated by tools.
-        // session.idle is the authoritative end of the complete request.
-        break;
-      }
-      case "user.message": {
-        const data = event.data;
-        if (isInternalUserMessage(data)) break;
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          this.activateSubagent(subagent);
-          subagent.prompt ??= data.content;
-          this.upsertSubagentMessage(subagent, {
-            id: event.id,
-            role: "user",
-            text: data.content,
-            createdAt: ts,
-          });
-          this.emitSubagent(rt, subagent);
-          break;
-        }
-        const visibleText = visibleUserMessageText(data.content);
-        const turnId = rt.currentTurnId ?? `turn-${randomUUID()}`;
-        rt.currentTurnId = turnId;
-        const message: ChatMessage = {
-          id: event.id,
-          role: "user",
-          text: visibleText,
-          authorId: rt.pendingUserAuthorId || undefined,
-          attachments: rt.pendingUserAttachments.length > 0 ? rt.pendingUserAttachments : undefined,
-          turnId,
-          createdAt: ts,
-        };
-        rt.pendingUserAttachments = [];
-        rt.pendingUserAuthorId = "";
-        rt.messages.push(message);
-        this.emit(threadId, { kind: "user.message", message });
-
-        const thread = store.getThread(threadId);
-        if (thread) {
-          const title =
-            thread.title === "新会话" || thread.title === "New chat"
-              ? visibleText.replace(/\s+/g, " ").trim().slice(0, 40) || thread.title
-              : thread.title;
-          store.upsertThread({
-            ...thread,
-            title,
-            messageAttachments: {
-              ...thread.messageAttachments,
-              ...(message.attachments ? { [message.id]: message.attachments } : {}),
-            },
-            messageAuthors: {
-              ...thread.messageAuthors,
-              ...(message.authorId ? { [message.id]: message.authorId } : {}),
-            },
-            updatedAt: ts,
-          });
-          if (title !== thread.title) {
-            this.emit(threadId, { kind: "title", title });
-            this.shellChanged();
-          }
-        }
-        break;
-      }
-      case "assistant.message_delta": {
-        const data = event.data;
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          this.activateSubagent(subagent);
-          const live = this.ensurePendingSubagentMessage(subagent, ts, data.messageId);
-          live.text += data.deltaContent;
-          this.emit(threadId, {
-            kind: "subagent.message_delta",
-            subagentId: subagent.id,
-            messageId: data.messageId,
-            delta: data.deltaContent,
-            startedAt: live.startedAt,
-          });
-          break;
-        }
-        const pending = this.ensurePendingAssistant(
-          rt,
-          rt.currentTurnId ?? "",
-          ts,
-          data.messageId,
-        );
-        pending.text += data.deltaContent;
-        this.emit(threadId, {
-          kind: "assistant.delta",
-          messageId: data.messageId,
-          turnId: rt.currentTurnId ?? "",
-          delta: data.deltaContent,
-        });
-        break;
-      }
-      case "assistant.reasoning_delta": {
-        const data = event.data;
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          this.activateSubagent(subagent);
-          const live = this.ensurePendingSubagentMessage(subagent, ts);
-          live.reasoning += data.deltaContent;
-          this.emit(threadId, {
-            kind: "subagent.reasoning_delta",
-            subagentId: subagent.id,
-            delta: data.deltaContent,
-            startedAt: live.startedAt,
-          });
-          break;
-        }
-        const pending = this.ensurePendingAssistant(rt, rt.currentTurnId ?? "", ts);
-        pending.reasoning += data.deltaContent;
-        this.emit(threadId, {
-          kind: "assistant.reasoning_delta",
-          messageId: data.reasoningId,
-          turnId: rt.currentTurnId ?? "",
-          delta: data.deltaContent,
-        });
-        break;
-      }
-      case "assistant.message": {
-        const data = event.data;
-        const generatedAttachments = (data as typeof data & { attachments?: MessageAttachment[] }).attachments;
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          const live = subagent.live;
-          const sameMessage = !live?.messageId || live.messageId === data.messageId;
-          const reasoning = data.reasoningText || (sameMessage ? live?.reasoning : undefined);
-          if (!data.content && !reasoning) break;
-          if (live?.messageId && live.messageId !== data.messageId) {
-            this.commitPendingSubagentMessage(subagent);
-          } else {
-            subagent.live = undefined;
-          }
-          this.upsertSubagentMessage(subagent, {
-            id: data.messageId,
-            role: "assistant",
-            text: data.content,
-            reasoning: reasoning || undefined,
-            createdAt: ts,
-          });
-          this.emitSubagent(rt, subagent);
-          break;
-        }
-        const reasoning = data.reasoningText || this.pendingReasoning(rt);
-        if (!data.content && !reasoning && !generatedAttachments?.length) break;
-        const message: ChatMessage = {
-          id: data.messageId,
-          role: "assistant",
-          text: data.content,
-          reasoning: reasoning || undefined,
-          ...(generatedAttachments?.length ? { attachments: generatedAttachments } : {}),
-          turnId: rt.currentTurnId ?? data.turnId ?? "",
-          createdAt: ts,
-        };
-        rt.pendingAssistant = null;
-        const partialId = `partial-${message.turnId || "turn"}`;
-        rt.messages = rt.messages.filter((candidate) => candidate.id !== partialId);
-        const index = rt.messages.findIndex((candidate) => candidate.id === message.id);
-        if (index >= 0) rt.messages[index] = message;
-        else rt.messages.push(message);
-        const thread = store.getThread(threadId);
-        if (thread && generatedAttachments?.length) {
-          store.upsertThread({
-            ...thread,
-            messageAttachments: {
-              ...thread.messageAttachments,
-              [message.id]: generatedAttachments,
-            },
-            updatedAt: ts,
-          });
-        }
-        this.emit(threadId, { kind: "assistant.message", message });
-        break;
-      }
-      case "tool.execution_start": {
-        const data = event.data;
-        const activity: ToolActivity = {
-          id: data.toolCallId,
-          turnId: rt.currentTurnId ?? "",
-          toolName: activityName(data),
-          status: "running",
-          args: stringifyArguments(data.arguments),
-          startedAt: ts,
-        };
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          this.activateSubagent(subagent);
-          const index = subagent.activities.findIndex(
-            (candidate) => candidate.id === activity.id,
-          );
-          if (index >= 0) subagent.activities[index] = activity;
-          else subagent.activities.push(activity);
-          const child = this.findSubagent(rt, undefined, activity.id);
-          if (child) this.enrichSubagentFromTool(child, activity, subagent.id);
-          this.emitSubagent(rt, subagent);
-          if (child) this.emitSubagent(rt, child);
-          break;
-        }
-        const index = rt.activities.findIndex((candidate) => candidate.id === activity.id);
-        if (index >= 0) rt.activities[index] = activity;
-        else rt.activities.push(activity);
-        const delegated = this.findSubagent(rt, undefined, activity.id);
-        if (delegated) {
-          this.enrichSubagentFromTool(delegated, activity);
-          this.emitSubagent(rt, delegated);
-        }
-        this.emit(threadId, { kind: "tool.start", activity });
-        break;
-      }
-      case "tool.execution_complete": {
-        const data = event.data;
-        if (event.agentId) {
-          const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-          const existing = subagent.activities.find((a) => a.id === data.toolCallId);
-          const activity: ToolActivity = existing ?? {
-            id: data.toolCallId,
-            turnId: rt.currentTurnId ?? "",
-            toolName: data.toolDescription?.name ?? "tool",
-            status: "running",
-            startedAt: ts,
-          };
-          activity.status = data.success ? "complete" : "error";
-          activity.result = toolResult(data);
-          activity.endedAt = ts;
-          enrichActivityArtifacts(activity);
-          if (!existing) subagent.activities.push(activity);
-          const delegated = this.captureDelegatedToolResult(rt, activity, ts);
-          this.emitSubagent(rt, subagent);
-          if (delegated) this.emitSubagent(rt, delegated);
-          break;
-        }
-        const existing = rt.activities.find((a) => a.id === data.toolCallId);
-        const activity: ToolActivity = existing ?? {
-          id: data.toolCallId,
-          turnId: rt.currentTurnId ?? "",
-          toolName: data.toolDescription?.name ?? "tool",
-          status: "running",
-          startedAt: ts,
-        };
-        activity.status = data.success ? "complete" : "error";
-        activity.result = toolResult(data);
-        activity.endedAt = ts;
-        enrichActivityArtifacts(activity);
-        if (!existing) rt.activities.push(activity);
-        const delegated = this.captureDelegatedToolResult(rt, activity, ts);
-        this.emit(threadId, { kind: "tool.complete", activity });
-        if (delegated) this.emitSubagent(rt, delegated);
-        break;
-      }
-      case "subagent.started": {
-        const subagent = this.ensureSubagent(
-          rt,
-          event.agentId,
-          event.data.toolCallId,
-          ts,
-          event.data,
-        );
-        this.activateSubagent(subagent);
-        this.emitSubagent(rt, subagent);
-        break;
-      }
-      case "subagent.completed": {
-        const data = event.data;
-        const subagent = this.ensureSubagent(rt, event.agentId, data.toolCallId, ts);
-        this.commitPendingSubagentMessage(subagent);
-        subagent.status = "complete";
-        subagent.idleSince = undefined;
-        subagent.agentName = data.agentName;
-        subagent.agentDisplayName = data.agentDisplayName;
-        subagent.model = data.model ?? subagent.model;
-        subagent.endedAt = ts;
-        subagent.durationMs = data.durationMs;
-        subagent.totalTokens = data.totalTokens;
-        subagent.totalToolCalls = data.totalToolCalls;
-        this.emitSubagent(rt, subagent);
-        break;
-      }
-      case "subagent.failed": {
-        const data = event.data;
-        const subagent = this.ensureSubagent(rt, event.agentId, data.toolCallId, ts);
-        this.commitPendingSubagentMessage(subagent);
-        subagent.status = "error";
-        subagent.idleSince = undefined;
-        subagent.agentName = data.agentName;
-        subagent.agentDisplayName = data.agentDisplayName;
-        subagent.model = data.model ?? subagent.model;
-        subagent.endedAt = ts;
-        subagent.durationMs = data.durationMs;
-        subagent.totalTokens = data.totalTokens;
-        subagent.totalToolCalls = data.totalToolCalls;
-        subagent.error = data.error;
-        this.emitSubagent(rt, subagent);
-        break;
-      }
-      case "system.notification": {
-        const notification = event.data.kind;
-        if (notification.type === "agent_idle") {
-          const subagent = this.ensureSubagent(rt, notification.agentId, undefined, ts);
-          this.commitPendingSubagentMessage(subagent);
-          subagent.status = "idle";
-          subagent.agentName = notification.agentType;
-          subagent.taskDescription ??= notification.description;
-          subagent.idleSince = ts;
-          subagent.endedAt = undefined;
-          subagent.error = undefined;
-          this.emitSubagent(rt, subagent);
-        } else if (notification.type === "agent_completed") {
-          const subagent = this.ensureSubagent(rt, notification.agentId, undefined, ts);
-          this.commitPendingSubagentMessage(subagent);
-          subagent.status = notification.status === "completed" ? "complete" : "error";
-          subagent.agentName = notification.agentType;
-          subagent.taskDescription ??= notification.description;
-          subagent.prompt ??= notification.prompt;
-          subagent.idleSince = undefined;
-          subagent.endedAt = ts;
-          if (notification.status === "failed") subagent.error ??= "子代理执行失败";
-          this.emitSubagent(rt, subagent);
-        }
-        break;
-      }
-      case "session.usage_info": {
-        if (event.agentId) break;
-        const usage = contextUsageFromData(event.data);
-        if (usage) this.updateContextUsage(rt, usage);
-        break;
-      }
-      case "session.idle": {
-        if (event.agentId) break;
-        this.failRunningTools(rt, event.data.aborted ? "工具执行已中止" : "工具执行未正常结束", ts);
-        this.failRunningSubagents(
-          rt,
-          event.data.aborted ? "子代理执行已中止" : "子代理执行未正常结束",
-          ts,
-        );
-        this.finishTurn(rt);
-        break;
-      }
-      case "session.error": {
-        if (event.agentId) break;
-        this.failRunningTools(rt, event.data.message, ts);
-        this.failRunningSubagents(rt, event.data.message, ts);
-        rt.lastError = event.data.message;
-        this.emit(threadId, { kind: "error", message: event.data.message });
-        this.finishTurn(rt);
-        break;
-      }
-      case "abort": {
-        if (event.agentId) break;
-        this.failRunningTools(rt, "工具执行已中止", ts);
-        this.failRunningSubagents(rt, "子代理执行已中止", ts, "cancelled");
-        this.finishTurn(rt);
-        break;
-      }
-      case "session.shutdown": {
-        if (event.agentId) break;
-        const wasRunning = rt.running;
+    projectLiveSessionEvent(rt, event, {
+      emit: (id, threadEvent) => this.emit(id, threadEvent),
+      getThread: (id) => store.getThread(id),
+      upsertThread: (thread) => store.upsertThread(thread),
+      updateContextUsage: (usage, emitEvent = true) => this.updateContextUsage(rt, usage, emitEvent),
+      finishTurn: () => this.finishTurn(rt),
+      shellChanged: () => this.shellChanged(),
+      onSessionShutdown: () => {
         rt.session = null;
         rt.sessionActorId = "";
-        console.warn(`[cca] Copilot session shutdown thread=${threadId} running=${wasRunning}`);
-        this.failRunningTools(rt, "模型会话已断开", ts);
-        this.failRunningSubagents(rt, "模型会话已断开", ts, "cancelled", true);
-        if (wasRunning) {
-          rt.lastError = "模型会话意外断开，请重试";
-          this.emit(threadId, { kind: "error", message: rt.lastError });
-        }
-        this.finishTurn(rt);
-        break;
-      }
-      default:
-        break;
-    }
+      },
+    });
   }
 
   private async attach(threadId: string, actorId?: string): Promise<CopilotSession> {
@@ -1564,271 +711,10 @@ export class CopilotManager {
   }
 
   private applyHistoryEvents(rt: ThreadRuntime, events: SessionEvent[]) {
-    let currentTurnId: string | null | undefined;
-    try {
-      currentTurnId = rt.currentTurnId;
-      rt.pendingAssistant = null;
-      rt.subagents = [];
-      rt.lastError = null;
-      let turnId = "";
-      let lastTimestamp = Date.now();
-      for (const event of events) {
-        const ts = Date.parse(event.timestamp) || Date.now();
-        lastTimestamp = ts;
-        switch (event.type) {
-          case "assistant.turn_start":
-            if (!event.agentId && !turnId) turnId = event.data.turnId;
-            break;
-          case "user.message": {
-            const data = event.data;
-            if (isInternalUserMessage(data)) break;
-            if (event.agentId) {
-              const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-              this.activateSubagent(subagent);
-              subagent.prompt ??= data.content;
-              this.upsertSubagentMessage(subagent, {
-                id: event.id,
-                role: "user",
-                text: data.content,
-                createdAt: ts,
-              });
-              break;
-            }
-            this.commitPendingAssistant(rt, false);
-            rt.lastError = null;
-            turnId = `turn-${randomUUID()}`;
-            rt.currentTurnId = turnId;
-            rt.messages.push({
-              id: event.id,
-              role: "user",
-              text: visibleUserMessageText(data.content),
-              authorId: store.getThread(rt.threadId)?.messageAuthors?.[event.id],
-              attachments: store.getThread(rt.threadId)?.messageAttachments?.[event.id],
-              turnId,
-              createdAt: ts,
-            });
-            break;
-          }
-          case "assistant.message_delta": {
-            const data = event.data;
-            if (event.agentId) {
-              const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-              this.activateSubagent(subagent);
-              this.ensurePendingSubagentMessage(subagent, ts, data.messageId).text +=
-                data.deltaContent;
-              break;
-            }
-            const pending = this.ensurePendingAssistant(
-              rt,
-              turnId,
-              ts,
-              data.messageId,
-              false,
-            );
-            pending.text += data.deltaContent;
-            break;
-          }
-          case "assistant.reasoning_delta": {
-            if (event.agentId) {
-              const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-              this.activateSubagent(subagent);
-              this.ensurePendingSubagentMessage(subagent, ts).reasoning +=
-                event.data.deltaContent;
-              break;
-            }
-            const pending = this.ensurePendingAssistant(rt, turnId, ts, undefined, false);
-            pending.reasoning += event.data.deltaContent;
-            break;
-          }
-          case "assistant.message": {
-            const data = event.data;
-            if (event.agentId) {
-              const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-              const live = subagent.live;
-              const sameMessage = !live?.messageId || live.messageId === data.messageId;
-              const reasoning = data.reasoningText || (sameMessage ? live?.reasoning : undefined);
-              if (!data.content && !reasoning) break;
-              if (live?.messageId && live.messageId !== data.messageId) {
-                this.commitPendingSubagentMessage(subagent);
-              } else {
-                subagent.live = undefined;
-              }
-              this.upsertSubagentMessage(subagent, {
-                id: data.messageId,
-                role: "assistant",
-                text: data.content,
-                reasoning: reasoning || undefined,
-                createdAt: ts,
-              });
-              break;
-            }
-            const attachments = (data as typeof data & { attachments?: MessageAttachment[] }).attachments ??
-              store.getThread(rt.threadId)?.messageAttachments?.[data.messageId];
-            const reasoning = data.reasoningText || this.pendingReasoning(rt);
-            if (!data.content && !reasoning && !attachments?.length) break;
-            rt.pendingAssistant = null;
-            rt.messages.push({
-              id: data.messageId,
-              role: "assistant",
-              text: data.content,
-              reasoning: reasoning || undefined,
-              ...(attachments?.length ? { attachments } : {}),
-              turnId,
-              createdAt: ts,
-            });
-            break;
-          }
-          case "tool.execution_start": {
-            const data = event.data;
-            const activity: ToolActivity = {
-              id: data.toolCallId,
-              turnId,
-              toolName: activityName(data),
-              status: "running",
-              args: stringifyArguments(data.arguments),
-              startedAt: ts,
-            };
-            if (event.agentId) {
-              const subagent = this.ensureSubagent(rt, event.agentId, undefined, ts);
-              this.activateSubagent(subagent);
-              subagent.activities.push(activity);
-              const child = this.findSubagent(rt, undefined, activity.id);
-              if (child) this.enrichSubagentFromTool(child, activity, subagent.id);
-              break;
-            }
-            rt.activities.push(activity);
-            const delegated = this.findSubagent(rt, undefined, activity.id);
-            if (delegated) this.enrichSubagentFromTool(delegated, activity);
-            break;
-          }
-          case "tool.execution_complete": {
-            const data = event.data;
-            const owner = event.agentId
-              ? this.ensureSubagent(rt, event.agentId, undefined, ts)
-              : undefined;
-            const activities = owner?.activities ?? rt.activities;
-            const existing = activities.find((a) => a.id === data.toolCallId);
-            const activity: ToolActivity = existing ?? {
-              id: data.toolCallId,
-              turnId,
-              toolName: data.toolDescription?.name ?? "tool",
-              status: "running",
-              startedAt: ts,
-            };
-            activity.status = data.success ? "complete" : "error";
-            activity.result = toolResult(data);
-            activity.endedAt = ts;
-            enrichActivityArtifacts(activity);
-            if (!existing) activities.push(activity);
-            this.captureDelegatedToolResult(rt, activity, ts);
-            break;
-          }
-          case "subagent.started": {
-            const subagent = this.ensureSubagent(
-              rt,
-              event.agentId,
-              event.data.toolCallId,
-              ts,
-              event.data,
-            );
-            this.activateSubagent(subagent);
-            break;
-          }
-          case "subagent.completed": {
-            const data = event.data;
-            const subagent = this.ensureSubagent(rt, event.agentId, data.toolCallId, ts);
-            this.commitPendingSubagentMessage(subagent);
-            subagent.status = "complete";
-            subagent.idleSince = undefined;
-            subagent.agentName = data.agentName;
-            subagent.agentDisplayName = data.agentDisplayName;
-            subagent.model = data.model ?? subagent.model;
-            subagent.endedAt = ts;
-            subagent.durationMs = data.durationMs;
-            subagent.totalTokens = data.totalTokens;
-            subagent.totalToolCalls = data.totalToolCalls;
-            break;
-          }
-          case "subagent.failed": {
-            const data = event.data;
-            const subagent = this.ensureSubagent(rt, event.agentId, data.toolCallId, ts);
-            this.commitPendingSubagentMessage(subagent);
-            subagent.status = "error";
-            subagent.idleSince = undefined;
-            subagent.agentName = data.agentName;
-            subagent.agentDisplayName = data.agentDisplayName;
-            subagent.model = data.model ?? subagent.model;
-            subagent.endedAt = ts;
-            subagent.durationMs = data.durationMs;
-            subagent.totalTokens = data.totalTokens;
-            subagent.totalToolCalls = data.totalToolCalls;
-            subagent.error = data.error;
-            break;
-          }
-          case "system.notification": {
-            const notification = event.data.kind;
-            if (notification.type === "agent_idle") {
-              const subagent = this.ensureSubagent(rt, notification.agentId, undefined, ts);
-              this.commitPendingSubagentMessage(subagent);
-              subagent.status = "idle";
-              subagent.agentName = notification.agentType;
-              subagent.taskDescription ??= notification.description;
-              subagent.idleSince = ts;
-              subagent.endedAt = undefined;
-              subagent.error = undefined;
-            } else if (notification.type === "agent_completed") {
-              const subagent = this.ensureSubagent(rt, notification.agentId, undefined, ts);
-              this.commitPendingSubagentMessage(subagent);
-              subagent.status = notification.status === "completed" ? "complete" : "error";
-              subagent.agentName = notification.agentType;
-              subagent.taskDescription ??= notification.description;
-              subagent.prompt ??= notification.prompt;
-              subagent.idleSince = undefined;
-              subagent.endedAt = ts;
-              if (notification.status === "failed") subagent.error ??= "子代理执行失败";
-            }
-            break;
-          }
-          case "session.usage_info": {
-            if (event.agentId) break;
-            const usage = contextUsageFromData(event.data);
-            if (usage) this.updateContextUsage(rt, usage, false);
-            break;
-          }
-          case "session.error":
-            if (!event.agentId) rt.lastError = event.data.message;
-            break;
-          default:
-            break;
-        }
-      }
-      this.commitPendingAssistant(rt, false);
-      for (const activity of rt.activities) {
-        if (activity.status !== "running") continue;
-        activity.status = "error";
-        activity.result = "工具执行被中断";
-        activity.endedAt = lastTimestamp;
-      }
-      for (const subagent of rt.subagents) {
-        if (subagent.status !== "running" && subagent.status !== "idle") continue;
-        this.commitPendingSubagentMessage(subagent);
-        subagent.status = "cancelled";
-        subagent.error = "子代理执行已中断";
-        subagent.idleSince = undefined;
-        subagent.endedAt = lastTimestamp;
-        for (const activity of subagent.activities) {
-          if (activity.status !== "running") continue;
-          activity.status = "error";
-          activity.result = "工具执行被中断";
-          activity.endedAt = lastTimestamp;
-        }
-      }
-      rt.historyLoaded = true;
-    } catch (err) {
-      console.error("rebuild history failed", err);
-    } finally {
-      if (currentTurnId !== undefined) rt.currentTurnId = currentTurnId;
-    }
+    replayHistoryEvents(rt, events, {
+      getThread: (id) => store.getThread(id),
+      updateContextUsage: (usage, emitEvent = false) => this.updateContextUsage(rt, usage, emitEvent),
+    });
   }
 
   private clearDetachTimer(rt: ThreadRuntime) {
@@ -2150,8 +1036,10 @@ export class CopilotManager {
       const session = rt.session ?? (rt.attaching ? await rt.attaching : null);
       await session?.abort();
     } finally {
-      this.failRunningTools(rt, "工具执行已中止", Date.now());
-      this.failRunningSubagents(rt, "子代理执行已中止", Date.now(), "cancelled");
+      const now = Date.now();
+      const emit = (id: string, event: ThreadEvent) => this.emit(id, event);
+      failRunningTools(rt, "工具执行已中止", now, emit);
+      failRunningSubagents(rt, "子代理执行已中止", now, emit, "cancelled");
       this.finishTurn(rt);
     }
   }

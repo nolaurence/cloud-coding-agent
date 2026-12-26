@@ -336,13 +336,16 @@ export function buildAuthenticatedGitEnv(
 ): NodeJS.ProcessEnv {
   const env = sanitizedGitEnv(baseEnv);
   const basic = Buffer.from(`${credential.username}:${credential.token}`, "utf8").toString("base64");
-  env.GIT_CONFIG_COUNT = "3";
+  env.GIT_CONFIG_COUNT = "4";
+  // 先清空同一作用域可能残留的 extraHeader（如宿主机 ~/.gitconfig 里的旧凭据），再注入当前平台绑定 PAT
   env.GIT_CONFIG_KEY_0 = `http.${remote.authScope}.extraHeader`;
-  env.GIT_CONFIG_VALUE_0 = `Authorization: Basic ${basic}`;
-  env.GIT_CONFIG_KEY_1 = "credential.helper";
-  env.GIT_CONFIG_VALUE_1 = "";
-  env.GIT_CONFIG_KEY_2 = "core.askPass";
+  env.GIT_CONFIG_VALUE_0 = "";
+  env.GIT_CONFIG_KEY_1 = `http.${remote.authScope}.extraHeader`;
+  env.GIT_CONFIG_VALUE_1 = `Authorization: Basic ${basic}`;
+  env.GIT_CONFIG_KEY_2 = "credential.helper";
   env.GIT_CONFIG_VALUE_2 = "";
+  env.GIT_CONFIG_KEY_3 = "core.askPass";
+  env.GIT_CONFIG_VALUE_3 = "";
   return env;
 }
 
@@ -643,19 +646,23 @@ export async function runAuthenticatedGit(
   const encodedCredential = Buffer.from(`${credential.username}:${credential.token}`, "utf8").toString(
     "base64",
   );
+  const secrets = [credential.token, encodedCredential];
   try {
     const authenticatedResult = await runGit(command, gitOptions(commandCwd, env));
-    if (!localCommand) return outputFor(args.action, authenticatedResult);
+    if (!localCommand) return redact(outputFor(args.action, authenticatedResult), secrets);
 
     const localEnv = sanitizedGitEnv(baseEnv);
     localEnv.GIT_LFS_SKIP_SMUDGE = "1";
     const localResult = await runGit(localCommand, gitOptions(localCwd, localEnv));
-    return outputFor(args.action, {
-      stdout: [authenticatedResult.stdout.trim(), localResult.stdout.trim()].filter(Boolean).join("\n"),
-      stderr: [authenticatedResult.stderr.trim(), localResult.stderr.trim()].filter(Boolean).join("\n"),
-    });
+    return redact(
+      outputFor(args.action, {
+        stdout: [authenticatedResult.stdout.trim(), localResult.stdout.trim()].filter(Boolean).join("\n"),
+        stderr: [authenticatedResult.stderr.trim(), localResult.stderr.trim()].filter(Boolean).join("\n"),
+      }),
+      secrets,
+    );
   } catch (error) {
-    throw commandError(error, `git ${args.action} 失败`, [credential.token, encodedCredential]);
+    throw commandError(error, `git ${args.action} 失败`, secrets);
   }
 }
 

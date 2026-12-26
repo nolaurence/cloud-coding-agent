@@ -1,4 +1,5 @@
 import { botStore, type BotStore } from "./botStore.js";
+import { resolveBotTimeZone } from "./botEngine.js";
 import {
   completeBotText,
   resolveBotTarget,
@@ -34,9 +35,18 @@ const activeCompactions = new Map<string, Promise<BotCompactionResult>>();
 let sweepTimer: ReturnType<typeof setInterval> | null = null;
 
 function formatTimestamp(ms: number): string {
-  const date = new Date(ms);
-  const pad = (n: number) => String(n).padStart(2, "0");
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone: resolveBotTimeZone(),
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date(ms));
+  const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
+  const hour = get("hour") === "24" ? "00" : get("hour");
+  return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}`;
 }
 
 function formatTranscript(messages: readonly BotMessage[]): string {
@@ -154,30 +164,34 @@ async function runUserCompaction(
     };
   }
 
-  let nextSummary = "";
+  // 过滤错误占位消息，避免失败报错文本污染长期记忆摘要，同时推进 compactedUntilAt 水位线
+  const summarizable = expired.filter((msg) => msg.meta?.error !== true);
+  let nextSummary = current.summary;
   let usedFallback = false;
-  try {
-    nextSummary = options.summarizer
-      ? (await options.summarizer({
-          userId,
-          previousSummary: current.summary,
-          expiredMessages: expired,
-        })).trim()
-      : await defaultLlmSummarize(
-          {
+  if (summarizable.length > 0) {
+    try {
+      nextSummary = options.summarizer
+        ? (await options.summarizer({
             userId,
             previousSummary: current.summary,
-            expiredMessages: expired,
-          },
-          storeInstance,
-          options.llmDeps,
-        );
-    if (!nextSummary) throw new Error("empty summary");
-  } catch (error) {
-    usedFallback = true;
-    const message = error instanceof Error ? error.message : String(error);
-    console.warn(`[cca-bot] LLM 自动压缩失败，已降级为本地摘要 (${userId}): ${message}`);
-    nextSummary = buildFallbackSummary(current.summary, expired);
+            expiredMessages: summarizable,
+          })).trim()
+        : await defaultLlmSummarize(
+            {
+              userId,
+              previousSummary: current.summary,
+              expiredMessages: summarizable,
+            },
+            storeInstance,
+            options.llmDeps,
+          );
+      if (!nextSummary) throw new Error("empty summary");
+    } catch (error) {
+      usedFallback = true;
+      const message = error instanceof Error ? error.message : String(error);
+      console.warn(`[cca-bot] LLM 自动压缩失败，已降级为本地摘要 (${userId}): ${message}`);
+      nextSummary = buildFallbackSummary(current.summary, summarizable);
+    }
   }
 
   const lastExpiredTs = expired[expired.length - 1]!.createdAt;

@@ -107,7 +107,38 @@ export function registerBotRoutes(
 ): void {
   const storeInstance = deps.store ?? botStore;
   const cronStoreInstance = deps.cronStore ?? botCronStore;
-  const inFlightUsers = new Set<string>();
+  const inFlightUsers = new Map<string, AbortController>();
+
+  const acquireInFlightSlot = async (
+    username: string,
+    nextController: AbortController,
+    steer: boolean,
+  ): Promise<boolean> => {
+    const deadline = Date.now() + (steer ? 1600 : 0);
+    while (true) {
+      const existing = inFlightUsers.get(username);
+      if (!existing) {
+        inFlightUsers.set(username, nextController);
+        return true;
+      }
+      if (!steer) return false;
+      existing.abort();
+      if (Date.now() >= deadline) {
+        if (inFlightUsers.get(username) === existing) {
+          inFlightUsers.set(username, nextController);
+          return true;
+        }
+        return false;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 40));
+    }
+  };
+
+  const releaseInFlightSlot = (username: string, controller: AbortController) => {
+    if (inFlightUsers.get(username) === controller) {
+      inFlightUsers.delete(username);
+    }
+  };
 
   const runCompaction = (userId: string) =>
     compactExpiredBotMessages(userId, {
@@ -515,11 +546,7 @@ export function registerBotRoutes(
     const user = authenticate(req.headers.authorization);
     if (!user) return reply.code(401).send({ error: "未授权" });
 
-    if (inFlightUsers.has(user.username)) {
-      return reply.code(409).send({ error: "上一条回复仍在生成中，请先停止或等待完成" });
-    }
-
-    const body = (req.body ?? {}) as { content?: unknown; model?: unknown };
+    const body = (req.body ?? {}) as { content?: unknown; model?: unknown; steer?: unknown };
     const content = typeof body.content === "string" ? body.content.trim() : "";
     if (!content) {
       return reply.code(400).send({ error: "消息内容不能为空" });
@@ -528,15 +555,20 @@ export function registerBotRoutes(
       return reply.code(400).send({ error: `单条消息不能超过 ${MAX_USER_MESSAGE_CHARS} 个字符` });
     }
 
+    const steer = body.steer === true;
+    const abortController = new AbortController();
+    if (!(await acquireInFlightSlot(user.username, abortController, steer))) {
+      return reply.code(409).send({ error: "上一条回复仍在生成中，请先停止或等待完成" });
+    }
+
     const requestedModel = normalizeModelSelection(body.model);
-    inFlightUsers.add(user.username);
 
     try {
       const compaction = await runCompaction(user.username);
       let conversation = await storeInstance.getConversation(user.username);
       const target = resolveBotTarget(requestedModel, conversation.model, deps.llmDeps);
       if (!target) {
-        inFlightUsers.delete(user.username);
+        releaseInFlightSlot(user.username, abortController);
         return reply.code(400).send({
           error:
             "尚未配置可用的模型服务，请先在「设置 → 模型」中添加模型，或配置 BOT_API_BASE_URL 与 BOT_MODEL",
@@ -567,7 +599,6 @@ export function registerBotRoutes(
 
       startSseResponse(reply);
 
-      const abortController = new AbortController();
       let clientDisconnected = false;
       const onClose = () => {
         if (!reply.raw.writableEnded) {
@@ -818,14 +849,14 @@ export function registerBotRoutes(
       } finally {
         req.raw.off("close", onClose);
         reply.raw.off("close", onClose);
-        inFlightUsers.delete(user.username);
+        releaseInFlightSlot(user.username, abortController);
         if (!reply.raw.writableEnded) {
           reply.raw.end();
         }
       }
       return;
     } catch (error) {
-      inFlightUsers.delete(user.username);
+      releaseInFlightSlot(user.username, abortController);
       if (!reply.sent) {
         const message = error instanceof Error ? error.message : "发送消息失败";
         return reply.code(500).send({ error: message });

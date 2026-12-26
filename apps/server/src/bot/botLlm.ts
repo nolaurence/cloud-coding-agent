@@ -14,6 +14,12 @@ export interface BotToolDefinition {
   parameters: Record<string, unknown>;
 }
 
+export interface BotAnthropicThinkingBlock {
+  type: "thinking";
+  thinking: string;
+  signature: string;
+}
+
 export type BotLlmMessage =
   | { role: "system"; content: string }
   | { role: "user"; content: string }
@@ -22,6 +28,7 @@ export type BotLlmMessage =
       content: string;
       reasoning?: string;
       reasoningItems?: Array<Record<string, unknown>>;
+      thinkingBlocks?: BotAnthropicThinkingBlock[];
       toolCalls?: BotToolCall[];
     }
   | { role: "tool"; toolCallId: string; name: string; content: string };
@@ -41,6 +48,7 @@ export interface BotCompletionResult {
   content: string;
   reasoning: string;
   reasoningItems?: Array<Record<string, unknown>>;
+  thinkingBlocks?: BotAnthropicThinkingBlock[];
   toolCalls: BotToolCall[];
 }
 
@@ -309,6 +317,11 @@ function buildRequestSpec(
       } else if (msg.role === "assistant") {
         if (msg.toolCalls?.length) {
           const blocks: unknown[] = [];
+          for (const tb of msg.thinkingBlocks ?? []) {
+            if (tb.thinking && tb.signature) {
+              blocks.push({ type: "thinking", thinking: tb.thinking, signature: tb.signature });
+            }
+          }
           if (msg.content) blocks.push({ type: "text", text: msg.content });
           for (const call of msg.toolCalls) {
             blocks.push({
@@ -505,13 +518,22 @@ function extractNonStreamingResult(
     const blocks = Array.isArray(obj.content) ? obj.content : [];
     let content = "";
     let reasoning = "";
+    const thinkingBlocks: BotAnthropicThinkingBlock[] = [];
     const toolCalls: BotToolCall[] = [];
     for (const block of blocks) {
       if (!block || typeof block !== "object") continue;
       const item = block as Record<string, unknown>;
       if (item.type === "text" && typeof item.text === "string") content += item.text;
-      else if (item.type === "thinking" && typeof item.thinking === "string") reasoning += item.thinking;
-      else if (item.type === "tool_use" && typeof item.id === "string" && typeof item.name === "string") {
+      else if (item.type === "thinking" && typeof item.thinking === "string") {
+        reasoning += item.thinking;
+        if (item.thinking && typeof item.signature === "string" && item.signature) {
+          thinkingBlocks.push({
+            type: "thinking",
+            thinking: item.thinking,
+            signature: item.signature,
+          });
+        }
+      } else if (item.type === "tool_use" && typeof item.id === "string" && typeof item.name === "string") {
         toolCalls.push({
           id: item.id,
           name: item.name,
@@ -519,7 +541,12 @@ function extractNonStreamingResult(
         });
       }
     }
-    return { content, reasoning, toolCalls };
+    return {
+      content,
+      reasoning,
+      ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
+      toolCalls,
+    };
   }
 
   if (provider.type === "openai" && provider.wireApi === "responses") {
@@ -648,6 +675,7 @@ export async function streamBotCompletion(
   // Tool call accumulators across protocols
   const chatCalls = new Map<number, BotToolCall>();
   const anthropicCalls = new Map<number, BotToolCall>();
+  const anthropicThinking = new Map<number, { thinking: string; signature: string }>();
   const responsesCalls = new Map<string, BotToolCall>();
   const responsesReasoningItems: Array<Record<string, unknown>> = [];
 
@@ -690,6 +718,16 @@ export async function streamBotCompletion(
             name: block.name,
             arguments: "",
           });
+        } else if (block.type === "thinking") {
+          const acc = anthropicThinking.get(idx) ?? { thinking: "", signature: "" };
+          if (typeof block.thinking === "string" && block.thinking) {
+            acc.thinking += block.thinking;
+            pushReasoning(block.thinking);
+          }
+          if (typeof block.signature === "string" && block.signature) {
+            acc.signature += block.signature;
+          }
+          anthropicThinking.set(idx, acc);
         }
         return;
       }
@@ -698,7 +736,16 @@ export async function streamBotCompletion(
         if (delta.type === "text_delta" && typeof delta.text === "string") {
           pushDelta(delta.text);
         } else if (delta.type === "thinking_delta" && typeof delta.thinking === "string") {
+          const idx = typeof payload.index === "number" ? payload.index : 0;
+          const acc = anthropicThinking.get(idx) ?? { thinking: "", signature: "" };
+          acc.thinking += delta.thinking;
+          anthropicThinking.set(idx, acc);
           pushReasoning(delta.thinking);
+        } else if (delta.type === "signature_delta" && typeof delta.signature === "string") {
+          const idx = typeof payload.index === "number" ? payload.index : 0;
+          const acc = anthropicThinking.get(idx) ?? { thinking: "", signature: "" };
+          acc.signature += delta.signature;
+          anthropicThinking.set(idx, acc);
         } else if (delta.type === "input_json_delta" && typeof delta.partial_json === "string") {
           const idx = typeof payload.index === "number" ? payload.index : 0;
           const existing = anthropicCalls.get(idx);
@@ -770,8 +817,15 @@ export async function streamBotCompletion(
           responsesCalls.set(itemKey, existing);
         }
       } else if (type === "error" || type === "response.failed") {
+        const respErr = (payload.response as Record<string, unknown> | undefined)?.error as
+          | Record<string, unknown>
+          | undefined;
         const err = payload.error as Record<string, unknown> | undefined;
-        streamError = typeof err?.message === "string" ? err.message : "模型流式响应失败";
+        streamError =
+          (typeof respErr?.message === "string" && respErr.message) ||
+          (typeof err?.message === "string" && err.message) ||
+          (typeof payload.message === "string" && payload.message) ||
+          "模型流式响应失败";
       }
       return;
     }
@@ -831,10 +885,16 @@ export async function streamBotCompletion(
         ? [...responsesCalls.values()]
         : [...chatCalls.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
 
+  const thinkingBlocks: BotAnthropicThinkingBlock[] = [...anthropicThinking.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .filter(([, acc]) => Boolean(acc.thinking && acc.signature))
+    .map(([, acc]) => ({ type: "thinking", thinking: acc.thinking, signature: acc.signature }));
+
   return {
     content,
     reasoning,
     ...(responsesReasoningItems.length > 0 ? { reasoningItems: responsesReasoningItems } : {}),
+    ...(thinkingBlocks.length > 0 ? { thinkingBlocks } : {}),
     toolCalls: collectedCalls.filter((call) => call.name.trim().length > 0),
   };
 }

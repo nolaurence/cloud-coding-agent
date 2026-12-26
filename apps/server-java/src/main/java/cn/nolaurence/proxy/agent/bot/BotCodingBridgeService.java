@@ -66,6 +66,8 @@ public class BotCodingBridgeService {
         final DispatchedTaskRef taskRef;
         final TaskEventListener onTaskEvent;
         final List<String> messages = Collections.synchronizedList(new ArrayList<>());
+        final List<Map<String, Object>> bufferedEvents = new ArrayList<>();
+        boolean ready = false;
         volatile ScheduledFuture<?> timeoutFuture;
 
         ActiveWatch(
@@ -221,6 +223,20 @@ public class BotCodingBridgeService {
         }
 
         appendTaskDispatchedMessage(targetConversationId, taskRef, prompt, onTaskEvent);
+
+        // 派发卡片落库后再放行并回放期间缓存的事件，保证 task_dispatched 永远先于 task_result
+        List<Map<String, Object>> pending;
+        synchronized (watch) {
+            watch.ready = true;
+            pending = new ArrayList<>(watch.bufferedEvents);
+            watch.bufferedEvents.clear();
+        }
+        for (Map<String, Object> buffered : pending) {
+            if (!watches.containsKey(thread.getId())) {
+                break;
+            }
+            processWatchEvent(thread.getId(), watch, buffered);
+        }
         return taskRef;
     }
 
@@ -276,6 +292,16 @@ public class BotCodingBridgeService {
         if (watch == null) {
             return;
         }
+        synchronized (watch) {
+            if (!watch.ready) {
+                watch.bufferedEvents.add(event);
+                return;
+            }
+        }
+        processWatchEvent(threadId, watch, event);
+    }
+
+    private void processWatchEvent(String threadId, ActiveWatch watch, Map<String, Object> event) {
         String kind = String.valueOf(event.getOrDefault("kind", ""));
         switch (kind) {
             case "assistant.message" -> {

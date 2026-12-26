@@ -18,6 +18,7 @@ import type { BotCodingBridge, DispatchCodingTaskInput } from "./botCodingBridge
 import { botCronStore, type BotCronStore } from "./botCron.js";
 import type { BotToolDefinition } from "./botLlm.js";
 import { botStore, type BotStore } from "./botStore.js";
+import { resolveBotTimeZone } from "./botEngine.js";
 import type { BotDispatchedTaskRef, BotQuickReply, BotToolTrace } from "./botTypes.js";
 import { runBotWebFetch, runBotWebSearch } from "./botWebTools.js";
 
@@ -436,10 +437,24 @@ export async function executeBotTool(
       const all = (await targetBotStore.listMessages(ctx.userId)).filter(
         (m) => m.meta?.kind !== "task_dispatched" && m.meta?.kind !== "task_result",
       );
+      const formatHistoryTime = (ms: number) => {
+        const parts = new Intl.DateTimeFormat("en-CA", {
+          timeZone: resolveBotTimeZone(),
+          year: "numeric",
+          month: "2-digit",
+          day: "2-digit",
+          hour: "2-digit",
+          minute: "2-digit",
+          hour12: false,
+        }).formatToParts(new Date(ms));
+        const get = (type: string) => parts.find((part) => part.type === type)?.value ?? "00";
+        const hour = get("hour") === "24" ? "00" : get("hour");
+        return `${get("year")}-${get("month")}-${get("day")} ${hour}:${get("minute")}`;
+      };
       const fmt = (m: (typeof all)[number], maxLen: number) => ({
         messageId: m.id,
         role: m.role,
-        time: new Date(m.createdAt).toISOString().slice(0, 16).replace("T", " "),
+        time: formatHistoryTime(m.createdAt),
         content: m.content.length > maxLen ? `${m.content.slice(0, maxLen)}…` : m.content,
       });
       if (aroundId) {

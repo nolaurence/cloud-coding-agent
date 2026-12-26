@@ -119,6 +119,7 @@ public class CodexEngineService {
         private final AtomicBoolean running = new AtomicBoolean(false);
         private final CodexRpcClient rpc;
         private final Map<String, RuntimeModels.ToolActivity> activeToolsById = new ConcurrentHashMap<>();
+        private final java.util.Set<String> interruptedNativeTurnIds = ConcurrentHashMap.newKeySet();
         private LlmGatewayService.GatewayHandle gateway;
         private HtmlRenderService.McpServerHandle htmlRenderServer;
         private AuthenticatedGitService.McpServerHandle gitMcpServer;
@@ -489,11 +490,27 @@ public class CodexEngineService {
                 }
                 case "turn/completed" -> {
                     JsonNode turn = params.path("turn");
+                    String completedNativeTurnId = turn.path("id").asText("");
+                    if (!completedNativeTurnId.isEmpty() && interruptedNativeTurnIds.remove(completedNativeTurnId)) {
+                        log.debug("Ignoring stale turn/completed for interrupted Codex turn {}", completedNativeTurnId);
+                        break;
+                    }
+                    String expectedNative = this.nativeTurnId;
+                    if (!completedNativeTurnId.isEmpty()
+                            && expectedNative != null
+                            && !expectedNative.isBlank()
+                            && !expectedNative.equals(completedNativeTurnId)) {
+                        log.debug("Ignoring mismatched turn/completed {} while active native turn is {}",
+                                completedNativeTurnId, expectedNative);
+                        break;
+                    }
+                    if (!running.compareAndSet(true, false)) {
+                        break;
+                    }
                     if ("failed".equals(turn.path("status").asText(""))) {
                         String errMsg = turn.path("error").path("message").asText("Codex 回合执行失败");
                         emit(Map.of("kind", "error", "message", errMsg));
                     }
-                    running.set(false);
                     activeTurnId = null;
                     nativeTurnId = null;
                     CompletableFuture<String> pendingStart = startingNativeTurnId;
@@ -758,19 +775,34 @@ public class CodexEngineService {
 
         @Override
         public CompletableFuture<Void> interrupt() {
+            String endedTurnId = this.activeTurnId;
+            String currentNative = this.nativeTurnId;
+            boolean wasRunning = running.compareAndSet(true, false);
+            this.activeTurnId = null;
+            this.nativeTurnId = null;
+            CompletableFuture<String> pendingStart = this.startingNativeTurnId;
+            this.startingNativeTurnId = null;
+            if (pendingStart != null && !pendingStart.isDone()) {
+                pendingStart.complete(null);
+            }
+            if (currentNative != null && !currentNative.isBlank()) {
+                interruptedNativeTurnIds.add(currentNative);
+            }
             if (nativeThreadId == null) {
-                running.set(false);
+                if (wasRunning) {
+                    emit(Map.of("kind", "turn.end", "turnId", endedTurnId != null ? endedTurnId : "turn"));
+                }
                 return CompletableFuture.completedFuture(null);
             }
             ObjectNode params = objectMapper.createObjectNode();
             params.put("threadId", nativeThreadId);
-            String currentNative = this.nativeTurnId;
             if (currentNative != null && !currentNative.isBlank()) {
                 params.put("turnId", currentNative);
             }
             return rpc.request("turn/interrupt", params).handle((res, err) -> {
-                running.set(false);
-                nativeTurnId = null;
+                if (wasRunning) {
+                    emit(Map.of("kind", "turn.end", "turnId", endedTurnId != null ? endedTurnId : "turn"));
+                }
                 return null;
             });
         }

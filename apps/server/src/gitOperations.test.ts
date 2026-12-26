@@ -25,6 +25,7 @@ async function initRepo(root: string): Promise<void> {
   await git(root, ["init", "-b", "main"]);
   await git(root, ["config", "user.email", "git@example.test"]);
   await git(root, ["config", "user.name", "Git"]);
+  await git(root, ["config", "core.autocrlf", "false"]);
 }
 
 test("commit can preserve the existing index without staging the working tree", async () => {
@@ -94,11 +95,15 @@ test("builds a short-lived Git environment without exposing the raw token", () =
   assert.equal(env.GIT_DIR, undefined);
   assert.equal(env.GIT_WORK_TREE, undefined);
   assert.equal(env.GIT_TERMINAL_PROMPT, "0");
-  assert.equal(env.GIT_CONFIG_COUNT, "3");
+  assert.equal(env.GIT_CONFIG_COUNT, "4");
   assert.equal(env.GIT_CONFIG_KEY_0, "http.https://github.com/.extraHeader");
-  assert.match(env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /);
-  assert.equal(env.GIT_CONFIG_KEY_1, "credential.helper");
-  assert.equal(env.GIT_CONFIG_VALUE_1, "");
+  assert.equal(env.GIT_CONFIG_VALUE_0, "");
+  assert.equal(env.GIT_CONFIG_KEY_1, "http.https://github.com/.extraHeader");
+  assert.match(env.GIT_CONFIG_VALUE_1 ?? "", /^Authorization: Basic /);
+  assert.equal(env.GIT_CONFIG_KEY_2, "credential.helper");
+  assert.equal(env.GIT_CONFIG_VALUE_2, "");
+  assert.equal(env.GIT_CONFIG_KEY_3, "core.askPass");
+  assert.equal(env.GIT_CONFIG_VALUE_3, "");
   assert.ok(!JSON.stringify(env).includes(token));
 });
 
@@ -136,9 +141,11 @@ test("pull fetches with credentials and integrates without credentials", async (
     "origin",
     "main",
   ]);
-  assert.match(calls[1]?.env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /);
+  assert.equal(calls[1]?.env.GIT_CONFIG_VALUE_0, "");
+  assert.match(calls[1]?.env.GIT_CONFIG_VALUE_1 ?? "", /^Authorization: Basic /);
   assert.deepEqual(calls[2]?.args, ["rebase", "FETCH_HEAD"]);
   assert.equal(calls[2]?.env.GIT_CONFIG_VALUE_0, undefined);
+  assert.equal(calls[2]?.env.GIT_CONFIG_VALUE_1, undefined);
   assert.equal(result, "fetched\nupdated");
 });
 
@@ -433,6 +440,7 @@ test("import_bundle checks out a complete bundle into a repo with no commits", a
   await git(target, ["init", "-b", "main"]);
   await git(target, ["config", "user.email", "git@example.test"]);
   await git(target, ["config", "user.name", "Git"]);
+  await git(target, ["config", "core.autocrlf", "false"]);
 
   await runAuthenticatedGit(
     "alice",
@@ -560,5 +568,28 @@ test("cca_git MCP server requires auth, lists authenticated_git, and executes pu
   };
   assert.equal(callJson.result.isError, false);
   assert.equal(callJson.result.content[0]?.text, "Everything up-to-date");
-  assert.match(calls.at(-1)?.env.GIT_CONFIG_VALUE_0 ?? "", /^Authorization: Basic /);
+  assert.equal(calls.at(-1)?.env.GIT_CONFIG_VALUE_0, "");
+  assert.match(calls.at(-1)?.env.GIT_CONFIG_VALUE_1 ?? "", /^Authorization: Basic /);
+});
+
+test("runAuthenticatedGit redacts PAT and base64 credentials from successful output as well", async (t) => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), "cca-git-redact-ok-"));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  await initRepo(root);
+  const token = "ghp_echoed_secret_456";
+  const encoded = Buffer.from(`alice:${token}`, "utf8").toString("base64");
+  const runGit: GitRunner = async (args) => {
+    if (args[0] === "remote") return { stdout: "https://github.com/acme/widgets.git\n", stderr: "" };
+    return { stdout: `pushed ok header=${encoded}`, stderr: `debug token=${token}` };
+  };
+
+  const out = await runAuthenticatedGit(
+    "alice",
+    root,
+    { action: "push", branch: "main" },
+    { runGit, getCredential: () => ({ username: "alice", token }) },
+  );
+  assert.equal(out.includes(token), false);
+  assert.equal(out.includes(encoded), false);
+  assert.match(out, /\[已隐藏\]/);
 });

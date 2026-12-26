@@ -288,4 +288,49 @@ class ThreadQueueAndSteerTest {
             coordinator.shutdown();
         }
     }
+
+    @Test
+    void synchronousSendTurnFailureCleansUpLiveTurnAndEmitsErrorAndTurnEnd() throws Exception {
+        CodexEngineService mockCodex = Mockito.mock(CodexEngineService.class);
+        DshEngineService mockDsh = Mockito.mock(DshEngineService.class);
+        when(mockDsh.openSession(any())).thenAnswer(inv -> {
+            AgentSession.SessionStartOptions opts = inv.getArgument(0);
+            return new AgentSession() {
+                @Override public String threadId() { return opts.threadId(); }
+                @Override public String runtime() { return "dsh"; }
+                @Override public boolean isRunning() { return false; }
+                @Override public CompletableFuture<Void> sendTurn(String turnId, RuntimeModels.TurnInput input) {
+                    throw new IllegalStateException("DSH respawn failed synchronously");
+                }
+                @Override public CompletableFuture<Void> interrupt() { return CompletableFuture.completedFuture(null); }
+                @Override public CompletableFuture<RuntimeModels.ContextCompactionResult> compact() {
+                    return CompletableFuture.completedFuture(new RuntimeModels.ContextCompactionResult(0, 0, null));
+                }
+                @Override public void updateModel(SettingsModels.ModelRef model) {}
+                @Override public void updatePermissionMode(String permissionMode) {}
+                @Override public void close() {}
+            };
+        });
+
+        ThreadCoordinatorService coordinator = createCoordinator(mockCodex, mockDsh);
+        List<Map<String, Object>> events = new CopyOnWriteArrayList<>();
+        coordinator.addThreadEventListener((tid, ev) -> events.add(ev));
+
+        WorkspaceModels.Project project = workspaceProjectService.createUserWorkspace("admin", "sync-fail-dsh-ws");
+        WorkspaceModels.ThreadMeta thread = coordinator.createThread("admin", project, "dsh", null, "standard", "full");
+        try {
+            org.assertj.core.api.Assertions.assertThatThrownBy(() ->
+                    coordinator.startTurn(thread, "admin", new RuntimeModels.TurnInput("触发同步失败", null), null)
+            ).isInstanceOf(IllegalStateException.class).hasMessageContaining("DSH respawn failed synchronously");
+
+            assertThat(coordinator.isRunning(thread.getId())).isFalse();
+            assertThat(events).anyMatch(ev -> "error".equals(ev.get("kind"))
+                    && String.valueOf(ev.get("message")).contains("DSH respawn failed synchronously"));
+            assertThat(events).anyMatch(ev -> "turn.end".equals(ev.get("kind")));
+        } finally {
+            coordinator.deleteThreadCompletely(thread.getId());
+            store.removeProject(project.id());
+            coordinator.shutdown();
+        }
+    }
 }

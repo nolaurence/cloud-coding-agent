@@ -591,8 +591,10 @@ public class ThreadCoordinatorService {
         notifyShellChanged();
 
         AgentSession session;
+        CompletableFuture<Void> sendFuture;
         try {
             session = ensureActiveSession(thread, project);
+            sendFuture = session.sendTurn(turnId, engineInput);
         } catch (Exception ex) {
             liveTurns.remove(thread.getId());
             suppressedAutoDrainThreads.add(thread.getId());
@@ -604,7 +606,7 @@ public class ThreadCoordinatorService {
             notifyShellChanged();
             throw ex;
         }
-        session.sendTurn(turnId, engineInput).whenComplete((res, err) -> {
+        sendFuture.whenComplete((res, err) -> {
             if (err != null) {
                 liveTurns.remove(thread.getId());
                 suppressedAutoDrainThreads.add(thread.getId());
@@ -645,7 +647,11 @@ public class ThreadCoordinatorService {
         if (pending != null) {
             pending.future().complete("decline");
         }
-        liveTurns.remove(threadId);
+        LiveTurnState remaining = liveTurns.remove(threadId);
+        if (remaining != null) {
+            eventStore.appendEvent(threadId, "session.idle", Map.of("aborted", true));
+            emitThreadEvent(threadId, Map.of("kind", "turn.end", "turnId", remaining.turnId));
+        }
         notifyShellChanged();
     }
 

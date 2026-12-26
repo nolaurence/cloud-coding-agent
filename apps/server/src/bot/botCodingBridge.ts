@@ -48,6 +48,8 @@ interface ActiveWatch {
   conversationUserId: string;
   taskRef: BotDispatchedTaskRef;
   messages: string[];
+  bufferedEvents: ThreadEvent[];
+  ready: boolean;
   timer: ReturnType<typeof setTimeout>;
   subscribed: boolean;
   onTaskEvent?: (event: BotCodingTaskEvent) => void | Promise<void>;
@@ -145,9 +147,7 @@ export function createBotCodingBridge(options: {
       });
   };
 
-  const removeSink = manager.onThreadEvent((threadId: string, event: ThreadEvent) => {
-    const watch = watches.get(threadId);
-    if (!watch) return;
+  const processWatchEvent = (threadId: string, watch: ActiveWatch, event: ThreadEvent) => {
     if (event.kind === "assistant.message") {
       if (event.message.text.trim()) watch.messages.push(event.message.text.trim());
     } else if (event.kind === "error") {
@@ -156,6 +156,16 @@ export function createBotCodingBridge(options: {
       const output = watch.messages.join("\n\n").trim();
       finishWatch(threadId, "completed", output || "（任务已结束，未输出文本摘要）");
     }
+  };
+
+  const removeSink = manager.onThreadEvent((threadId: string, event: ThreadEvent) => {
+    const watch = watches.get(threadId);
+    if (!watch) return;
+    if (!watch.ready) {
+      watch.bufferedEvents.push(event);
+      return;
+    }
+    processWatchEvent(threadId, watch, event);
   });
 
   return {
@@ -233,6 +243,8 @@ export function createBotCodingBridge(options: {
         conversationUserId,
         taskRef,
         messages: [],
+        bufferedEvents: [],
+        ready: false,
         timer,
         subscribed: false,
         onTaskEvent: input.onTaskEvent,
@@ -247,6 +259,7 @@ export function createBotCodingBridge(options: {
         watches.delete(thread.id);
         clearTimeout(timer);
         if (watch.subscribed) manager.unsubscribe(thread.id);
+        await manager.deleteThread(thread.id).catch(() => {});
         store.deleteThread(thread.id);
         onThreadsChanged();
         throw error;
@@ -276,6 +289,14 @@ export function createBotCodingBridge(options: {
         }
       } catch (error) {
         console.error(`[cca-bot] 写入 Coding Agent 派发消息失败 (${thread.id})`, error);
+      }
+
+      // 确认派发卡片落库后再放行并回放期间缓存的线程事件，确保 task_dispatched 永远先于 task_result
+      watch.ready = true;
+      const pending = watch.bufferedEvents.splice(0);
+      for (const buffered of pending) {
+        if (!watches.has(thread.id)) break;
+        processWatchEvent(thread.id, watch, buffered);
       }
 
       return taskRef;

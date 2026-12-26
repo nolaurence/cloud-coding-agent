@@ -527,7 +527,12 @@ export class BotStore {
           conv.updatedAt = Math.max(conv.updatedAt, message.createdAt);
           this.fileState.conversations[message.userId] = conv;
           const list = this.fileState.messages[message.userId] ?? [];
-          list.push({ ...message });
+          const existingIdx = list.findIndex((item) => item.id === message.id);
+          if (existingIdx >= 0) {
+            list[existingIdx] = { ...message };
+          } else {
+            list.push({ ...message });
+          }
           this.fileState.messages[message.userId] = sortMessages(list);
           this.writeJsonFile();
           return { ...message };

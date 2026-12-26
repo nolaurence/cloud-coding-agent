@@ -179,6 +179,7 @@ public class BotStoreService {
         conv.setCompactedCount(0);
         conv.setLastCompactedAt(null);
         conv.setCompactedUntilAt(null);
+        conv.setLastExtractedMsgAt(null);
         conv.setUpdatedAt(System.currentTimeMillis());
         conversationMapper.upsert(conv);
         return conv;

@@ -214,6 +214,45 @@ class AuthenticatedGitServiceTest {
             assertThat(callJson.path("result").path("isError").asBoolean()).isFalse();
             assertThat(callJson.path("result").path("content").get(0).path("text").asText())
                     .contains("test: commit via cca_git mcp");
+
+            // Malformed JSON must return HTTP 400 rather than 500
+            HttpResponse<String> badJson = http.send(
+                    HttpRequest.newBuilder(URI.create(mcp.url()))
+                            .header("Authorization", "Bearer " + mcp.token())
+                            .header("Content-Type", "application/json")
+                            .POST(HttpRequest.BodyPublishers.ofString("{invalid-json"))
+                            .build(),
+                    HttpResponse.BodyHandlers.ofString()
+            );
+            assertThat(badJson.statusCode()).isEqualTo(400);
         }
+    }
+
+    @Test
+    void pushRedactsPatAndEncodedCredentialsFromSuccessOutput(@TempDir Path repoDir) throws Exception {
+        Files.createDirectory(repoDir.resolve(".git"));
+        AuthenticatedGitService service = new AuthenticatedGitService(null, workspaceFileService, objectMapper);
+        String token = "ghp_success_echo_token_789";
+        String encoded = Base64.getEncoder().encodeToString(("alice:" + token).getBytes(StandardCharsets.UTF_8));
+
+        AuthenticatedGitService.GitRunner runner = (args, cwd, extraEnv) -> {
+            if (args.size() >= 2 && "remote".equals(args.get(0))) {
+                return new AuthenticatedGitService.GitRunResult(0, "https://github.com/acme/widgets.git\n", "");
+            }
+            return new AuthenticatedGitService.GitRunResult(0, "pushed ok auth=" + encoded, "debug " + token);
+        };
+
+        String out = service.runAuthenticatedGit(
+                "alice",
+                repoDir,
+                new AuthenticatedGitService.AuthenticatedGitArgs(
+                        "push", null, null, null, null, null, "main", null, null, null, null, null, null, null
+                ),
+                runner,
+                (ownerId, provider) -> new GitBindingService.GitCredential("alice", token)
+        );
+        assertThat(out).doesNotContain(token);
+        assertThat(out).doesNotContain(encoded);
+        assertThat(out).contains("[已隐藏]");
     }
 }

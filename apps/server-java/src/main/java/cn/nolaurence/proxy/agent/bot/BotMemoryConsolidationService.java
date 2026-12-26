@@ -4,6 +4,7 @@ import cn.nolaurence.proxy.agent.persistence.entity.BotConversationEntity;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -89,6 +90,11 @@ public class BotMemoryConsolidationService {
         this.objectMapper = objectMapper;
     }
 
+    @PreDestroy
+    void shutdown() {
+        asyncExecutor.shutdownNow();
+    }
+
     /**
      * 对话结束后异步触发增量记忆提炼（零阻塞主回复流，不处理 Cron 推送消息）。
      */
@@ -120,6 +126,7 @@ public class BotMemoryConsolidationService {
             List<BotStoreService.BotMessageDto> pending = botStore.listMessagesAfter(userId, watermark);
             List<BotStoreService.BotMessageDto> chatOnly = pending.stream()
                     .filter(m -> !BotLlmService.isCronMessage(m))
+                    .filter(m -> !BotLlmService.isErrorMessage(m))
                     .filter(m -> m.content() != null && !m.content().isBlank())
                     .toList();
             if (chatOnly.isEmpty()) {
@@ -178,6 +185,7 @@ public class BotMemoryConsolidationService {
 
             List<BotStoreService.BotMessageDto> nonCron = expired.stream()
                     .filter(m -> !BotLlmService.isCronMessage(m))
+                    .filter(m -> !BotLlmService.isErrorMessage(m))
                     .toList();
             List<BotStoreService.BotMessageDto> unextracted = nonCron.stream()
                     .filter(m -> m.createdAt() > watermark)

@@ -20,6 +20,10 @@ export interface EffectiveMem0Config {
   projectId?: string;
   agentId: string;
   topK: number;
+  rerank?: boolean;
+  keywordSearch?: boolean;
+  scoreThreshold?: number;
+  profileEnabled: boolean;
   fromEnv: boolean;
   configured: boolean;
   active: boolean;
@@ -105,6 +109,19 @@ function clampTopK(value: number | undefined): number {
   return Math.max(1, Math.min(20, Math.round(value)));
 }
 
+function clampThreshold(value: number | undefined): number | undefined {
+  if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+  return Math.max(0, Math.min(1, value));
+}
+
+function parseOptionalBool(raw: string | undefined): boolean | undefined {
+  const trimmed = raw?.trim().toLowerCase();
+  if (!trimmed) return undefined;
+  if (trimmed === "1" || trimmed === "true") return true;
+  if (trimmed === "0" || trimmed === "false") return false;
+  return undefined;
+}
+
 export function resolveMem0Config(
   deps: BotMem0Dependencies = {},
   override?: Mem0Config | null,
@@ -125,6 +142,7 @@ export function resolveMem0Config(
     const projectId = source.projectId?.trim() || undefined;
     const agentId = source.agentId !== undefined ? source.agentId.trim() : DEFAULT_MEM0_AGENT_ID;
     const topK = clampTopK(source.topK);
+    const scoreThreshold = clampThreshold(source.scoreThreshold);
     const configured = mode === "cloud" ? Boolean(baseUrl && apiKey) : Boolean(baseUrl);
     const enabled = Boolean(source.enabled);
     return {
@@ -136,6 +154,10 @@ export function resolveMem0Config(
       ...(projectId ? { projectId } : {}),
       agentId,
       topK,
+      ...(source.rerank !== undefined ? { rerank: Boolean(source.rerank) } : {}),
+      ...(source.keywordSearch !== undefined ? { keywordSearch: Boolean(source.keywordSearch) } : {}),
+      ...(scoreThreshold !== undefined ? { scoreThreshold } : {}),
+      profileEnabled: source.profileEnabled !== false,
       fromEnv: false,
       configured,
       active: enabled && configured,
@@ -155,6 +177,11 @@ export function resolveMem0Config(
   const agentId = env.MEM0_AGENT_ID !== undefined ? env.MEM0_AGENT_ID.trim() : DEFAULT_MEM0_AGENT_ID;
   const envTopK = env.MEM0_TOP_K ? Number.parseInt(env.MEM0_TOP_K, 10) : undefined;
   const topK = clampTopK(Number.isFinite(envTopK) ? envTopK : undefined);
+  const envRerank = parseOptionalBool(env.MEM0_RERANK);
+  const envKeyword = parseOptionalBool(env.MEM0_KEYWORD_SEARCH);
+  const envThresholdRaw = env.MEM0_SCORE_THRESHOLD ? Number.parseFloat(env.MEM0_SCORE_THRESHOLD) : undefined;
+  const scoreThreshold = clampThreshold(envThresholdRaw);
+  const envProfile = parseOptionalBool(env.MEM0_PROFILE_ENABLED);
   const configured = mode === "cloud" ? Boolean(baseUrl && envApiKey) : Boolean(baseUrl);
   return {
     enabled,
@@ -165,6 +192,10 @@ export function resolveMem0Config(
     ...(projectId ? { projectId } : {}),
     agentId,
     topK,
+    ...(envRerank !== undefined ? { rerank: envRerank } : {}),
+    ...(envKeyword !== undefined ? { keywordSearch: envKeyword } : {}),
+    ...(scoreThreshold !== undefined ? { scoreThreshold } : {}),
+    profileEnabled: envProfile !== false,
     fromEnv: enabled,
     configured,
     active: enabled && configured,
@@ -283,6 +314,11 @@ function extractRecords(payload: unknown): Mem0Record[] {
     }
     const createdAt = parseTimestamp(obj.created_at ?? obj.createdAt, now);
     const updatedAt = parseTimestamp(obj.updated_at ?? obj.updatedAt, createdAt);
+    const rawExpires = metadata.expires_at;
+    if (rawExpires !== undefined && rawExpires !== null) {
+      const expiresAt = parseTimestamp(rawExpires, Number.NaN);
+      if (Number.isFinite(expiresAt) && expiresAt <= now) continue;
+    }
     out.push({
       id,
       memory,
@@ -381,6 +417,11 @@ export async function testMem0Connection(
   }
 }
 
+function applyScoreThreshold(records: Mem0Record[], threshold: number | undefined): Mem0Record[] {
+  if (threshold === undefined || threshold <= 0 || records.length === 0) return records;
+  return records.filter((rec) => rec.score === undefined || rec.score >= threshold);
+}
+
 export async function searchMem0Memories(
   userId: string,
   query: string,
@@ -396,10 +437,16 @@ export async function searchMem0Memories(
     if (cfg.mode === "cloud") {
       const andFilters: Array<Record<string, string>> = [{ user_id: userId.trim() }];
       if (cfg.agentId) andFilters.push({ agent_id: cfg.agentId });
+      const tuning: Record<string, unknown> = {
+        ...(cfg.rerank !== undefined ? { rerank: cfg.rerank } : {}),
+        ...(cfg.keywordSearch !== undefined ? { keyword_search: cfg.keywordSearch } : {}),
+        ...(cfg.scoreThreshold !== undefined ? { threshold: cfg.scoreThreshold } : {}),
+      };
       const v2Payload: Record<string, unknown> = {
         query: query.trim(),
         top_k: topK,
         filters: { AND: andFilters },
+        ...tuning,
         ...(cfg.orgId ? { org_id: cfg.orgId } : {}),
         ...(cfg.projectId ? { project_id: cfg.projectId } : {}),
       };
@@ -414,6 +461,7 @@ export async function searchMem0Memories(
           query: query.trim(),
           user_id: userId.trim(),
           top_k: topK,
+          ...tuning,
           ...(cfg.agentId ? { agent_id: cfg.agentId } : {}),
           ...(cfg.orgId ? { org_id: cfg.orgId } : {}),
           ...(cfg.projectId ? { project_id: cfg.projectId } : {}),
@@ -426,7 +474,7 @@ export async function searchMem0Memories(
         );
       }
       if (!res.ok) return [];
-      return extractRecords(res.data);
+      return applyScoreThreshold(extractRecords(res.data), cfg.scoreThreshold);
     }
 
     const payload: Record<string, unknown> = {
@@ -442,7 +490,7 @@ export async function searchMem0Memories(
       SEARCH_TIMEOUT_MS,
     );
     if (!res.ok) return [];
-    return extractRecords(res.data);
+    return applyScoreThreshold(extractRecords(res.data), cfg.scoreThreshold);
   } catch {
     return [];
   }

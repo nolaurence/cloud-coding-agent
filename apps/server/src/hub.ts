@@ -46,13 +46,17 @@ import {
   isArchivedThreadExpired,
   isPermissionDecision,
   isPermissionMode,
-  isReasoningEffort,
-  normalizeContextWindowTokens,
   normalizeModelRefReasoning,
   normalizeThreadTitle,
   resolveThreadModel,
   resolveThreadModelProviderId,
 } from "@cca/protocol";
+import {
+  normalizeAndValidateConnectors,
+  normalizeMem0Settings,
+  validateModelContextWindows,
+  validateModelReasoningEffort,
+} from "./hubValidation.js";
 import { verifyToken, type TokenPayload } from "./auth.js";
 import { getThreadAccess } from "./threadAccess.js";
 import { readDshTrajectory } from "./dsh/dshTrajectory.js";
@@ -610,46 +614,13 @@ export class Hub {
     return [...configuredModels, ...copilotModels];
   }
 
-  private validateModelContextWindows(settings: AppSettings): void {
-    for (const provider of settings.providers) {
-      for (const model of provider.models) {
-        const value: unknown = model.contextWindowTokens;
-        if (value !== undefined && normalizeContextWindowTokens(value) === undefined) {
-          throw new Error(`${model.name ?? (model.id || "未命名模型")} 的上下文 Token 必须是正整数`);
-        }
-      }
-    }
-  }
-
-  private validateModel(model: ModelRef, settings: AppSettings): void {
-    if (model.providerId === DEFAULT_MODEL_PROVIDER_ID) return;
-    const provider = settings.providers.find((candidate) => candidate.id === model.providerId);
-    if (!provider) throw new Error("模型提供方不存在");
-    if (!provider.models.some((candidate) => candidate.id === model.modelId)) {
-      throw new Error("模型不存在");
-    }
-  }
-
   private async validateReasoningEffort(
     model: ModelRef,
     settings: AppSettings = store.settings,
     modelOptions?: readonly ModelOption[],
   ): Promise<void> {
-    this.validateModel(model, settings);
-    const effort: unknown = model.reasoningEffort;
-    if (effort === undefined) return;
-    if (!isReasoningEffort(effort)) throw new Error("不支持的推理强度");
-
-    const option = (modelOptions ?? (await this.listModelOptions(settings))).find(
-      (candidate) =>
-        candidate.ref.providerId === model.providerId && candidate.ref.modelId === model.modelId,
-    );
-    if (
-      option?.supportedReasoningEfforts !== undefined &&
-      !option.supportedReasoningEfforts.includes(effort)
-    ) {
-      throw new Error("当前模型不支持该推理强度");
-    }
+    const options = modelOptions ?? (await this.listModelOptions(settings));
+    validateModelReasoningEffort(model, settings, options);
   }
 
   private async validateConnectors(
@@ -657,53 +628,8 @@ export class Hub {
     settings: AppSettings,
     modelOptions?: readonly ModelOption[],
   ): Promise<ConnectorConfig[]> {
-    const ids = new Set<string>();
-    const normalized: ConnectorConfig[] = [];
-    for (const connector of connectors) {
-      const id = connector.id.trim();
-      const name = connector.name.trim();
-      const appId = connector.appId.trim();
-      const appSecret = connector.appSecret.trim();
-      const projectId = (connector.projectId ?? "").trim();
-      if (!id || ids.has(id)) throw new Error("连接器标识不能为空或重复");
-      ids.add(id);
-      if (!name) throw new Error("连接器名称必填");
-      if (connector.platform !== "qq" && connector.platform !== "feishu") {
-        throw new Error("不支持的连接器平台");
-      }
-      if (!appId || !appSecret) throw new Error(`${name} 的 App ID（AK）和 App Secret（AS）必填`);
-      const ownerId = connector.ownerId?.trim();
-      if (!ownerId) {
-        throw new Error(`${name} 缺少所有者配置`);
-      }
-      if (connector.platform !== "qq") {
-        const project = store.projects.find((candidate) => candidate.id === projectId);
-        if (!project || project.ownerId !== ownerId) {
-          throw new Error(`${name} 关联的工作区与所有者不匹配`);
-        }
-      }
-      const options = modelOptions ?? (await this.listModelOptions(settings));
-      const model = normalizeModelRefReasoning(connector.model, options);
-      if (!options.some((option) =>
-        option.ref.providerId === model.providerId && option.ref.modelId === model.modelId
-      )) {
-        throw new Error(`${name} 选择的模型不存在`);
-      }
-      await this.validateReasoningEffort(model, settings, options);
-      normalized.push({
-        ...connector,
-        id,
-        name,
-        preRelease: connector.preRelease === true,
-        appId,
-        appSecret,
-        projectId,
-        model,
-        allowedUserIds: [...new Set(connector.allowedUserIds?.map((value) => value.trim()).filter(Boolean) ?? [])],
-        ownerId,
-      });
-    }
-    return normalized;
+    const options = modelOptions ?? (await this.listModelOptions(settings));
+    return normalizeAndValidateConnectors(connectors, settings, store.projects, options);
   }
 
   private async onMessage(conn: ClientConn, raw: string) {
@@ -1260,32 +1186,14 @@ export class Hub {
             mcpIds.add(normalized.id);
             return normalized;
           });
-          let normalizedMem0 = prev.mem0;
-          if (msg.settings.mem0 !== undefined) {
-            const raw = msg.settings.mem0;
-            if (raw.topK !== undefined && (!Number.isInteger(raw.topK) || raw.topK < 1 || raw.topK > 20)) {
-              throw new Error("Mem0 召回条数 topK 必须在 1~20 之间");
-            }
-            const mode = raw.mode === "self_hosted" ? "self_hosted" : "cloud";
-            const apiKey = raw.apiKey?.trim() || prev.mem0?.apiKey || undefined;
-            normalizedMem0 = {
-              enabled: Boolean(raw.enabled),
-              mode,
-              ...(raw.baseUrl?.trim() ? { baseUrl: raw.baseUrl.trim() } : {}),
-              ...(apiKey ? { apiKey } : {}),
-              ...(raw.orgId?.trim() ? { orgId: raw.orgId.trim() } : {}),
-              ...(raw.projectId?.trim() ? { projectId: raw.projectId.trim() } : {}),
-              ...(raw.agentId?.trim() ? { agentId: raw.agentId.trim() } : {}),
-              ...(raw.topK !== undefined ? { topK: raw.topK } : {}),
-            };
-          }
+          const normalizedMem0 = normalizeMem0Settings(msg.settings.mem0, prev.mem0);
           let nextSettings = {
             ...msg.settings,
             imageGenerationEnabled: msg.settings.imageGenerationEnabled ?? prev.imageGenerationEnabled ?? true,
             ...(normalizedMem0 ? { mem0: normalizedMem0 } : {}),
             mcpServers,
           };
-          this.validateModelContextWindows(nextSettings);
+          validateModelContextWindows(nextSettings);
           let modelOptions: ModelOption[] | undefined;
           if (nextSettings.defaultModel) {
             modelOptions = await this.listModelOptions(nextSettings);

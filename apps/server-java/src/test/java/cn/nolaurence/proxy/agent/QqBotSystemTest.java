@@ -435,4 +435,77 @@ class QqBotSystemTest {
             appStore.removeProject(projectId);
         }
     }
+
+    @Test
+    void codingBridgeDoesNotWritePhantomTaskResultWhenStartTurnFailsAfterEmittingError() throws Exception {
+        String projectId = "proj-bridge-fail-" + UUID.randomUUID().toString().substring(0, 8);
+        WorkspaceModels.Project project = new WorkspaceModels.Project(projectId, "FailBridgeRepo", "/tmp/fail-bridge", "admin");
+        appStore.addProject(project);
+        String convId = "qq_t_bridge_fail_" + UUID.randomUUID().toString().substring(0, 8);
+
+        cn.nolaurence.proxy.agent.runtime.ThreadCoordinatorService mockCoordinator =
+                org.mockito.Mockito.mock(cn.nolaurence.proxy.agent.runtime.ThreadCoordinatorService.class);
+        @SuppressWarnings("unchecked")
+        org.mockito.ArgumentCaptor<java.util.function.BiConsumer<String, Map<String, Object>>> listenerCaptor =
+                org.mockito.ArgumentCaptor.forClass(java.util.function.BiConsumer.class);
+
+        WorkspaceModels.ThreadMeta fakeThread = new WorkspaceModels.ThreadMeta();
+        fakeThread.setId("th-fail-" + UUID.randomUUID());
+        fakeThread.setProjectId(project.id());
+        fakeThread.setTitle("新会话");
+        fakeThread.setRuntime("codex");
+
+        org.mockito.Mockito.when(mockCoordinator.createThread(
+                org.mockito.ArgumentMatchers.eq("admin"),
+                org.mockito.ArgumentMatchers.eq(project),
+                org.mockito.ArgumentMatchers.eq("codex"),
+                org.mockito.ArgumentMatchers.any(),
+                org.mockito.ArgumentMatchers.eq("standard"),
+                org.mockito.ArgumentMatchers.eq("full")
+        )).thenReturn(fakeThread);
+        org.mockito.Mockito.when(mockCoordinator.renameThread(
+                org.mockito.ArgumentMatchers.eq(fakeThread),
+                org.mockito.ArgumentMatchers.anyString()
+        )).thenAnswer(inv -> {
+            fakeThread.setTitle(inv.getArgument(1));
+            return fakeThread;
+        });
+
+        cn.nolaurence.proxy.agent.bot.BotCodingBridgeService localBridge =
+                new cn.nolaurence.proxy.agent.bot.BotCodingBridgeService(appStore, mockCoordinator, botStore);
+        var initMethod = cn.nolaurence.proxy.agent.bot.BotCodingBridgeService.class.getDeclaredMethod("init");
+        initMethod.setAccessible(true);
+        initMethod.invoke(localBridge);
+        org.mockito.Mockito.verify(mockCoordinator).addThreadEventListener(listenerCaptor.capture());
+
+        org.mockito.Mockito.doAnswer(inv -> {
+            listenerCaptor.getValue().accept(fakeThread.getId(), Map.of("kind", "error", "message", "engine startup crash"));
+            listenerCaptor.getValue().accept(fakeThread.getId(), Map.of("kind", "turn.end", "turnId", "t1"));
+            throw new IllegalStateException("engine startup crash");
+        }).when(mockCoordinator).startTurn(
+                org.mockito.ArgumentMatchers.eq(fakeThread),
+                org.mockito.ArgumentMatchers.eq("admin"),
+                org.mockito.ArgumentMatchers.any()
+        );
+
+        List<String> observedEvents = new CopyOnWriteArrayList<>();
+        try {
+            assertThatThrownBy(() -> localBridge.dispatchTask(
+                    "admin",
+                    convId,
+                    project.id(),
+                    "触发启动失败",
+                    "启动失败测试",
+                    "codex",
+                    (kind, msg, task) -> observedEvents.add(kind)
+            )).isInstanceOf(IllegalStateException.class).hasMessageContaining("engine startup crash");
+
+            assertThat(observedEvents).isEmpty();
+            assertThat(botStore.listMessages(convId)).isEmpty();
+            org.mockito.Mockito.verify(mockCoordinator).deleteThreadCompletely(fakeThread.getId());
+        } finally {
+            appStore.removeProject(projectId);
+            botStore.clearMessages(convId, true);
+        }
+    }
 }

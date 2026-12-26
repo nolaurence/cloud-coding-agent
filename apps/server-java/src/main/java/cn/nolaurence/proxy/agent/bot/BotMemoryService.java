@@ -9,6 +9,7 @@ import cn.nolaurence.proxy.agent.protocol.model.WorkspaceModels;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -182,6 +183,11 @@ public class BotMemoryService {
         this.appStore = appStore;
         this.mem0Service = mem0Service;
         this.objectMapper = objectMapper;
+    }
+
+    @PreDestroy
+    void shutdown() {
+        mem0MirrorExecutor.shutdownNow();
     }
 
     public List<BotMemoryDto> listMemories(

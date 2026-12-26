@@ -37,7 +37,8 @@ public class GitWorkspaceService {
     private static final Set<String> BLOCKED_GIT_ENV_KEYS = Set.of(
             "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE",
             "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
-            "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ASKPASS", "SSH_ASKPASS"
+            "GIT_EXTERNAL_DIFF", "GIT_DIFF_OPTS", "GIT_ASKPASS", "SSH_ASKPASS",
+            "GIT_CURL_VERBOSE"
     );
 
     private final AuthenticatedGitService authenticatedGitService;
@@ -306,6 +307,8 @@ public class GitWorkspaceService {
                 }
             }
             List<String> args = new ArrayList<>();
+            args.add("-c");
+            args.add("core.hooksPath=" + (System.getProperty("os.name", "").toLowerCase(java.util.Locale.ROOT).contains("win") ? "NUL" : "/dev/null"));
             if (execGit(root, List.of("config", "user.name"), 1024, false, null).stdout().isBlank()) {
                 args.add("-c");
                 args.add("user.name=Cloud Coding Agent");
@@ -496,7 +499,10 @@ public class GitWorkspaceService {
         ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.directory(cwd.toFile());
         Map<String, String> env = pb.environment();
-        env.keySet().removeIf(k -> BLOCKED_GIT_ENV_KEYS.contains(k) || k.startsWith("GIT_CONFIG_"));
+        env.keySet().removeIf(k -> BLOCKED_GIT_ENV_KEYS.contains(k)
+                || k.startsWith("GIT_CONFIG_")
+                || k.startsWith("GIT_TRACE")
+                || k.startsWith("GCM_TRACE"));
         env.put("GIT_TERMINAL_PROMPT", "0");
         env.put("GIT_PAGER", "cat");
         env.put("LC_ALL", "C");
