@@ -1,88 +1,103 @@
-/* DS-Bot 视觉风格变量与组件样式（仅作用于个人助手页 .dsb-root，不污染现有对话流） */
+/* 个人助手页视觉变量与组件样式（仅作用于 .dsb-root，直接映射全站 T3 Code 语义 Token） */
 .dsb-root {
-  --bt-main: #fcfcfc;
-  --bt-panel: #ffffff;
-  --bt-bubble: #eeeeee;
-  --bt-card: #ffffff;
-  --bt-ink: #141414;
-  --bt-ink-2: rgba(20, 20, 20, 0.6);
-  --bt-ink-3: rgba(20, 20, 20, 0.38);
-  --bt-user: #070707;
-  --bt-user-ink: #fcfcfc;
-  --bt-accent: #4d6bfe;
-  --bt-accent-hover: #3f5cf0;
-  --bt-accent-soft: rgba(77, 107, 254, 0.12);
-  --bt-danger: #e02135;
-  --bt-line: rgba(20, 20, 20, 0.08);
-  --bt-line-2: rgba(20, 20, 20, 0.14);
-  --bt-hover: rgba(119, 119, 119, 0.09);
-  --bt-active: rgba(119, 119, 119, 0.16);
-  --bt-glass-bg: rgba(252, 252, 252, 0.8);
-  --bt-glass-rim: rgba(20, 20, 20, 0.09);
+  --bt-main: var(--background, #ffffff);
+  --bt-bg: var(--background, #ffffff);
+  --bt-panel: var(--sidebar, #f9fafb);
+  --bt-surface-raised: var(--surface-raised, #ffffff);
+  --bt-bubble: var(--secondary, #f5f6f7);
+  --bt-card: var(--card, #ffffff);
+  --bt-ink: var(--foreground, #0f1115);
+  --bt-ink-2: var(--muted-foreground, #61666b);
+  --bt-ink-3: var(--secondary-label, #81858c);
+  --bt-user: var(--primary, #0f1115);
+  --bt-user-ink: var(--primary-foreground, #ffffff);
+  --bt-accent: #4176e6;
+  --bt-accent-hover: #3567d4;
+  --bt-accent-fg: var(--info-foreground, #4168b2);
+  --bt-accent-soft: color-mix(in srgb, var(--bt-accent) 11%, transparent);
+  --bt-danger: var(--error-foreground, var(--destructive, #dc2626));
+  --bt-success: var(--success-foreground, #15803d);
+  --bt-warning: var(--warning-foreground, #dd8629);
+  --bt-line: var(--sidebar-border, rgba(0, 0, 0, 0.06));
+  --bt-line-2: var(--border, rgba(0, 0, 0, 0.1));
+  --bt-hover: var(--accent, #f1f3f5);
+  --bt-active: var(--sidebar-row-active, #ebeef2);
+  --bt-glass-bg: color-mix(in srgb, var(--background, #ffffff) 82%, transparent);
+  --bt-glass-rim: var(--border, rgba(0, 0, 0, 0.1));
   --bt-glass-shadow:
-    0 8px 28px -6px rgba(0, 0, 0, 0.08),
-    0 2px 6px -1px rgba(0, 0, 0, 0.04),
-    inset 0 1px 0 rgba(255, 255, 255, 0.82);
+    0 8px 24px -8px rgba(15, 17, 21, 0.08),
+    0 1px 3px rgba(15, 17, 21, 0.04),
+    inset 0 1px 0 rgba(255, 255, 255, 0.85);
   --bt-composer-shadow:
-    0 6px 24px -8px rgba(15, 23, 42, 0.1),
-    0 1px 4px rgba(15, 23, 42, 0.04);
-  --bt-card-shadow: 0 1px 2px rgba(20, 20, 20, 0.03);
+    0 6px 24px -10px rgba(15, 17, 21, 0.08),
+    0 1px 2px rgba(15, 17, 21, 0.05);
+  --bt-card-shadow: 0 1px 2px rgba(15, 17, 21, 0.03);
   background: var(--bt-main);
   color: var(--bt-ink);
 }
 
 .dark .dsb-root {
-  --bt-main: #141414;
-  --bt-panel: #181818;
-  --bt-bubble: #262626;
-  --bt-card: #1f1f1f;
-  --bt-ink: #f2f2f2;
-  --bt-ink-2: rgba(242, 242, 242, 0.6);
-  --bt-ink-3: rgba(242, 242, 242, 0.38);
-  --bt-user: #f2f2f2;
-  --bt-user-ink: #141414;
-  --bt-accent: #4d6bfe;
-  --bt-accent-hover: #627dff;
-  --bt-accent-soft: rgba(77, 107, 254, 0.2);
-  --bt-danger: #ff6b72;
-  --bt-line: rgba(255, 255, 255, 0.08);
-  --bt-line-2: rgba(255, 255, 255, 0.15);
-  --bt-hover: rgba(160, 160, 160, 0.12);
-  --bt-active: rgba(160, 160, 160, 0.2);
-  --bt-glass-bg: rgba(20, 20, 20, 0.76);
-  --bt-glass-rim: rgba(255, 255, 255, 0.12);
+  --bt-main: var(--background, #151517);
+  --bt-bg: var(--background, #151517);
+  --bt-panel: var(--sidebar, #1b1b1c);
+  --bt-surface-raised: var(--surface-raised, #2c2c2e);
+  --bt-bubble: var(--card, #232324);
+  --bt-card: var(--card, #232324);
+  --bt-ink: var(--foreground, #f9fafb);
+  --bt-ink-2: var(--muted-foreground, #cfd3d6);
+  --bt-ink-3: var(--secondary-label, #adb2b8);
+  --bt-user: var(--message-surface, #2c2c2e);
+  --bt-user-ink: var(--message-foreground, #f9fafb);
+  --bt-accent: #4176e6;
+  --bt-accent-hover: #5486f0;
+  --bt-accent-fg: var(--info-foreground, #7aaaff);
+  --bt-accent-soft: color-mix(in srgb, var(--bt-accent-fg) 16%, transparent);
+  --bt-danger: var(--error-foreground, #f25a5a);
+  --bt-success: var(--success-foreground, #4ed17e);
+  --bt-warning: var(--warning-foreground, #f7ad31);
+  --bt-line: var(--border, rgba(255, 255, 255, 0.08));
+  --bt-line-2: var(--input, rgba(255, 255, 255, 0.12));
+  --bt-hover: var(--accent, #353638);
+  --bt-active: var(--sidebar-row-active, #43454a);
+  --bt-glass-bg: color-mix(in srgb, var(--background, #151517) 80%, transparent);
+  --bt-glass-rim: var(--input, rgba(255, 255, 255, 0.12));
   --bt-glass-shadow:
-    0 12px 32px -6px rgba(0, 0, 0, 0.45),
-    0 2px 8px -1px rgba(0, 0, 0, 0.28),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+    0 12px 32px -8px rgba(0, 0, 0, 0.52),
+    0 2px 6px rgba(0, 0, 0, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
   --bt-composer-shadow:
-    0 10px 30px -8px rgba(0, 0, 0, 0.45),
-    0 1px 4px rgba(0, 0, 0, 0.25);
-  --bt-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.2);
+    0 14px 32px -18px rgba(0, 0, 0, 0.75),
+    0 1px 3px rgba(0, 0, 0, 0.3);
+  --bt-card-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
 }
 
 .dsb-pill {
   background: var(--bt-glass-bg);
-  -webkit-backdrop-filter: blur(20px) saturate(180%);
-  backdrop-filter: blur(20px) saturate(180%);
-  border: 0.5px solid var(--bt-glass-rim);
+  -webkit-backdrop-filter: blur(14px) saturate(140%);
+  backdrop-filter: blur(14px) saturate(140%);
+  border: 1px solid var(--bt-glass-rim);
   box-shadow: var(--bt-glass-shadow);
   color: var(--bt-ink);
   transition:
     background-color 140ms ease,
+    border-color 140ms ease,
     transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
 .dsb-pill:hover {
-  background: color-mix(in srgb, var(--bt-ink) 4%, var(--bt-glass-bg));
+  background: color-mix(in srgb, var(--bt-hover) 55%, var(--bt-glass-bg));
 }
 
 .dsb-pill:active {
-  transform: scale(0.97);
+  transform: scale(0.98);
 }
 
 .dsb-bot-bubble {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
   background: var(--bt-bubble);
+  border: 1px solid var(--bt-line);
   color: var(--bt-ink);
   border-radius: 16px;
   padding: 9px 14px;
@@ -104,10 +119,17 @@
   border-top-left-radius: 6px;
 }
 
+.dsb-bot-bubble .markdown-body,
+.dsb-flat-message .markdown-body {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
 .dsb-bot-bubble .markdown-body {
   font-size: 14px;
   line-height: 22.5px;
-  color: color-mix(in srgb, var(--bt-ink) 90%, transparent);
+  color: color-mix(in srgb, var(--bt-ink) 92%, transparent);
 }
 
 .dsb-bot-bubble .markdown-body strong {
@@ -134,12 +156,24 @@
 }
 
 .dsb-bot-bubble .markdown-body pre {
-  background: color-mix(in srgb, var(--bt-ink) 6%, var(--bt-main));
-  border: 0.5px solid var(--bt-line);
-  border-radius: 10px;
+  max-width: 100%;
+  overflow-x: auto;
+  background: var(--ds-code-bg, var(--bt-panel));
+  border: 1px solid var(--bt-line);
+  border-radius: 8px;
+}
+
+.dsb-bot-bubble .markdown-body div:has(> table),
+.dsb-flat-message .markdown-body div:has(> table) {
+  min-width: 0;
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
 }
 
 .dsb-user-bubble {
+  min-width: 0;
+  max-width: 100%;
   background: var(--bt-user);
   color: var(--bt-user-ink);
   border-radius: 16px;
@@ -147,11 +181,16 @@
   font-size: 14px;
   line-height: 22px;
   overflow-wrap: anywhere;
+  word-break: break-word;
+}
+
+.dark .dsb-user-bubble {
+  border: 1px solid var(--bt-line-2);
 }
 
 .dsb-choice-chip {
   background: var(--bt-card);
-  border: 0.5px solid var(--bt-line-2);
+  border: 1px solid var(--bt-line-2);
   color: var(--bt-ink);
   box-shadow: var(--bt-card-shadow);
   transition:
@@ -162,9 +201,9 @@
 }
 
 .dsb-choice-chip:hover {
-  border-color: color-mix(in srgb, var(--bt-accent) 55%, var(--bt-line-2));
+  border-color: color-mix(in srgb, var(--bt-accent-fg) 50%, var(--bt-line-2));
   background: var(--bt-accent-soft);
-  color: var(--bt-accent);
+  color: var(--bt-accent-fg);
 }
 
 .dsb-choice-chip:active {
@@ -173,13 +212,13 @@
 
 .dsb-composer-capsule {
   background: var(--bt-card);
-  border: 0.5px solid var(--bt-line-2);
+  border: 1px solid var(--bt-line-2);
   box-shadow: var(--bt-composer-shadow);
   transition: border-color 140ms ease, box-shadow 140ms ease;
 }
 
 .dsb-composer-capsule:focus-within {
-  border-color: color-mix(in srgb, var(--bt-accent) 42%, var(--bt-line-2));
+  border-color: color-mix(in srgb, var(--bt-accent-fg) 48%, var(--bt-line-2));
 }
 
 .dsb-fade-bottom {
@@ -187,19 +226,19 @@
 }
 
 .dsb-fade-top {
-  background: linear-gradient(to bottom, var(--bt-main) 45%, transparent);
+  background: linear-gradient(to bottom, var(--bt-main) 48%, transparent);
 }
 
 .dsb-detail-card {
   background: var(--bt-card);
-  border: 0.5px solid var(--bt-line-2);
+  border: 1px solid var(--bt-line-2);
   border-radius: 12px;
   box-shadow: var(--bt-card-shadow);
 }
 
 .dsb-round-btn {
   background: var(--bt-card);
-  border: 0.5px solid var(--bt-line);
+  border: 1px solid var(--bt-line);
   color: var(--bt-ink-2);
   transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
 }

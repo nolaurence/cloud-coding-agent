@@ -172,13 +172,13 @@ export function BotPersonaPanel({
 
   return (
     <>
-      <div className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
+      <div className="flex h-[var(--workspace-topbar-height,52px)] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+          className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
         >
-          <ChevronLeft className="size-4" strokeWidth={1.8} />
+          <ChevronLeft className="size-4" strokeWidth={1.75} />
           <span>说话风格</span>
         </button>
         <button
@@ -187,7 +187,7 @@ export function BotPersonaPanel({
           onClick={onClose}
           className="dsb-round-btn flex size-8 items-center justify-center rounded-full"
         >
-          <X className="size-4" strokeWidth={1.8} />
+          <X className="size-4" strokeWidth={1.75} />
         </button>
       </div>
 
@@ -200,7 +200,7 @@ export function BotPersonaPanel({
         </p>
 
         {error && (
-          <div className="mb-3 rounded-[10px] bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/50 dark:text-red-300">
+          <div className="mb-3 rounded-xl border border-[var(--bt-danger)]/25 bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/50 dark:text-red-300">
             {error}
           </div>
         )}
@@ -219,7 +219,7 @@ export function BotPersonaPanel({
                   className={cn(
                     "dsb-detail-card flex w-full items-start justify-between gap-2.5 px-3 py-2.5 text-left transition-colors",
                     selected
-                      ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)]/50"
+                      ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)]/50"
                       : "hover:bg-[var(--bt-hover)]",
                   )}
                 >
@@ -399,7 +399,7 @@ export function BotPersonaPanel({
             placeholder={
               "可按 Grok Bot 风格补充（选填）：\n职责：帮我盯项目进度、搜资料、整理思路\n边界：不确定直接说，别瞎编\n说话方式：短句口语、先给结论、少用列表"
             }
-            className="w-full resize-y rounded-[10px] border border-[var(--bt-line-2)] bg-transparent px-3 py-2 text-[12.5px] leading-5 text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)] focus:border-[var(--bt-accent)]"
+            className="w-full resize-y rounded-lg border border-[var(--bt-line-2)] bg-transparent px-3 py-2 text-[12.5px] leading-5 text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)] focus:border-[var(--bt-accent-fg)]"
           />
           <div className="mt-2 flex flex-wrap gap-1.5">
             {QUICK_RULE_CHIPS.map((chip) => {
@@ -412,8 +412,8 @@ export function BotPersonaPanel({
                   className={cn(
                     "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                     active
-                      ? "border-[var(--bt-accent)]/50 bg-[var(--bt-accent-soft)] text-[var(--bt-accent)]"
-                      : "border-[var(--bt-line-2)] text-[var(--bt-ink-2)] hover:border-[var(--bt-accent)]/40 hover:text-[var(--bt-ink)]",
+                      ? "border-[var(--bt-accent-fg)]/50 bg-[var(--bt-accent-soft)] text-[var(--bt-accent-fg)]"
+                      : "border-[var(--bt-line-2)] text-[var(--bt-ink-2)] hover:border-[var(--bt-accent-fg)]/40 hover:text-[var(--bt-ink)]",
                   )}
                 >
                   + {chip.label}
@@ -428,7 +428,7 @@ export function BotPersonaPanel({
           <button
             type="submit"
             disabled={saving || !isDirty}
-            className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-[10px] bg-[var(--bt-accent)] text-[13px] font-medium text-white transition-colors hover:bg-[var(--bt-accent-hover)] disabled:opacity-45"
+            className="flex h-9 flex-1 items-center justify-center gap-1.5 rounded-lg bg-[var(--bt-accent)] text-[13px] font-medium text-white transition-colors hover:bg-[var(--bt-accent-hover)] disabled:opacity-45"
           >
             {saving ? (
               <>
@@ -437,12 +437,12 @@ export function BotPersonaPanel({
               </>
             ) : savedNotice ? (
               <>
-                <Check className="size-3.5" strokeWidth={2.2} />
+                <Check className="size-3.5" strokeWidth={2} />
                 <span>已保存</span>
               </>
             ) : (
               <>
-                <Sparkles className="size-3.5" strokeWidth={1.8} />
+                <Sparkles className="size-3.5" strokeWidth={1.75} />
                 <span>保存风格</span>
               </>
             )}
@@ -452,9 +452,9 @@ export function BotPersonaPanel({
             disabled={saving || isDefault}
             onClick={handleReset}
             title="恢复默认 Grok 朋友味"
-            className="dsb-round-btn inline-flex h-9 items-center justify-center gap-1 rounded-[10px] px-3 text-[12.5px] disabled:opacity-40"
+            className="dsb-round-btn inline-flex h-9 items-center justify-center gap-1 rounded-lg px-3 text-[12.5px] disabled:opacity-40"
           >
-            <RotateCcw className="size-3.5" strokeWidth={1.8} />
+            <RotateCcw className="size-3.5" strokeWidth={1.75} />
             <span>默认</span>
           </button>
         </div>

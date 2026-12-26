@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Calendar,
@@ -16,6 +16,7 @@ import {
   X,
 } from "lucide-react";
 import type { Workspace } from "@cca/protocol";
+import { fetchBotMemories } from "../../lib/botClient";
 import type {
   BotMemoryCategory,
   BotMemoryEpisode,
@@ -25,6 +26,7 @@ import type {
 } from "../../lib/botClient";
 import { Markdown } from "../Markdown";
 import { cn } from "../../lib/utils";
+import { MemoryGraphView } from "./MemoryGraphView";
 
 const CATEGORY_OPTIONS: Array<{ value: BotMemoryCategory; label: string }> = [
   { value: "preference", label: "偏好" },
@@ -117,7 +119,17 @@ export interface BotMemoryPanelProps {
   onClearAll: () => void;
 }
 
-type FilterTab = "all" | BotMemoryCategory | "episodes" | "archived";
+type FilterTab = "all" | BotMemoryCategory | "episodes" | "archived" | "graph";
+
+function isCategoryTab(tab: FilterTab): tab is BotMemoryCategory {
+  return (
+    tab === "profile" ||
+    tab === "preference" ||
+    tab === "project" ||
+    tab === "fact" ||
+    tab === "task"
+  );
+}
 
 export function BotMemoryPanel({
   memories,
@@ -144,6 +156,7 @@ export function BotMemoryPanel({
   onDeleteEpisode,
   onClearAll,
 }: BotMemoryPanelProps) {
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const [tab, setTab] = useState<FilterTab>("all");
   const [search, setSearch] = useState("");
   const [editorOpen, setEditorOpen] = useState(false);
@@ -156,16 +169,19 @@ export function BotMemoryPanel({
   const [expiresDate, setExpiresDate] = useState("");
   const [saving, setSaving] = useState(false);
   const [busyId, setBusyId] = useState<string | null>(null);
+  const [graphAllMemories, setGraphAllMemories] = useState<BotMemoryItem[] | null>(null);
+  const [graphLoading, setGraphLoading] = useState(false);
 
   const openCreateForm = () => {
     setEditingId(null);
     setContent("");
-    setCategory(tab !== "all" && tab !== "episodes" && tab !== "archived" ? tab : "preference");
+    setCategory(isCategoryTab(tab) ? tab : "preference");
     setScopeProjectId("");
     setTagsText("");
     setPinned(false);
     setExpiresDate("");
     setEditorOpen(true);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const openEditForm = (item: BotMemoryItem) => {
@@ -177,6 +193,7 @@ export function BotMemoryPanel({
     setPinned(item.pinned);
     setExpiresDate(formatIsoDateInput(item.expiresAt));
     setEditorOpen(true);
+    scrollContainerRef.current?.scrollTo({ top: 0, behavior: "smooth" });
   };
 
   const closeEditor = () => {
@@ -264,7 +281,7 @@ export function BotMemoryPanel({
 
   const filteredMemories = useMemo(() => {
     return memories.filter((m) => {
-      if (tab !== "all" && tab !== "episodes" && tab !== "archived" && m.category !== tab) {
+      if (isCategoryTab(tab) && m.category !== tab) {
         return false;
       }
       if (!normalizedQuery) return true;
@@ -288,6 +305,36 @@ export function BotMemoryPanel({
     );
   }, [episodes, normalizedQuery]);
 
+  // 图谱额外拉取历史版本，让"更新"关系链也能显示；失败时退回当前活跃记忆。
+  useEffect(() => {
+    if (tab !== "graph") return;
+    let cancelled = false;
+    setGraphLoading(true);
+    void fetchBotMemories({ status: "all", includeExpired: true })
+      .then((snapshot) => {
+        if (!cancelled) setGraphAllMemories(snapshot.memories);
+      })
+      .catch(() => {
+        if (!cancelled) setGraphAllMemories(null);
+      })
+      .finally(() => {
+        if (!cancelled) setGraphLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [tab, memories, archivedMemories]);
+
+  const graphMemories = useMemo(() => {
+    const source = graphAllMemories ?? [...memories, ...archivedMemories];
+    if (!normalizedQuery) return source;
+    return source.filter((m) =>
+      `${m.content} ${(m.tags ?? []).join(" ")} ${m.scopeProjectName ?? ""}`
+        .toLowerCase()
+        .includes(normalizedQuery),
+    );
+  }, [graphAllMemories, memories, archivedMemories, normalizedQuery]);
+
   const hasAnyMemory =
     memories.length > 0 ||
     archivedMemories.length > 0 ||
@@ -296,13 +343,13 @@ export function BotMemoryPanel({
 
   return (
     <>
-      <div className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
+      <div className="flex h-[var(--workspace-topbar-height,52px)] shrink-0 items-center justify-between gap-2 border-b border-[var(--bt-line)] px-3.5">
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1 rounded-[8px] px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
+          className="inline-flex items-center gap-1 rounded-lg px-1.5 py-1 text-[13px] font-medium text-[var(--bt-ink)] transition-colors hover:bg-[var(--bt-hover)]"
         >
-          <ChevronLeft className="size-4" strokeWidth={1.8} />
+          <ChevronLeft className="size-4" strokeWidth={1.75} />
           <span>长期记忆</span>
         </button>
         <div className="flex items-center gap-1">
@@ -311,12 +358,12 @@ export function BotMemoryPanel({
             title="立即整理最近对话并检查 48h 归档"
             disabled={consolidating || streaming}
             onClick={() => void onConsolidate()}
-            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--bt-line-2)] px-2.5 text-[11.5px] text-[var(--bt-ink-2)] transition-colors hover:border-[var(--bt-accent)]/40 hover:text-[var(--bt-accent)] disabled:opacity-40"
+            className="inline-flex h-7 items-center gap-1 rounded-full border border-[var(--bt-line-2)] px-2.5 text-[11.5px] text-[var(--bt-ink-2)] transition-colors hover:border-[var(--bt-accent-fg)]/45 hover:text-[var(--bt-accent-fg)] disabled:opacity-40"
           >
             {consolidating ? (
               <Loader2 className="size-3 animate-spin" />
             ) : (
-              <Sparkles className="size-3" strokeWidth={1.8} />
+              <Sparkles className="size-3" strokeWidth={1.75} />
             )}
             <span>整理</span>
           </button>
@@ -327,7 +374,7 @@ export function BotMemoryPanel({
             onClick={() => (editorOpen && !editingId ? closeEditor() : openCreateForm())}
             className="dsb-round-btn flex size-7 items-center justify-center rounded-full"
           >
-            <Plus className="size-3.5" strokeWidth={2} />
+            <Plus className="size-3.5" strokeWidth={1.75} />
           </button>
           <button
             type="button"
@@ -335,12 +382,12 @@ export function BotMemoryPanel({
             onClick={onClose}
             className="dsb-round-btn flex size-8 items-center justify-center rounded-full"
           >
-            <X className="size-4" strokeWidth={1.8} />
+            <X className="size-4" strokeWidth={1.75} />
           </button>
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
+      <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-y-auto px-4 py-3.5">
         {/* 自动提炼开关 */}
         <div className="dsb-detail-card mb-3 flex items-center justify-between gap-2 px-3 py-2">
           <div className="min-w-0">
@@ -361,7 +408,7 @@ export function BotMemoryPanel({
           >
             <span
               className={cn(
-                "inline-block size-3.5 rounded-full bg-white shadow-sm transition-transform",
+                "inline-block size-3.5 rounded-full bg-white shadow-xs transition-transform",
                 stats.autoExtract ? "translate-x-[18px]" : "translate-x-[3px]",
               )}
             />
@@ -372,7 +419,7 @@ export function BotMemoryPanel({
         {stats.mem0?.enabled && (
           <div
             className={cn(
-              "mb-3 rounded-[10px] border px-3 py-2 text-[11.5px]",
+              "mb-3 rounded-xl border px-3 py-2 text-[11.5px]",
               stats.mem0.error
                 ? "border-amber-500/35 bg-amber-500/10 text-amber-700 dark:text-amber-300"
                 : "border-emerald-500/30 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300",
@@ -396,13 +443,13 @@ export function BotMemoryPanel({
         )}
 
         {consolidateNotice && (
-          <div className="mb-3 rounded-[10px] border border-[var(--bt-accent)]/25 bg-[var(--bt-accent-soft)] px-3 py-2 text-[12px] text-[var(--bt-accent)]">
+          <div className="mb-3 rounded-xl border border-[var(--bt-accent-fg)]/25 bg-[var(--bt-accent-soft)] px-3 py-2 text-[12px] text-[var(--bt-accent-fg)]">
             {consolidateNotice}
           </div>
         )}
 
         {error && (
-          <div className="mb-3 rounded-[10px] bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/50 dark:text-red-300">
+          <div className="mb-3 rounded-xl border border-[var(--bt-danger)]/25 bg-red-50 px-3 py-2 text-[12px] text-red-700 dark:bg-red-950/50 dark:text-red-300">
             {error}
           </div>
         )}
@@ -430,7 +477,7 @@ export function BotMemoryPanel({
               placeholder="例如：回答优先给结论；当前项目后端以 apps/server-java 为主"
               required
               maxLength={800}
-              className="w-full resize-none rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1.5 text-[12.5px] leading-5 text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+              className="w-full resize-none rounded-lg border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1.5 text-[12.5px] leading-5 text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)] focus:border-[var(--bt-accent-fg)]"
             />
             <div className="flex flex-wrap gap-1">
               {CATEGORY_OPTIONS.map((opt) => (
@@ -441,7 +488,7 @@ export function BotMemoryPanel({
                   className={cn(
                     "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                     category === opt.value
-                      ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] text-[var(--bt-accent)]"
+                      ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
                       : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
                   )}
                 >
@@ -454,7 +501,7 @@ export function BotMemoryPanel({
                 value={scopeProjectId}
                 onChange={(e) => setScopeProjectId(e.target.value)}
                 aria-label="关联工作区"
-                className="w-full rounded-[8px] border border-[var(--bt-line-2)] bg-[var(--bt-card)] px-2.5 py-1.5 text-[12px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                className="w-full rounded-lg border border-[var(--bt-line-2)] bg-[var(--bt-card)] px-2.5 py-1.5 text-[12px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent-fg)]"
               >
                 <option value="">全局记忆（不限定工作区）</option>
                 {projects.map((p) => (
@@ -470,14 +517,14 @@ export function BotMemoryPanel({
                 value={tagsText}
                 onChange={(e) => setTagsText(e.target.value)}
                 placeholder="标签（逗号分隔）"
-                className="w-full rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1 text-[12px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                className="w-full rounded-lg border border-[var(--bt-line-2)] bg-transparent px-2.5 py-1 text-[12px] text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)] focus:border-[var(--bt-accent-fg)]"
               />
               <input
                 type="date"
                 value={expiresDate}
                 onChange={(e) => setExpiresDate(e.target.value)}
                 title="可选过期日期"
-                className="w-full rounded-[8px] border border-[var(--bt-line-2)] bg-transparent px-2 py-1 text-[11.5px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+                className="w-full rounded-lg border border-[var(--bt-line-2)] bg-transparent px-2 py-1 text-[11.5px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent-fg)]"
               />
             </div>
             <label className="flex cursor-pointer items-center gap-2 text-[12px] text-[var(--bt-ink-2)]">
@@ -492,7 +539,7 @@ export function BotMemoryPanel({
             <button
               type="submit"
               disabled={saving || !content.trim()}
-              className="flex h-8 w-full items-center justify-center rounded-[8px] bg-[var(--bt-accent)] text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--bt-accent-hover)] disabled:opacity-45"
+              className="flex h-8 w-full items-center justify-center rounded-lg bg-[var(--bt-accent)] text-[12.5px] font-medium text-white transition-colors hover:bg-[var(--bt-accent-hover)] disabled:opacity-45"
             >
               {saving ? "保存中…" : editingId ? "保存修改" : "添加记忆"}
             </button>
@@ -501,14 +548,27 @@ export function BotMemoryPanel({
 
         {/* 搜索框 */}
         <div className="relative mb-2.5">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--bt-ink-3)]" />
+          <Search
+            className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-[var(--bt-ink-3)]"
+            strokeWidth={1.75}
+          />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="搜索记忆或归档…"
-            className="w-full rounded-[9px] border border-[var(--bt-line)] bg-[var(--bt-card)] py-1.5 pr-3 pl-8 text-[12px] text-[var(--bt-ink)] outline-none focus:border-[var(--bt-accent)]"
+            placeholder="搜索记忆、标签或归档…"
+            className="w-full rounded-lg border border-[var(--bt-line-2)] bg-[var(--bt-card)] py-1.5 pr-7 pl-8 text-[12px] text-[var(--bt-ink)] outline-none placeholder:text-[var(--bt-ink-3)] focus:border-[var(--bt-accent-fg)]"
           />
+          {search && (
+            <button
+              type="button"
+              aria-label="清除搜索"
+              onClick={() => setSearch("")}
+              className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 items-center justify-center rounded-md text-[var(--bt-ink-3)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)]"
+            >
+              <X className="size-3" strokeWidth={1.75} />
+            </button>
+          )}
         </div>
 
         {/* 分类过滤胶囊 */}
@@ -519,7 +579,7 @@ export function BotMemoryPanel({
             className={cn(
               "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
               tab === "all"
-                ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent)]"
+                ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
                 : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
             )}
           >
@@ -535,7 +595,7 @@ export function BotMemoryPanel({
                 className={cn(
                   "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                   tab === opt.value
-                    ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent)]"
+                    ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
                     : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
                 )}
               >
@@ -550,7 +610,7 @@ export function BotMemoryPanel({
             className={cn(
               "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
               tab === "episodes"
-                ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent)]"
+                ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
                 : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
             )}
           >
@@ -563,13 +623,25 @@ export function BotMemoryPanel({
               className={cn(
                 "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
                 tab === "archived"
-                  ? "border-[var(--bt-accent)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent)]"
+                  ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
                   : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
               )}
             >
               可恢复 ({archivedMemories.length})
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setTab("graph")}
+            className={cn(
+              "rounded-full border px-2.5 py-0.5 text-[11px] transition-colors",
+              tab === "graph"
+                ? "border-[var(--bt-accent-fg)] bg-[var(--bt-accent-soft)] font-medium text-[var(--bt-accent-fg)]"
+                : "border-[var(--bt-line)] text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+            )}
+          >
+            图谱
+          </button>
         </div>
 
         {loading ? (
@@ -600,9 +672,9 @@ export function BotMemoryPanel({
                         type="button"
                         disabled={busyId === item.id}
                         onClick={() => void handleRestoreItem(item.id)}
-                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--bt-line-2)] px-2 py-0.5 text-[11px] text-[var(--bt-ink-2)] transition-colors hover:border-[var(--bt-accent)]/50 hover:text-[var(--bt-accent)] disabled:opacity-40"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--bt-line-2)] px-2 py-0.5 text-[11px] text-[var(--bt-ink-2)] transition-colors hover:border-[var(--bt-accent-fg)]/50 hover:text-[var(--bt-accent-fg)] disabled:opacity-40"
                       >
-                        <RotateCcw className="size-3" strokeWidth={1.8} />
+                        <RotateCcw className="size-3" strokeWidth={1.75} />
                         <span>恢复</span>
                       </button>
                     )}
@@ -615,6 +687,15 @@ export function BotMemoryPanel({
               ))}
             </div>
           )
+        ) : tab === "graph" ? (
+          <MemoryGraphView
+            memories={graphMemories}
+            loading={graphLoading}
+            searchQuery={search}
+            onClearSearch={() => setSearch("")}
+            onEdit={openEditForm}
+            onRestore={onRestoreMemory ? (id) => void handleRestoreItem(id) : undefined}
+          />
         ) : tab === "episodes" ? (
           filteredEpisodes.length === 0 ? (
             <div className="dsb-detail-card px-4 py-8 text-center text-[12.5px] text-[var(--bt-ink-3)]">
@@ -628,7 +709,7 @@ export function BotMemoryPanel({
                     <div className="min-w-0 flex-1">
                       <div className="text-[13px] font-medium text-[var(--bt-ink)]">{ep.title}</div>
                       <div className="mt-0.5 flex items-center gap-1.5 text-[11px] text-[var(--bt-ink-3)]">
-                        <Calendar className="size-3" />
+                        <Calendar className="size-3" strokeWidth={1.75} />
                         <span>
                           {shortDayFmt.format(new Date(ep.periodStart))} ~{" "}
                           {shortDayFmt.format(new Date(ep.periodEnd))}
@@ -643,7 +724,7 @@ export function BotMemoryPanel({
                       onClick={() => void handleDeleteEp(ep.id)}
                       className="flex size-6 shrink-0 items-center justify-center rounded-md text-[var(--bt-ink-3)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-danger)]"
                     >
-                      <Trash2 className="size-3.5" strokeWidth={1.8} />
+                      <Trash2 className="size-3.5" strokeWidth={1.75} />
                     </button>
                   </div>
                   <div className="text-[12px] leading-5 whitespace-pre-wrap text-[var(--bt-ink-2)]">
@@ -667,18 +748,18 @@ export function BotMemoryPanel({
                   <div key={item.id} className="dsb-detail-card space-y-1.5 p-3">
                     <div className="flex items-center justify-between gap-1.5">
                       <div className="flex min-w-0 flex-wrap items-center gap-1">
-                        <span className="rounded-full bg-[var(--bt-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--bt-accent)]">
+                        <span className="rounded-full bg-[var(--bt-accent-soft)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--bt-accent-fg)]">
                           {CATEGORY_LABELS[item.category] ?? item.category}
                         </span>
                         {item.pinned && (
                           <span className="inline-flex items-center gap-0.5 rounded-full bg-amber-500/15 px-1.5 py-0.5 text-[10.5px] font-medium text-amber-600 dark:text-amber-400">
-                            <Pin className="size-2.5" />
+                            <Pin className="size-2.5" strokeWidth={1.75} />
                             <span>常驻</span>
                           </span>
                         )}
                         {item.scopeProjectName && (
                           <span className="inline-flex max-w-[120px] items-center gap-0.5 truncate rounded-full border border-[var(--bt-line)] px-1.5 py-0.5 text-[10.5px] text-[var(--bt-ink-2)]">
-                            <Folder className="size-2.5 shrink-0" />
+                            <Folder className="size-2.5 shrink-0" strokeWidth={1.75} />
                             <span className="truncate">{item.scopeProjectName}</span>
                           </span>
                         )}
@@ -702,10 +783,16 @@ export function BotMemoryPanel({
                             onClick={() => void handleTogglePin(item)}
                             className={cn(
                               "flex size-6 items-center justify-center rounded-md hover:bg-[var(--bt-hover)]",
-                              item.pinned ? "text-amber-600 dark:text-amber-400" : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
+                              item.pinned
+                                ? "text-amber-600 dark:text-amber-400"
+                                : "text-[var(--bt-ink-3)] hover:text-[var(--bt-ink)]",
                             )}
                           >
-                            {item.pinned ? <PinOff className="size-3.5" /> : <Pin className="size-3.5" />}
+                            {item.pinned ? (
+                              <PinOff className="size-3.5" strokeWidth={1.75} />
+                            ) : (
+                              <Pin className="size-3.5" strokeWidth={1.75} />
+                            )}
                           </button>
                         )}
                         <button
@@ -715,7 +802,7 @@ export function BotMemoryPanel({
                           onClick={() => openEditForm(item)}
                           className="flex size-6 items-center justify-center rounded-md text-[var(--bt-ink-3)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-ink)]"
                         >
-                          <Pencil className="size-3.5" strokeWidth={1.8} />
+                          <Pencil className="size-3.5" strokeWidth={1.75} />
                         </button>
                         <button
                           type="button"
@@ -724,7 +811,7 @@ export function BotMemoryPanel({
                           onClick={() => void handleDeleteItem(item.id)}
                           className="flex size-6 items-center justify-center rounded-md text-[var(--bt-ink-3)] hover:bg-[var(--bt-hover)] hover:text-[var(--bt-danger)]"
                         >
-                          <Trash2 className="size-3.5" strokeWidth={1.8} />
+                          <Trash2 className="size-3.5" strokeWidth={1.75} />
                         </button>
                       </div>
                     </div>
@@ -758,7 +845,7 @@ export function BotMemoryPanel({
             {legacySummary.trim() && (
               <div className="mt-4">
                 <div className="mb-1.5 flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--bt-ink-3)]">
-                  <BookOpen className="size-3.5" />
+                  <BookOpen className="size-3.5" strokeWidth={1.75} />
                   <span>早期历史摘要（累计压缩 {compactedCount} 条）</span>
                 </div>
                 <div className="dsb-detail-card p-3 text-[12px] leading-5 text-[var(--bt-ink-2)]">
@@ -775,8 +862,8 @@ export function BotMemoryPanel({
               {stats.activeCount} 条本地记忆
               {stats.mem0?.enabled && typeof stats.mem0.memoryCount === "number"
                 ? ` · ${stats.mem0.memoryCount} 条 Mem0`
-                : ""}
-              {" "}· {stats.pinnedCount} 条置顶 · {stats.episodeCount} 段归档
+                : ""}{" "}
+              · {stats.pinnedCount} 条置顶 · {stats.episodeCount} 段归档
             </span>
             <button
               type="button"
