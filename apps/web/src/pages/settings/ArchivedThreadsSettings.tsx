@@ -1,6 +1,14 @@
-import { useMemo, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
-import { Archive, FolderGit2, Loader2, RotateCcw } from "lucide-react";
+import {
+  Archive,
+  Clock,
+  FolderGit2,
+  Loader2,
+  RotateCcw,
+  Search,
+  X,
+} from "lucide-react";
 import type { ThreadMeta } from "@cca/protocol";
 import { useApp } from "../../lib/store";
 import {
@@ -8,6 +16,18 @@ import {
   groupArchivedThreads,
 } from "../../lib/threadGroups";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
+import {
+  SettingsBadge,
+  SettingsEmptyState,
+  SettingsEmptyTile,
+  SettingsEmptyTiles,
+  SettingsNotice,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSearchTarget,
+  SettingsSection,
+} from "./settingsPrimitives";
 
 const dateFormatter = new Intl.DateTimeFormat("zh-CN", {
   year: "numeric",
@@ -34,11 +54,27 @@ export function ArchivedThreadsSettings() {
   const setThreadArchived = useApp((state) => state.setThreadArchived);
   const [restoring, setRestoring] = useState<string | null>(null);
   const [error, setError] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const searchInputRef = useRef<HTMLInputElement>(null);
 
   const groups = useMemo(
     () => groupArchivedThreads(threads, projects),
     [projects, threads],
   );
+
+  const filteredGroups = useMemo(() => {
+    const query = searchQuery.trim().toLowerCase();
+    if (!query) return groups;
+    return groups
+      .map((group) => {
+        if (group.project.name.toLowerCase().includes(query)) return group;
+        const matched = group.threads.filter((thread) =>
+          thread.title.toLowerCase().includes(query),
+        );
+        return matched.length > 0 ? { ...group, threads: matched } : null;
+      })
+      .filter((group): group is NonNullable<typeof group> => group !== null);
+  }, [groups, searchQuery]);
 
   const restore = async (thread: ThreadMeta) => {
     if (restoring) return;
@@ -53,70 +89,159 @@ export function ArchivedThreadsSettings() {
     }
   };
 
+  const clearSearch = () => {
+    setSearchQuery("");
+    searchInputRef.current?.focus();
+  };
+
+  if (groups.length === 0) {
+    return (
+      <SettingsPageContainer className="min-h-full justify-center">
+        {error ? <SettingsNotice tone="error">{error}</SettingsNotice> : null}
+        <SettingsSearchTarget id="settings-archived" as="section">
+          <h2 className="sr-only">归档对话</h2>
+          <SettingsEmptyState
+            icon={<Archive />}
+            title="还没有归档对话"
+            description="归档的会话只读保留，满 30 天后自动删除。可按工作区查看并随时恢复。"
+          >
+            <SettingsEmptyTiles>
+              <SettingsEmptyTile
+                icon={<Archive />}
+                title="归档会话"
+                description="在左侧会话菜单中选择「归档会话」即可移到这里。"
+              />
+              <SettingsEmptyTile
+                icon={<Clock />}
+                title="自动保留 30 天"
+                description="到期前可随时点击恢复，会话将回到对应工作区。"
+              />
+            </SettingsEmptyTiles>
+          </SettingsEmptyState>
+        </SettingsSearchTarget>
+      </SettingsPageContainer>
+    );
+  }
+
   return (
-    <div className="flex flex-col gap-5">
-      <header>
-        <h2 className="text-[15px] font-semibold tracking-tight text-foreground">归档对话</h2>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          归档的会话只读保留，满 30 天后自动删除。可按工作区查看并随时恢复。
-        </p>
-      </header>
+    <SettingsPageContainer>
+      <SettingsSearchTarget id="settings-archived" as="section" className="space-y-3">
+        <div className="px-3 sm:px-4">
+          <h2 className="text-base font-semibold tracking-tight text-foreground">归档对话</h2>
+          <p className="mt-1 text-xs leading-relaxed text-muted-foreground">
+            归档的会话只读保留，满 30 天后自动删除。可按工作区查看并随时恢复。
+          </p>
+        </div>
 
-      {error && (
-        <p role="alert" className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground">
-          {error}
-        </p>
-      )}
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-muted-foreground"
+          />
+          <Input
+            ref={searchInputRef}
+            type="text"
+            role="searchbox"
+            aria-label="搜索归档对话"
+            placeholder="搜索归档对话标题或工作区…"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.currentTarget.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && searchQuery.length > 0) {
+                event.preventDefault();
+                clearSearch();
+              }
+            }}
+            className="h-9 rounded-xl bg-card/70 pr-9 pl-9 dark:bg-card/55"
+          />
+          {searchQuery.length > 0 ? (
+            <Button
+              type="button"
+              size="icon-xs"
+              variant="ghost"
+              aria-label="清除搜索"
+              className="absolute top-1/2 right-1.5 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              onClick={clearSearch}
+            >
+              <X className="size-3.5" />
+            </Button>
+          ) : null}
+        </div>
+      </SettingsSearchTarget>
 
-      {groups.length === 0 ? (
-        <div className="flex flex-col items-center gap-2 rounded-xl border border-dashed border-border bg-muted/30 px-4 py-12 text-center">
-          <Archive className="h-6 w-6 text-muted-foreground/70" strokeWidth={1.6} />
-          <p className="text-sm font-medium text-foreground">还没有归档对话</p>
-          <p className="text-xs text-muted-foreground">在左侧会话菜单中选择「归档会话」即可移到这里。</p>
+      {error ? <SettingsNotice tone="error">{error}</SettingsNotice> : null}
+
+      {filteredGroups.length === 0 ? (
+        <div role="status">
+          <SettingsEmptyState
+            icon={<Search />}
+            title="没有匹配的归档对话"
+            description="尝试更换对话标题或工作区名称重新搜索。"
+            className="py-10"
+          >
+            <Button type="button" variant="outline" size="sm" onClick={clearSearch}>
+              清除搜索条件
+            </Button>
+          </SettingsEmptyState>
         </div>
       ) : (
-        groups.map((group) => (
-          <section key={group.project.id} className="flex flex-col gap-2">
-            <div className="flex items-center gap-2 px-1">
-              <FolderGit2 className="h-4 w-4 text-muted-foreground" strokeWidth={1.75} />
-              <h3 className="min-w-0 flex-1 truncate text-sm font-medium text-foreground">{group.project.name}</h3>
-              <span className="text-xs tabular-nums text-muted-foreground">{group.threads.length} 个会话</span>
-            </div>
-            <div className="divide-y divide-border overflow-hidden rounded-xl border border-border bg-card">
-              {group.threads.map((thread) => (
-                <div key={thread.id} className="flex items-center gap-3 px-4 py-3">
-                  <div className="min-w-0 flex-1">
+        filteredGroups.map((group) => (
+          <SettingsSection
+            key={group.project.id}
+            icon={<FolderGit2 className="size-4 text-muted-foreground" strokeWidth={1.75} />}
+            title={group.project.name}
+            headerAction={
+              <SettingsBadge tone="neutral" className="tabular-nums">
+                {group.threads.length} 个会话
+              </SettingsBadge>
+            }
+          >
+            {group.threads.map((thread) => {
+              const days = archivedDaysRemaining(thread);
+              return (
+                <SettingsRow
+                  key={thread.id}
+                  hoverable
+                  title={
                     <Link
                       to={`/thread/${thread.id}`}
-                      className="block truncate text-sm font-medium text-foreground hover:underline"
+                      className="block truncate hover:underline"
                       title={thread.title}
                     >
                       {thread.title}
                     </Link>
-                    <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                  }
+                  description={
+                    <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
                       <span>归档于 {formatDate(thread.archivedAt ?? thread.updatedAt)}</span>
                       <span aria-hidden="true">·</span>
-                      <span>{retentionLabel(thread)}</span>
-                    </div>
-                  </div>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    disabled={restoring !== null}
-                    onClick={() => void restore(thread)}
-                  >
-                    {restoring === thread.id
-                      ? <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      : <RotateCcw className="h-3.5 w-3.5" />}
-                    恢复
-                  </Button>
-                </div>
-              ))}
-            </div>
-          </section>
+                      <span className={days === 0 ? "text-warning-foreground" : undefined}>
+                        {retentionLabel(thread)}
+                      </span>
+                    </span>
+                  }
+                  control={
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={restoring !== null}
+                      onClick={() => void restore(thread)}
+                    >
+                      {restoring === thread.id ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <RotateCcw className="size-3.5" />
+                      )}
+                      恢复
+                    </Button>
+                  }
+                />
+              );
+            })}
+          </SettingsSection>
         ))
       )}
-    </div>
+    </SettingsPageContainer>
   );
 }

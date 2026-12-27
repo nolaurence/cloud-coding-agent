@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
+import { FolderOpen, Pencil, Plus, Sparkles, Trash2 } from "lucide-react";
 import { useApp } from "../../lib/store";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -8,6 +8,15 @@ import { Input } from "@/components/ui/input";
 import { LabeledField } from "@/components/ui/labeled-field";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import {
+  SettingsBadge,
+  SettingsDialogFooter,
+  SettingsEmptyState,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+  SettingsStatusMark,
+} from "./settingsPrimitives";
 
 export function SkillsSettings() {
   const skills = useApp((s) => s.skills);
@@ -16,7 +25,11 @@ export function SkillsSettings() {
   const saveSkill = useApp((s) => s.saveSkill);
   const deleteSkill = useApp((s) => s.deleteSkill);
 
-  const [editing, setEditing] = useState<{ name: string; description: string; content: string } | null>(null);
+  const [editing, setEditing] = useState<{
+    name: string;
+    description: string;
+    content: string;
+  } | null>(null);
   const [isNew, setIsNew] = useState(false);
   const [newDir, setNewDir] = useState("");
   const [deletingSkill, setDeletingSkill] = useState<string | null>(null);
@@ -39,93 +52,129 @@ export function SkillsSettings() {
     setNewDir("");
   };
 
-  return (
-    <div>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">技能（Skills）</h2>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            可复用的提示词模块，在会话中通过输入框的 <span className="mono text-foreground">/技能名</span> 调用。
-          </p>
-        </div>
-        <Button
-          size="sm"
-          onClick={() => {
-            setIsNew(true);
-            setEditing({ name: "", description: "", content: "" });
-          }}
-        >
-          <Plus className="h-3.5 w-3.5" /> 新建
-        </Button>
-      </div>
+  const openCreate = () => {
+    setIsNew(true);
+    setEditing({ name: "", description: "", content: "" });
+  };
 
-      <div className="mb-6 flex flex-col gap-3">
-        {skills.length === 0 && (
-          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-            还没有技能
-          </div>
-        )}
-        {skills.map((sk) => (
-          <div key={sk.name} className="rounded-xl border border-border bg-card px-4 py-3.5">
-            <div className="flex items-center gap-3">
-              <span className="flex size-8 shrink-0 items-center justify-center rounded-lg bg-muted text-info-foreground">
-                <Sparkles className="h-4 w-4" />
-              </span>
-              <div className="min-w-0 flex-1">
-                <div className="flex min-w-0 items-center gap-2">
-                  <span className="mono truncate text-sm font-medium text-foreground">/{sk.name}</span>
-                  {sk.plugin && (
-                    <span className="shrink-0 rounded-full bg-secondary px-2 py-0.5 text-[10px] leading-4 text-muted-foreground">
-                      插件 · {sk.plugin}
-                    </span>
+  return (
+    <SettingsPageContainer embedded>
+      <SettingsSection
+        id="settings-skills"
+        title="技能（Skills）"
+        titleAction={
+          skills.length > 0 ? (
+            <SettingsBadge tone="neutral" className="tabular-nums">
+              {skills.length} 个技能
+            </SettingsBadge>
+          ) : null
+        }
+        description={
+          <>
+            可复用的提示词模块，在会话中通过输入框的{" "}
+            <code className="rounded bg-muted px-1 py-px font-mono text-[11px] text-foreground">
+              /技能名
+            </code>{" "}
+            调用。
+          </>
+        }
+        headerAction={
+          <Button size="sm" variant="outline" onClick={openCreate}>
+            <Plus className="size-3.5" />
+            新建
+          </Button>
+        }
+      >
+        {skills.length === 0 ? (
+          <SettingsEmptyState
+            icon={<Sparkles />}
+            title="还没有技能"
+            description="创建自定义技能或挂载外部技能目录，将常用审查清单、规范与工作流沉淀为可一键触发的命令。"
+          >
+            <Button size="sm" onClick={openCreate}>
+              <Plus className="size-3.5" />
+              新建技能
+            </Button>
+          </SettingsEmptyState>
+        ) : (
+          skills.map((sk) => (
+            <SettingsRow
+              key={sk.name}
+              hoverable
+              leading={
+                <SettingsStatusMark
+                  icon={<Sparkles className="text-info-foreground" />}
+                  dot={!sk.disabled ? "success" : "muted"}
+                />
+              }
+              title={<span className="font-mono">/{sk.name}</span>}
+              badge={
+                sk.plugin ? (
+                  <SettingsBadge tone="neutral">插件 · {sk.plugin}</SettingsBadge>
+                ) : null
+              }
+              description={sk.description || "未填写技能说明"}
+              control={
+                <div className="flex items-center gap-1.5">
+                  <Switch
+                    checked={!sk.disabled}
+                    aria-label={`${sk.disabled ? "启用" : "停用"}技能 ${sk.name}`}
+                    onCheckedChange={(enabled) => toggle(sk.name, !enabled)}
+                  />
+                  {!sk.plugin && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`编辑技能 ${sk.name}`}
+                      title="编辑技能"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => {
+                        setIsNew(false);
+                        setEditing({
+                          name: sk.name,
+                          description: sk.description,
+                          content: sk.content,
+                        });
+                      }}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                  )}
+                  {sk.builtin && (
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`删除技能 ${sk.name}`}
+                      title="删除技能"
+                      className="text-muted-foreground hover:text-error-foreground"
+                      onClick={() => setDeletingSkill(sk.name)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
                   )}
                 </div>
-                {sk.description && <div className="truncate text-xs text-muted-foreground">{sk.description}</div>}
-              </div>
-              <Switch
-                checked={!sk.disabled}
-                aria-label={`${sk.disabled ? "启用" : "停用"}技能 ${sk.name}`}
-                onCheckedChange={(enabled) => toggle(sk.name, !enabled)}
-              />
-              {!sk.plugin && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`编辑技能 ${sk.name}`}
-                  title="编辑技能"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={() => {
-                    setIsNew(false);
-                    setEditing({ name: sk.name, description: sk.description, content: sk.content });
-                  }}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Button>
-              )}
-              {sk.builtin && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`删除技能 ${sk.name}`}
-                  title="删除技能"
-                  className="text-muted-foreground hover:text-error-foreground"
-                  onClick={() => setDeletingSkill(sk.name)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              )}
-            </div>
-          </div>
-        ))}
-      </div>
+              }
+            />
+          ))
+        )}
+      </SettingsSection>
 
-      <section>
-        <h3 className="mb-1 text-sm font-medium text-foreground">额外技能目录</h3>
-        <p className="mb-3 text-xs text-muted-foreground">服务器上的目录，扫描其下一级子目录中的 SKILL.md。</p>
-        <div className="flex flex-col gap-2">
-          {settings.skillDirectories.map((dir) => (
-            <div key={dir} className="flex items-center gap-2 rounded-lg border border-border bg-card px-3 py-2">
-              <span className="mono min-w-0 flex-1 truncate text-xs text-foreground">{dir}</span>
+      <SettingsSection
+        id="settings-skill-directories"
+        title="额外技能目录"
+        description="服务器上的目录，扫描其下一级子目录中的 SKILL.md。"
+      >
+        {settings.skillDirectories.map((dir) => (
+          <SettingsRow
+            key={dir}
+            hoverable
+            leading={
+              <span className="inline-flex size-8 items-center justify-center rounded-lg border border-border/70 bg-muted/40 text-muted-foreground">
+                <FolderOpen className="size-4" />
+              </span>
+            }
+            title={<span className="block truncate font-mono text-xs">{dir}</span>}
+            control={
               <Button
                 variant="ghost"
                 size="icon-sm"
@@ -139,69 +188,94 @@ export function SkillsSettings() {
                   })
                 }
               >
-                <Trash2 className="h-3.5 w-3.5" />
+                <Trash2 className="size-3.5" />
               </Button>
-            </div>
-          ))}
-          <div className="flex gap-2">
-            <Input
-              value={newDir}
-              onChange={(e) => setNewDir(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter" && newDir.trim()) {
-                  e.preventDefault();
-                  addDirectory();
-                }
-              }}
-              aria-label="额外技能目录路径"
-              placeholder="/path/to/skills"
-            />
-            <Button variant="outline" disabled={!newDir.trim()} onClick={addDirectory}>
-              添加
-            </Button>
-          </div>
-        </div>
-      </section>
+            }
+          />
+        ))}
 
-      <FormDialog open={editing !== null} onClose={() => setEditing(null)} title={isNew ? "新建技能" : `编辑技能 /${editing?.name}`} wide>
+        <div className="flex flex-col gap-2 rounded-b-xl bg-muted/20 px-3 py-3 first:rounded-t-xl sm:flex-row sm:items-center sm:px-4">
+          <Input
+            className="min-w-0 flex-1 font-mono text-xs"
+            value={newDir}
+            onChange={(e) => setNewDir(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" && newDir.trim()) {
+                e.preventDefault();
+                addDirectory();
+              }
+            }}
+            aria-label="额外技能目录路径"
+            placeholder="/path/to/skills"
+          />
+          <Button
+            variant="outline"
+            size="sm"
+            className="shrink-0"
+            disabled={!newDir.trim()}
+            onClick={addDirectory}
+          >
+            <Plus className="size-3.5" />
+            添加
+          </Button>
+        </div>
+      </SettingsSection>
+
+      <FormDialog
+        open={editing !== null}
+        onClose={() => setEditing(null)}
+        title={isNew ? "新建技能" : `编辑技能 /${editing?.name}`}
+        wide
+      >
         {editing && (
           <>
-            <LabeledField label="名称（小写字母、数字、中划线）">
-              <Input
-                className="mono"
-                value={editing.name}
-                disabled={!isNew}
-                onChange={(e) => setEditing({ ...editing, name: e.target.value })}
-                placeholder="code-review"
-              />
-            </LabeledField>
-            <LabeledField label="描述">
-              <Input value={editing.description} onChange={(e) => setEditing({ ...editing, description: e.target.value })} placeholder="这个技能做什么" />
-            </LabeledField>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <LabeledField label="名称（小写字母、数字、中划线）">
+                <Input
+                  className="font-mono text-xs"
+                  value={editing.name}
+                  disabled={!isNew}
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  placeholder="code-review"
+                />
+              </LabeledField>
+              <LabeledField label="描述">
+                <Input
+                  value={editing.description}
+                  onChange={(e) => setEditing({ ...editing, description: e.target.value })}
+                  placeholder="这个技能做什么"
+                />
+              </LabeledField>
+            </div>
             <LabeledField label="内容（Markdown，将注入到 Agent 上下文）">
               <Textarea
                 rows={14}
-                className="mono"
+                className="font-mono text-xs"
                 value={editing.content}
                 onChange={(e) => setEditing({ ...editing, content: e.target.value })}
                 placeholder={"# 指南\n\n1. ...\n2. ..."}
               />
             </LabeledField>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setEditing(null)}>
+            <SettingsDialogFooter>
+              <Button variant="outline" size="sm" onClick={() => setEditing(null)}>
                 取消
               </Button>
               <Button
+                size="sm"
                 disabled={!editing.name.trim()}
                 onClick={() => {
                   if (!editing.name.trim()) return;
-                  void saveSkill(editing.name.trim(), editing.description.trim(), editing.content);
+                  void saveSkill(
+                    editing.name.trim(),
+                    editing.description.trim(),
+                    editing.content,
+                  );
                   setEditing(null);
                 }}
               >
                 保存
               </Button>
-            </div>
+            </SettingsDialogFooter>
           </>
         )}
       </FormDialog>
@@ -218,6 +292,6 @@ export function SkillsSettings() {
           setDeletingSkill(null);
         }}
       />
-    </div>
+    </SettingsPageContainer>
   );
 }

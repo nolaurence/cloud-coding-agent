@@ -1,19 +1,28 @@
 import { useEffect, useState, type FormEvent } from "react";
 import {
   CheckCircle2,
+  ExternalLink,
   Eye,
   EyeOff,
   GitBranch,
   Github,
   Loader2,
+  RefreshCw,
   Unlink,
 } from "lucide-react";
 import type { GitBinding, GitProvider } from "@cca/protocol";
 import { request } from "../../lib/client";
-import { Badge } from "@/components/ui/badge";
+import { cn } from "../../lib/utils";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Input } from "@/components/ui/input";
+import {
+  SettingsBadge,
+  SettingsNotice,
+  SettingsRow,
+  SettingsSection,
+  SettingsStatusMark,
+} from "./settingsPrimitives";
 
 const providers: { id: GitProvider; name: string; description: string }[] = [
   { id: "github", name: "GitHub", description: "Personal Access Token" },
@@ -32,17 +41,21 @@ export function GitBindingsSettings() {
   const [tokens, setTokens] = useState<Record<GitProvider, string>>(emptyTokens);
   const [revealed, setRevealed] = useState<Record<GitProvider, boolean>>(hiddenTokens);
   const [loading, setLoading] = useState(true);
+  const [refreshing, setRefreshing] = useState(false);
   const [busy, setBusy] = useState<GitProvider | null>(null);
   const [error, setError] = useState("");
   const [unbinding, setUnbinding] = useState<{ provider: GitProvider; name: string } | null>(null);
 
-  const load = async () => {
+  const load = async (manual = false) => {
+    if (manual) setRefreshing(true);
     try {
       setBindings(await request<GitBinding[]>({ type: "git.bindings" }));
+      if (manual) setError("");
     } catch (reason) {
       setError(errorMessage(reason, "无法读取代码托管账号"));
     } finally {
       setLoading(false);
+      if (manual) setRefreshing(false);
     }
   };
 
@@ -70,7 +83,7 @@ export function GitBindingsSettings() {
     if (tokens[provider].trim() && busy === null) void bind(provider);
   };
 
-  const unbind = async (provider: GitProvider, name: string) => {
+  const unbind = async (provider: GitProvider) => {
     setBusy(provider);
     setError("");
     try {
@@ -84,102 +97,134 @@ export function GitBindingsSettings() {
   };
 
   return (
-    <section aria-labelledby="git-bindings-title" className="space-y-3">
-      <div>
-        <h2 id="git-bindings-title" className="text-[15px] font-semibold tracking-tight text-foreground">
-          代码托管账户
-        </h2>
-        <p className="mt-1 text-xs leading-5 text-muted-foreground">
-          绑定后，Agent 可按任务访问已授权仓库并执行 clone、pull、push。令牌由服务端加密保存。
-        </p>
-      </div>
+    <>
+      <SettingsSection
+        id="settings-git-bindings"
+        titleId="git-bindings-title"
+        title="代码托管账户"
+        description="绑定后，Agent 可按任务访问已授权仓库并执行 clone、pull、push。令牌由服务端加密保存。"
+        headerAction={
+          <Button
+            type="button"
+            size="icon-xs"
+            variant="ghost"
+            aria-label="刷新代码托管账户状态"
+            title="刷新状态"
+            disabled={loading || refreshing || busy !== null}
+            className="text-muted-foreground hover:text-foreground"
+            onClick={() => void load(true)}
+          >
+            <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+          </Button>
+        }
+      >
+        {error ? (
+          <div className="px-3 py-2.5 sm:px-4">
+            <SettingsNotice tone="error">{error}</SettingsNotice>
+          </div>
+        ) : null}
 
-      {error && (
-        <div
-          role="alert"
-          className="rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground"
-        >
-          {error}
-        </div>
-      )}
-
-      {loading ? (
-        <div className="space-y-3" aria-label="正在读取代码托管账户">
-          {providers.map((provider) => (
-            <div
-              key={provider.id}
-              className="h-28 animate-pulse rounded-xl border border-border bg-muted/50"
-            />
-          ))}
-        </div>
-      ) : (
-        <div className="space-y-3">
-          {providers.map((provider) => {
+        {loading ? (
+          <div aria-label="正在读取代码托管账户">
+            {providers.map((provider, index) => (
+              <div
+                key={provider.id}
+                className={cn(
+                  "flex items-center justify-between gap-4 px-3 py-3.5 sm:px-4",
+                  index > 0 && "border-t border-border/60 dark:border-border/50",
+                )}
+              >
+                <div className="flex min-w-0 flex-1 items-center gap-3">
+                  <div className="size-8 shrink-0 animate-pulse rounded-lg bg-muted" />
+                  <div className="min-w-0 flex-1 space-y-1.5">
+                    <div className="h-4 w-28 animate-pulse rounded bg-muted" />
+                    <div className="h-3 w-48 animate-pulse rounded bg-muted/70" />
+                  </div>
+                </div>
+                <div className="h-7 w-20 shrink-0 animate-pulse rounded-md bg-muted" />
+              </div>
+            ))}
+          </div>
+        ) : (
+          providers.map((provider) => {
             const binding = bindings.find((item) => item.provider === provider.id);
             const titleId = `git-provider-${provider.id}`;
             return (
-              <section
+              <SettingsRow
                 key={provider.id}
-                aria-labelledby={titleId}
-                className="rounded-xl border border-border bg-card p-4"
-              >
-                <div className="flex items-start gap-3">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted/50">
-                    {provider.id === "github" ? (
-                      <Github className="h-5 w-5 text-foreground" />
-                    ) : (
-                      <GitBranch className="h-5 w-5 text-error-foreground" />
-                    )}
-                  </div>
-                  <div className="min-w-0 flex-1">
-                    <h3 id={titleId} className="text-sm font-medium text-foreground">
-                      {provider.name}
-                    </h3>
-                    <div className="text-xs text-muted-foreground">{provider.description}</div>
-                  </div>
-                  {binding && (
-                    <Badge variant="outline" className="shrink-0 border-success/30 text-success-foreground">
-                      <CheckCircle2 className="h-3.5 w-3.5" /> 已连接
-                    </Badge>
-                  )}
-                </div>
-
-                {binding ? (
-                  <div className="mt-4 flex flex-col gap-3 rounded-lg bg-muted/60 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between">
-                    <a
-                      href={binding.profileUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex min-w-0 items-center gap-2 text-sm font-medium text-foreground hover:underline"
-                    >
-                      {binding.avatarUrl && (
-                        <img
-                          src={binding.avatarUrl}
-                          alt=""
-                          className="h-7 w-7 shrink-0 rounded-full bg-secondary object-cover"
-                        />
-                      )}
-                      <span className="min-w-0 truncate">@{binding.username}</span>
-                    </a>
+                titleId={titleId}
+                hoverable
+                leading={
+                  <SettingsStatusMark
+                    dot={binding ? "success" : "muted"}
+                    icon={
+                      provider.id === "github" ? (
+                        <Github className="size-4 text-foreground" />
+                      ) : (
+                        <GitBranch className="size-4 text-error-foreground" />
+                      )
+                    }
+                  />
+                }
+                title={provider.name}
+                badge={
+                  binding ? (
+                    <SettingsBadge tone="success">
+                      <CheckCircle2 className="size-3" />
+                      已连接
+                    </SettingsBadge>
+                  ) : (
+                    <SettingsBadge tone="outline">未认证</SettingsBadge>
+                  )
+                }
+                description={
+                  binding ? (
+                    <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-1">
+                      <span>{provider.description}</span>
+                      <span aria-hidden="true">·</span>
+                      <a
+                        href={binding.profileUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex min-w-0 items-center gap-1.5 font-medium text-foreground hover:underline"
+                      >
+                        {binding.avatarUrl ? (
+                          <img
+                            src={binding.avatarUrl}
+                            alt=""
+                            className="size-4 shrink-0 rounded-full bg-secondary object-cover"
+                          />
+                        ) : null}
+                        <span className="truncate font-mono text-[11.5px]">@{binding.username}</span>
+                        <ExternalLink className="size-3 shrink-0 text-muted-foreground" />
+                      </a>
+                    </span>
+                  ) : (
+                    `${provider.description} · 粘贴具有仓库读写权限的访问令牌以启用仓库操作`
+                  )
+                }
+                control={
+                  binding ? (
                     <Button
                       type="button"
                       size="sm"
                       variant="outline"
-                      className="min-h-9 shrink-0 self-stretch sm:self-auto"
                       disabled={busy !== null}
                       onClick={() => setUnbinding({ provider: provider.id, name: provider.name })}
                     >
                       {busy === provider.id ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                        <Loader2 className="size-3.5 animate-spin" />
                       ) : (
-                        <Unlink className="h-3.5 w-3.5" />
+                        <Unlink className="size-3.5" />
                       )}
                       解除绑定
                     </Button>
-                  </div>
-                ) : (
+                  ) : null
+                }
+              >
+                {!binding ? (
                   <form
-                    className="mt-4 flex flex-col gap-2 sm:flex-row"
+                    className="flex flex-col gap-2 sm:flex-row sm:items-center sm:pl-11"
                     onSubmit={(event) => submit(event, provider.id)}
                   >
                     <div className="relative min-w-0 flex-1">
@@ -189,7 +234,7 @@ export function GitBindingsSettings() {
                       <Input
                         id={`git-token-${provider.id}`}
                         type={revealed[provider.id] ? "text" : "password"}
-                        className="pr-10"
+                        className="pr-9 font-mono text-xs"
                         autoComplete="new-password"
                         autoCapitalize="none"
                         spellCheck={false}
@@ -204,50 +249,58 @@ export function GitBindingsSettings() {
                       <Button
                         type="button"
                         variant="ghost"
-                        size="icon"
+                        size="icon-xs"
                         title={revealed[provider.id] ? "隐藏令牌" : "显示令牌"}
                         aria-label={revealed[provider.id] ? "隐藏令牌" : "显示令牌"}
-                        className="absolute top-0 right-0 h-8 w-9 text-muted-foreground"
+                        className="absolute top-1/2 right-1 -translate-y-1/2 text-muted-foreground hover:text-foreground"
                         disabled={busy !== null}
                         onClick={() =>
-                          setRevealed((value) => ({ ...value, [provider.id]: !value[provider.id] }))
+                          setRevealed((value) => ({
+                            ...value,
+                            [provider.id]: !value[provider.id],
+                          }))
                         }
                       >
                         {revealed[provider.id] ? (
-                          <EyeOff className="h-4 w-4" />
+                          <EyeOff className="size-3.5" />
                         ) : (
-                          <Eye className="h-4 w-4" />
+                          <Eye className="size-3.5" />
                         )}
                       </Button>
                     </div>
                     <Button
                       type="submit"
+                      size="sm"
                       className="w-full shrink-0 sm:w-auto"
                       disabled={!tokens[provider.id].trim() || busy !== null}
                     >
-                      {busy === provider.id && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                      {busy === provider.id ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : null}
                       绑定
                     </Button>
                   </form>
-                )}
-              </section>
+                ) : null}
+              </SettingsRow>
             );
-          })}
-        </div>
-      )}
+          })
+        )}
+      </SettingsSection>
 
       <ConfirmDialog
         open={unbinding !== null}
         onOpenChange={(open) => !open && setUnbinding(null)}
         title="解除代码托管账户？"
-        description={unbinding ? `Agent 将无法继续使用已保存的 ${unbinding.name} 授权。` : ""}
+        description={
+          unbinding ? `Agent 将无法继续使用已保存的 ${unbinding.name} 授权。` : ""
+        }
         confirmLabel="解除绑定"
         destructive
         onConfirm={() => {
-          if (unbinding) void unbind(unbinding.provider, unbinding.name);
+          if (unbinding) void unbind(unbinding.provider);
           setUnbinding(null);
         }}
       />
-    </section>
+    </>
   );
 }

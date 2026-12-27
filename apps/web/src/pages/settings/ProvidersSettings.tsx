@@ -1,5 +1,5 @@
 import { useState, type ComponentProps } from "react";
-import { Check, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Check, Cpu, Loader2, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   REASONING_EFFORTS,
   type ModelEntry,
@@ -9,7 +9,6 @@ import {
   type WireApi,
 } from "@cca/protocol";
 import { useApp } from "../../lib/store";
-import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { FormDialog } from "@/components/ui/form-dialog";
@@ -22,6 +21,15 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select";
+import {
+  SettingsBadge,
+  SettingsDialogFooter,
+  SettingsEmptyState,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+  SettingsStatusMark,
+} from "./settingsPrimitives";
 
 const reasoningEffortLabels: Record<ReasoningEffort, string> = {
   none: "关闭",
@@ -32,6 +40,18 @@ const reasoningEffortLabels: Record<ReasoningEffort, string> = {
   xhigh: "极高",
   max: "最高",
 };
+
+function formatContextTokens(tokens?: number): string | null {
+  if (!tokens || tokens <= 0) return null;
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000;
+    return `${Number.isInteger(m) ? m : m.toFixed(1)}M`;
+  }
+  if (tokens >= 1_000) {
+    return `${Math.round(tokens / 1_000)}k`;
+  }
+  return String(tokens);
+}
 
 function ReasoningEffortPill({
   selected,
@@ -131,88 +151,116 @@ export function ProvidersSettings() {
   };
 
   const updateModel = (index: number, field: "id" | "name", value: string) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.map((model, modelIndex) =>
-        modelIndex === index ? { ...model, [field]: value } : model,
-      ),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.map((model, modelIndex) =>
+              modelIndex === index ? { ...model, [field]: value } : model,
+            ),
+          }
+        : current,
+    );
   };
 
   const updateModelContextWindow = (index: number, value: string) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.map((model, modelIndex) =>
-        modelIndex === index
-          ? { ...model, contextWindowTokens: value === "" ? undefined : Number(value) }
-          : model,
-      ),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.map((model, modelIndex) =>
+              modelIndex === index
+                ? { ...model, contextWindowTokens: value === "" ? undefined : Number(value) }
+                : model,
+            ),
+          }
+        : current,
+    );
   };
 
   const setModelReasoningEfforts = (
     index: number,
     supportedReasoningEfforts: ReasoningEffort[] | undefined,
   ) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.map((model, modelIndex) => {
-        if (modelIndex !== index) return model;
-        const defaultReasoningEffort =
-          model.defaultReasoningEffort &&
-          supportedReasoningEfforts?.includes(model.defaultReasoningEffort)
-            ? model.defaultReasoningEffort
-            : undefined;
-        return { ...model, supportedReasoningEfforts, defaultReasoningEffort };
-      }),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.map((model, modelIndex) => {
+              if (modelIndex !== index) return model;
+              const defaultReasoningEffort =
+                model.defaultReasoningEffort &&
+                supportedReasoningEfforts?.includes(model.defaultReasoningEffort)
+                  ? model.defaultReasoningEffort
+                  : undefined;
+              return { ...model, supportedReasoningEfforts, defaultReasoningEffort };
+            }),
+          }
+        : current,
+    );
   };
 
   const toggleModelReasoningEffort = (index: number, effort: ReasoningEffort) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.map((model, modelIndex) => {
-        if (modelIndex !== index) return model;
-        const currentEfforts = model.supportedReasoningEfforts ?? [];
-        const supportedReasoningEfforts = currentEfforts.includes(effort)
-          ? currentEfforts.filter((candidate) => candidate !== effort)
-          : REASONING_EFFORTS.filter(
-              (candidate) => candidate === effort || currentEfforts.includes(candidate),
-            );
-        const defaultReasoningEffort =
-          model.defaultReasoningEffort &&
-          supportedReasoningEfforts.includes(model.defaultReasoningEffort)
-            ? model.defaultReasoningEffort
-            : undefined;
-        return { ...model, supportedReasoningEfforts, defaultReasoningEffort };
-      }),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.map((model, modelIndex) => {
+              if (modelIndex !== index) return model;
+              const currentEfforts = model.supportedReasoningEfforts ?? [];
+              const supportedReasoningEfforts = currentEfforts.includes(effort)
+                ? currentEfforts.filter((candidate) => candidate !== effort)
+                : REASONING_EFFORTS.filter(
+                    (candidate) => candidate === effort || currentEfforts.includes(candidate),
+                  );
+              const defaultReasoningEffort =
+                model.defaultReasoningEffort &&
+                supportedReasoningEfforts.includes(model.defaultReasoningEffort)
+                  ? model.defaultReasoningEffort
+                  : undefined;
+              return { ...model, supportedReasoningEfforts, defaultReasoningEffort };
+            }),
+          }
+        : current,
+    );
   };
 
   const updateModelDefaultReasoningEffort = (
     index: number,
     defaultReasoningEffort: ReasoningEffort | undefined,
   ) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.map((model, modelIndex) =>
-        modelIndex === index ? { ...model, defaultReasoningEffort } : model,
-      ),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.map((model, modelIndex) =>
+              modelIndex === index ? { ...model, defaultReasoningEffort } : model,
+            ),
+          }
+        : current,
+    );
   };
 
   const addModel = () => {
-    setEditing((current) => current ? {
-      ...current,
-      models: [...current.models, { id: "", name: "" }],
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: [...current.models, { id: "", name: "" }],
+          }
+        : current,
+    );
   };
 
   const removeModel = (index: number) => {
-    setEditing((current) => current ? {
-      ...current,
-      models: current.models.filter((_, modelIndex) => modelIndex !== index),
-    } : current);
+    setEditing((current) =>
+      current
+        ? {
+            ...current,
+            models: current.models.filter((_, modelIndex) => modelIndex !== index),
+          }
+        : current,
+    );
   };
 
   const submit = () => {
@@ -258,140 +306,227 @@ export function ProvidersSettings() {
     }
     const next = { ...editing, models, apiKey: editing.apiKey || undefined };
     const exists = settings.providers.some((p) => p.id === next.id);
-    save(exists ? settings.providers.map((p) => (p.id === next.id ? next : p)) : [...settings.providers, next]);
+    save(
+      exists
+        ? settings.providers.map((p) => (p.id === next.id ? next : p))
+        : [...settings.providers, next],
+    );
     setEditing(null);
   };
 
-  return (
-    <div>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div className="min-w-0 flex-1">
-          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">模型服务</h2>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            支持 OpenAI 兼容协议（Chat Completions）、OpenAI Responses 协议及 Azure OpenAI；Codex 支持原生 Responses，Chat Completions 由内置网关转换（上游需支持流式工具调用）；Anthropic 请使用 OpenAI 兼容接口。
-          </p>
-        </div>
-        <Button size="sm" className="shrink-0" onClick={() => openEdit()}>
-          <Plus className="h-3.5 w-3.5" /> 添加
-        </Button>
-      </div>
+  const isEditingExisting = editing
+    ? settings.providers.some((provider) => provider.id === editing.id)
+    : false;
 
-      <div className="flex flex-col gap-3">
-        {settings.providers.length === 0 && (
-          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-            还没有配置模型服务
-          </div>
+  return (
+    <SettingsPageContainer>
+      <SettingsSection
+        id="settings-providers"
+        title="模型服务"
+        titleAction={
+          settings.providers.length > 0 ? (
+            <SettingsBadge tone="neutral" className="tabular-nums">
+              {settings.providers.length} 个服务
+            </SettingsBadge>
+          ) : null
+        }
+        description="支持 OpenAI 兼容协议（Chat Completions）、OpenAI Responses 协议及 Azure OpenAI；Codex 支持原生 Responses，Chat Completions 由内置网关转换（上游需支持流式工具调用）；Anthropic 请使用 OpenAI 兼容接口。"
+        headerAction={
+          <Button size="sm" variant="outline" onClick={() => openEdit()}>
+            <Plus className="size-3.5" />
+            添加
+          </Button>
+        }
+      >
+        {settings.providers.length === 0 ? (
+          <SettingsEmptyState
+            icon={<Cpu />}
+            title="还没有配置模型服务"
+            description="添加 OpenAI 兼容、OpenAI Responses 或 Azure OpenAI 服务后，即可在新会话中选择自定义模型与推理强度。"
+          >
+            <Button size="sm" onClick={() => openEdit()}>
+              <Plus className="size-3.5" />
+              添加模型服务
+            </Button>
+          </SettingsEmptyState>
+        ) : (
+          settings.providers.map((p) => {
+            const protocolLabel =
+              p.type === "openai"
+                ? p.wireApi === "responses"
+                  ? "openai-responses"
+                  : "openai"
+                : p.type;
+            return (
+              <SettingsRow
+                key={p.id}
+                hoverable
+                leading={
+                  <SettingsStatusMark
+                    icon={<Cpu />}
+                    dot={p.models.length > 0 ? "success" : "muted"}
+                  />
+                }
+                title={p.name}
+                badge={
+                  <>
+                    <SettingsBadge
+                      mono
+                      tone={protocolLabel === "openai-responses" ? "info" : "neutral"}
+                    >
+                      {protocolLabel}
+                    </SettingsBadge>
+                    <SettingsBadge tone="outline" className="tabular-nums">
+                      {p.models.length} 个模型
+                    </SettingsBadge>
+                  </>
+                }
+                description={
+                  <span className="block truncate font-mono text-[11.5px]">{p.baseUrl}</span>
+                }
+                control={
+                  <div className="flex items-center gap-1">
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`编辑 ${p.name}`}
+                      title="编辑"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => openEdit(p)}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`删除 ${p.name}`}
+                      title="删除"
+                      className="text-muted-foreground hover:text-error-foreground"
+                      onClick={() => setDeleting(p)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
+                  </div>
+                }
+              >
+                {p.models.length > 0 ? (
+                  <div className="flex flex-wrap gap-1.5 sm:pl-11">
+                    {p.models.map((m) => {
+                      const ctx = formatContextTokens(m.contextWindowTokens);
+                      return (
+                        <span
+                          key={m.id}
+                          title={m.id}
+                          className="inline-flex h-5.5 items-center gap-1.5 rounded-md border border-border/65 bg-muted/40 px-2 font-mono text-[11px] text-foreground/85 dark:bg-muted/55"
+                        >
+                          <span className="truncate">{m.name ?? m.id}</span>
+                          {ctx ? (
+                            <span className="text-[10px] text-muted-foreground tabular-nums">
+                              {ctx}
+                            </span>
+                          ) : null}
+                        </span>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </SettingsRow>
+            );
+          })
         )}
-        {settings.providers.map((p) => (
-          <div key={p.id} className="rounded-xl border border-border bg-card px-4 py-3.5 transition-colors">
-            <div className="flex items-center gap-2">
-              <div className="min-w-0 flex-1">
-                <div className="text-sm font-medium text-foreground">{p.name}</div>
-                <div className="mono truncate text-xs text-muted-foreground">{p.baseUrl}</div>
-              </div>
-              <Badge variant="secondary" className="h-5 px-1.5 font-mono text-[10px] font-normal">
-                {p.type === "openai" ? (p.wireApi === "responses" ? "openai-responses" : "openai") : p.type}
-              </Badge>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`编辑 ${p.name}`}
-                title="编辑"
-                className="text-muted-foreground hover:text-foreground"
-                onClick={() => openEdit(p)}
-              >
-                <Pencil className="h-3.5 w-3.5" />
-              </Button>
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                aria-label={`删除 ${p.name}`}
-                title="删除"
-                className="text-muted-foreground hover:text-error-foreground"
-                onClick={() => setDeleting(p)}
-              >
-                <Trash2 className="h-3.5 w-3.5" />
-              </Button>
-            </div>
-            <div className="mt-2.5 flex flex-wrap gap-1.5">
-              {p.models.map((m) => (
-                <Badge key={m.id} variant="secondary" className="h-5 px-1.5 font-mono text-[10px] font-normal">
-                  {m.name ?? m.id}
-                </Badge>
-              ))}
-            </div>
-          </div>
-        ))}
-      </div>
+      </SettingsSection>
 
       <FormDialog
         open={editing !== null}
         onClose={() => setEditing(null)}
-        title={editing?.name ? "编辑模型服务" : "添加模型服务"}
+        title={isEditingExisting ? "编辑模型服务" : "添加模型服务"}
         wide
       >
         {editing && (
           <>
-            <LabeledField label="名称">
-              <Input value={editing.name} onChange={(e) => setEditing({ ...editing, name: e.target.value })} placeholder="例如 DeepSeek" />
-            </LabeledField>
-            <LabeledField label="类型">
-              <Select
-                value={editing.type}
-                onValueChange={(type) => setEditing({ ...editing, type: type as ProviderType })}
-              >
-                <SelectTrigger className="w-full" aria-label="类型">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="openai">OpenAI 兼容</SelectItem>
-                  <SelectItem value="azure">Azure OpenAI</SelectItem>
-                  <SelectItem value="anthropic" disabled>Anthropic 原生协议（不支持）</SelectItem>
-                </SelectContent>
-              </Select>
-            </LabeledField>
-            <LabeledField label="Base URL">
-              <Input
-                value={editing.baseUrl}
-                onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })}
-                placeholder="https://api.openai.com/v1"
-              />
-            </LabeledField>
-            {editing.type !== "anthropic" && (
-              <LabeledField label="协议（Wire API）">
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <LabeledField label="名称">
+                <Input
+                  value={editing.name}
+                  onChange={(e) => setEditing({ ...editing, name: e.target.value })}
+                  placeholder="例如 DeepSeek"
+                />
+              </LabeledField>
+              <LabeledField label="类型">
                 <Select
-                  value={editing.wireApi ?? "completions"}
-                  onValueChange={(wireApi) => setEditing({ ...editing, wireApi: wireApi as WireApi })}
+                  value={editing.type}
+                  onValueChange={(type) => setEditing({ ...editing, type: type as ProviderType })}
                 >
-                  <SelectTrigger className="w-full" aria-label="协议（Wire API）">
+                  <SelectTrigger className="w-full" aria-label="类型">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="completions">OpenAI（Chat Completions）</SelectItem>
-                    <SelectItem value="responses">OpenAI Responses（Responses API）</SelectItem>
+                    <SelectItem value="openai">OpenAI 兼容</SelectItem>
+                    <SelectItem value="azure">Azure OpenAI</SelectItem>
+                    <SelectItem value="anthropic" disabled>
+                      Anthropic 原生协议（不支持）
+                    </SelectItem>
                   </SelectContent>
                 </Select>
               </LabeledField>
-            )}
-            <LabeledField label="API Key">
-              <Input
-                type="password"
-                value={editing.apiKey ?? ""}
-                onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })}
-                placeholder="sk-..."
-              />
-            </LabeledField>
-            {editing.type === "azure" && (
-              <LabeledField label="Azure API Version">
+              <LabeledField label="Base URL">
                 <Input
-                  value={editing.azureApiVersion ?? "2024-10-21"}
-                  onChange={(e) => setEditing({ ...editing, azureApiVersion: e.target.value })}
+                  className="font-mono text-xs"
+                  value={editing.baseUrl}
+                  onChange={(e) => setEditing({ ...editing, baseUrl: e.target.value })}
+                  placeholder="https://api.openai.com/v1"
                 />
               </LabeledField>
-            )}
-            <div className="mb-3">
-              <div className="mb-2 flex min-h-7 flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="text-xs font-medium text-muted-foreground">模型列表</div>
+              {editing.type !== "anthropic" && (
+                <LabeledField label="协议（Wire API）">
+                  <Select
+                    value={editing.wireApi ?? "completions"}
+                    onValueChange={(wireApi) =>
+                      setEditing({ ...editing, wireApi: wireApi as WireApi })
+                    }
+                  >
+                    <SelectTrigger className="w-full" aria-label="协议（Wire API）">
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="completions">OpenAI（Chat Completions）</SelectItem>
+                      <SelectItem value="responses">OpenAI Responses（Responses API）</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </LabeledField>
+              )}
+              <div className={editing.type === "azure" ? undefined : "sm:col-span-2"}>
+                <LabeledField label="API Key">
+                  <Input
+                    type="password"
+                    className="font-mono text-xs"
+                    value={editing.apiKey ?? ""}
+                    onChange={(e) => setEditing({ ...editing, apiKey: e.target.value })}
+                    placeholder="sk-..."
+                  />
+                </LabeledField>
+              </div>
+              {editing.type === "azure" && (
+                <LabeledField label="Azure API Version">
+                  <Input
+                    className="font-mono text-xs"
+                    value={editing.azureApiVersion ?? "2024-10-21"}
+                    onChange={(e) =>
+                      setEditing({ ...editing, azureApiVersion: e.target.value })
+                    }
+                  />
+                </LabeledField>
+              )}
+            </div>
+
+            <div className="space-y-2.5 rounded-xl border border-border/75 bg-muted/20 p-3">
+              <div className="flex min-h-7 flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <div className="text-xs font-medium text-foreground">模型列表</div>
+                  <p className="text-[11px] text-muted-foreground">
+                    上下文留空、推理强度选择“自动”时，优先使用模型服务返回的能力或内置默认值。
+                  </p>
+                </div>
                 <div className="flex shrink-0 justify-end gap-1.5">
                   {editing.type === "openai" && (
                     <Button
@@ -402,27 +537,37 @@ export function ProvidersSettings() {
                       disabled={discovering || !editing.baseUrl.trim()}
                       onClick={() => void discoverModels()}
                     >
-                      {discovering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                      {discovering ? (
+                        <Loader2 className="size-3.5 animate-spin" />
+                      ) : (
+                        <RefreshCw className="size-3.5" />
+                      )}
                       {discovering ? "获取中" : "自动获取"}
                     </Button>
                   )}
                   <Button type="button" variant="outline" size="sm" onClick={addModel}>
-                    <Plus className="h-3.5 w-3.5" />添加模型
+                    <Plus className="size-3.5" />
+                    添加模型
                   </Button>
                 </div>
               </div>
-              <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] gap-2 px-2 pb-1 text-[11px] text-muted-foreground">
+
+              <div className="hidden grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] gap-2 px-2 text-[11px] text-muted-foreground sm:grid">
                 <span>模型 ID</span>
                 <span>显示名称</span>
                 <span>上下文 Token</span>
                 <span className="sr-only">操作</span>
               </div>
-              <div className="max-h-72 space-y-2 overflow-y-auto pr-1">
+
+              <div className="max-h-72 space-y-2 overflow-y-auto pr-0.5">
                 {editing.models.map((model, index) => (
-                  <div key={index} className="rounded-lg border border-border bg-muted/30 p-2">
-                    <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem] items-center gap-2">
+                  <div
+                    key={index}
+                    className="rounded-lg border border-border/70 bg-card/80 p-2.5 dark:bg-card/60"
+                  >
+                    <div className="grid grid-cols-1 items-center gap-2 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)_minmax(7rem,0.65fr)_1.75rem]">
                       <Input
-                        className="font-mono"
+                        className="font-mono text-xs"
                         value={model.id}
                         onChange={(event) => updateModel(index, "id", event.target.value)}
                         placeholder="gpt-4o"
@@ -431,7 +576,7 @@ export function ProvidersSettings() {
                       <Input
                         value={model.name ?? ""}
                         onChange={(event) => updateModel(index, "name", event.target.value)}
-                        placeholder="可选"
+                        placeholder="显示名称（可选）"
                         aria-label={`第 ${index + 1} 个模型显示名称`}
                       />
                       <Input
@@ -439,8 +584,11 @@ export function ProvidersSettings() {
                         min={1}
                         step={1}
                         inputMode="numeric"
+                        className="font-mono text-xs tabular-nums"
                         value={model.contextWindowTokens ?? ""}
-                        onChange={(event) => updateModelContextWindow(index, event.target.value)}
+                        onChange={(event) =>
+                          updateModelContextWindow(index, event.target.value)
+                        }
                         placeholder="258000"
                         aria-label={`第 ${index + 1} 个模型上下文 Token`}
                       />
@@ -448,18 +596,16 @@ export function ProvidersSettings() {
                         type="button"
                         variant="ghost"
                         size="icon-sm"
-                        className="text-muted-foreground hover:text-error-foreground"
+                        className="justify-self-end text-muted-foreground hover:text-error-foreground sm:justify-self-auto"
                         title="删除模型"
                         aria-label={`删除第 ${index + 1} 个模型`}
                         onClick={() => removeModel(index)}
                       >
-                        <Trash2 />
+                        <Trash2 className="size-3.5" />
                       </Button>
                     </div>
-                    <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                      <span className="mr-0.5 text-[11px] text-muted-foreground">
-                        推理强度
-                      </span>
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-2">
+                      <span className="mr-0.5 text-[11px] text-muted-foreground">推理强度</span>
                       <ReasoningEffortPill
                         selected={model.supportedReasoningEfforts === undefined}
                         onClick={() => setModelReasoningEfforts(index, undefined)}
@@ -473,7 +619,8 @@ export function ProvidersSettings() {
                         不支持
                       </ReasoningEffortPill>
                       {REASONING_EFFORTS.map((effort) => {
-                        const selected = model.supportedReasoningEfforts?.includes(effort) ?? false;
+                        const selected =
+                          model.supportedReasoningEfforts?.includes(effort) ?? false;
                         return (
                           <ReasoningEffortPill
                             key={effort}
@@ -484,59 +631,66 @@ export function ProvidersSettings() {
                           </ReasoningEffortPill>
                         );
                       })}
-                      {model.supportedReasoningEfforts && model.supportedReasoningEfforts.length > 0 && (
-                        <div className="ml-auto flex items-center gap-1.5 pl-2">
-                          <span className="text-[11px] text-muted-foreground">默认</span>
-                          <Select
-                            value={model.defaultReasoningEffort ?? "model-default"}
-                            onValueChange={(value) =>
-                              updateModelDefaultReasoningEffort(
-                                index,
-                                value === "model-default" ? undefined : value as ReasoningEffort,
-                              )
-                            }
-                          >
-                            <SelectTrigger
-                              size="sm"
-                              className="w-24"
-                              aria-label={`第 ${index + 1} 个模型默认推理强度`}
+                      {model.supportedReasoningEfforts &&
+                        model.supportedReasoningEfforts.length > 0 && (
+                          <div className="ml-auto flex items-center gap-1.5 pl-2">
+                            <span className="text-[11px] text-muted-foreground">默认</span>
+                            <Select
+                              value={model.defaultReasoningEffort ?? "model-default"}
+                              onValueChange={(value) =>
+                                updateModelDefaultReasoningEffort(
+                                  index,
+                                  value === "model-default"
+                                    ? undefined
+                                    : (value as ReasoningEffort),
+                                )
+                              }
                             >
-                              <SelectValue />
-                            </SelectTrigger>
-                            <SelectContent>
-                              <SelectItem value="model-default">模型默认</SelectItem>
-                              {model.supportedReasoningEfforts.map((effort) => (
-                                <SelectItem key={effort} value={effort}>
-                                  {reasoningEffortLabels[effort]}
-                                </SelectItem>
-                              ))}
-                            </SelectContent>
-                          </Select>
-                        </div>
-                      )}
+                              <SelectTrigger
+                                size="sm"
+                                className="w-24"
+                                aria-label={`第 ${index + 1} 个模型默认推理强度`}
+                              >
+                                <SelectValue />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="model-default">模型默认</SelectItem>
+                                {model.supportedReasoningEfforts.map((effort) => (
+                                  <SelectItem key={effort} value={effort}>
+                                    {reasoningEffortLabels[effort]}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        )}
                     </div>
                   </div>
                 ))}
                 {editing.models.length === 0 && (
-                  <div className="rounded-lg border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                  <div className="rounded-lg border border-dashed border-border px-3 py-5 text-center text-xs text-muted-foreground">
                     暂无模型，请点击“添加模型”
                   </div>
                 )}
               </div>
-              <p className="mt-1.5 text-[11px] text-muted-foreground">
-                上下文留空、推理强度选择“自动”时，优先使用模型服务返回的能力或内置默认值。
-              </p>
             </div>
-            <div aria-live="polite">
-              {error && <div className="mb-2 text-xs text-error-foreground">{error}</div>}
-              {!error && notice && <div className="mb-2 text-xs text-success-foreground">{notice}</div>}
-            </div>
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" onClick={() => setEditing(null)}>
+
+            <SettingsDialogFooter
+              status={
+                error ? (
+                  <span className="text-error-foreground">{error}</span>
+                ) : notice ? (
+                  <span className="text-success-foreground">{notice}</span>
+                ) : null
+              }
+            >
+              <Button variant="outline" size="sm" onClick={() => setEditing(null)}>
                 取消
               </Button>
-              <Button disabled={discovering} onClick={submit}>保存</Button>
-            </div>
+              <Button size="sm" disabled={discovering} onClick={submit}>
+                保存
+              </Button>
+            </SettingsDialogFooter>
           </>
         )}
       </FormDialog>
@@ -549,10 +703,12 @@ export function ProvidersSettings() {
         confirmLabel="删除"
         destructive
         onConfirm={() => {
-          if (deleting) save(settings.providers.filter((provider) => provider.id !== deleting.id));
+          if (deleting) {
+            save(settings.providers.filter((provider) => provider.id !== deleting.id));
+          }
           setDeleting(null);
         }}
       />
-    </div>
+    </SettingsPageContainer>
   );
 }

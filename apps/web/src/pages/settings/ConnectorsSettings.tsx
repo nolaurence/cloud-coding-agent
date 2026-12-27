@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Bot, Cable, MessageCircle, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import type {
   ConnectorConfig,
   ConnectorConnectionState,
@@ -7,7 +7,7 @@ import type {
   ModelRef,
 } from "@cca/protocol";
 import { useApp } from "../../lib/store";
-import { Badge } from "@/components/ui/badge";
+import { cn } from "../../lib/utils";
 import { Button } from "@/components/ui/button";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { FormDialog } from "@/components/ui/form-dialog";
@@ -23,13 +23,30 @@ import {
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { isPreReleaseHost } from "../../lib/connectorEnvironment";
+import {
+  SettingsBadge,
+  SettingsDialogFooter,
+  SettingsEmptyState,
+  SettingsEmptyTile,
+  SettingsEmptyTiles,
+  SettingsNotice,
+  SettingsPageContainer,
+  SettingsRow,
+  SettingsSection,
+  SettingsStatusMark,
+  type SettingsBadgeTone,
+  type StatusDotTone,
+} from "./settingsPrimitives";
 
-const statusLabels: Record<ConnectorConnectionState, string> = {
-  disabled: "已停用",
-  connecting: "连接中",
-  connected: "已连接",
-  reconnecting: "重连中",
-  error: "错误",
+const statusMeta: Record<
+  ConnectorConnectionState,
+  { label: string; badgeTone: SettingsBadgeTone; dotTone: StatusDotTone; pulse?: boolean }
+> = {
+  disabled: { label: "已停用", badgeTone: "neutral", dotTone: "muted" },
+  connecting: { label: "连接中", badgeTone: "warning", dotTone: "warning", pulse: true },
+  connected: { label: "已连接", badgeTone: "success", dotTone: "success" },
+  reconnecting: { label: "重连中", badgeTone: "warning", dotTone: "warning", pulse: true },
+  error: { label: "错误", badgeTone: "error", dotTone: "error" },
 };
 
 function emptyConnector(projectId = "", model?: ModelRef, preRelease = false): ConnectorConfig {
@@ -67,10 +84,12 @@ export function ConnectorsSettings() {
   const [allowedUsers, setAllowedUsers] = useState("");
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [refreshing, setRefreshing] = useState(false);
   const [deleting, setDeleting] = useState<ConnectorConfig | null>(null);
   const [togglingId, setTogglingId] = useState<string | null>(null);
   const [toggleError, setToggleError] = useState("");
-  const defaultPreRelease = typeof window !== "undefined" && isPreReleaseHost(window.location.host);
+  const defaultPreRelease =
+    typeof window !== "undefined" && isPreReleaseHost(window.location.host);
 
   useEffect(() => {
     void refreshConnectorStatuses().catch(() => {});
@@ -78,9 +97,22 @@ export function ConnectorsSettings() {
 
   if (!settings) return null;
 
+  const handleRefresh = async () => {
+    if (refreshing) return;
+    setRefreshing(true);
+    try {
+      await refreshConnectorStatuses();
+    } catch {
+      // 状态查询失败由后端/现有状态保持
+    } finally {
+      setRefreshing(false);
+    }
+  };
+
   const openEdit = (connector?: ConnectorConfig) => {
     const fallbackModel = settings.defaultModel ?? models[0]?.ref;
-    const target = connector ?? emptyConnector(projects[0]?.id, fallbackModel, defaultPreRelease);
+    const target =
+      connector ?? emptyConnector(projects[0]?.id, fallbackModel, defaultPreRelease);
     setEditing({
       ...target,
       id: target.id || `connector-${Date.now()}`,
@@ -146,238 +178,328 @@ export function ConnectorsSettings() {
       appId: editing.appId.trim(),
       appSecret: editing.appSecret.trim(),
       projectId: editing.platform === "qq" ? "" : (editing.projectId ?? ""),
-      allowedUserIds: [...new Set(allowedUsers.split(/[\n,]/).map((value) => value.trim()).filter(Boolean))],
+      allowedUserIds: [
+        ...new Set(
+          allowedUsers
+            .split(/[\n,]/)
+            .map((value) => value.trim())
+            .filter(Boolean),
+        ),
+      ],
     };
     const exists = settings.connectors.some((connector) => connector.id === next.id);
     void saveConnectors(
       exists
-        ? settings.connectors.map((connector) => connector.id === next.id ? next : connector)
+        ? settings.connectors.map((connector) => (connector.id === next.id ? next : connector))
         : [...settings.connectors, next],
     );
   };
 
   return (
-    <div>
-      <div className="mb-5 flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h2 className="text-[15px] font-semibold tracking-tight text-foreground">消息连接器</h2>
-          <p className="mt-1 text-xs leading-5 text-muted-foreground">
-            QQ 连接个人助手（每人／每群独立线程且全员可见）；飞书连接工作区 Coding Agent。
-          </p>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          <Button
-            size="sm"
-            variant="outline"
-            aria-label="刷新连接器状态"
-            onClick={() => void refreshConnectorStatuses()}
-          >
-            <RefreshCw className="h-3.5 w-3.5" /> 刷新
-          </Button>
-          <Button size="sm" onClick={() => openEdit()}>
-            <Plus className="h-3.5 w-3.5" /> 添加
-          </Button>
-        </div>
-      </div>
+    <SettingsPageContainer>
+      {toggleError ? (
+        <SettingsNotice tone="error">{toggleError}</SettingsNotice>
+      ) : null}
 
-      {toggleError && (
-        <div className="mb-3 rounded-lg border border-error/20 bg-error-surface px-3 py-2 text-xs text-error-foreground" aria-live="polite">
-          {toggleError}
-        </div>
-      )}
-
-      <div className="flex flex-col gap-3">
-        {settings.connectors.length === 0 && (
-          <div className="rounded-xl border border-dashed border-border bg-muted/30 p-8 text-center text-sm text-muted-foreground">
-            还没有配置消息连接器
+      <SettingsSection
+        id="settings-connectors"
+        title="消息连接器"
+        titleAction={
+          settings.connectors.length > 0 ? (
+            <SettingsBadge tone="neutral" className="tabular-nums">
+              {settings.connectors.length} 个连接
+            </SettingsBadge>
+          ) : null
+        }
+        description="QQ 连接个人助手（每人／每群独立线程且全员可见）；飞书连接工作区 Coding Agent。"
+        headerAction={
+          <div className="flex items-center gap-1.5">
+            <Button
+              size="icon-xs"
+              variant="ghost"
+              aria-label="刷新连接器状态"
+              title="刷新状态"
+              disabled={refreshing}
+              className="text-muted-foreground hover:text-foreground"
+              onClick={() => void handleRefresh()}
+            >
+              <RefreshCw className={cn("size-3.5", refreshing && "animate-spin")} />
+            </Button>
+            <Button size="sm" variant="outline" onClick={() => openEdit()}>
+              <Plus className="size-3.5" />
+              添加
+            </Button>
           </div>
-        )}
-        {settings.connectors.map((connector) => {
-          const status = statuses.find((candidate) => candidate.id === connector.id);
-          const state = status?.state ?? (connector.enabled ? "connecting" : "disabled");
-          const project = projects.find((candidate) => candidate.id === connector.projectId);
-          const model = models.find((candidate) => modelValue(candidate.ref) === modelValue(connector.model));
-          return (
-            <div key={connector.id} className="rounded-xl border border-border bg-card px-4 py-3.5">
-              <div className="flex items-center gap-2">
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-center gap-2 text-sm font-medium text-foreground">
-                    {connector.name}
-                    <Badge variant="secondary" className="h-5 px-1.5 text-[10px] font-normal">
+        }
+      >
+        {settings.connectors.length === 0 ? (
+          <SettingsEmptyState
+            icon={<Cable />}
+            title="还没有配置消息连接器"
+            description="通过长连接接入 QQ 或飞书机器人，直接在即时通讯工具中与个人助手或工作区 Agent 对话。"
+          >
+            <SettingsEmptyTiles>
+              <SettingsEmptyTile
+                icon={<MessageCircle />}
+                title="QQ 连接器"
+                description="直连个人助手，私聊与群聊自动创建独立线程与记忆。"
+              />
+              <SettingsEmptyTile
+                icon={<Bot />}
+                title="飞书连接器"
+                description="绑定指定代码工作区，随时发起云端研发任务。"
+              />
+            </SettingsEmptyTiles>
+            <Button size="sm" onClick={() => openEdit()}>
+              <Plus className="size-3.5" />
+              添加连接器
+            </Button>
+          </SettingsEmptyState>
+        ) : (
+          settings.connectors.map((connector) => {
+            const status = statuses.find((candidate) => candidate.id === connector.id);
+            const state = status?.state ?? (connector.enabled ? "connecting" : "disabled");
+            const meta = statusMeta[state];
+            const project = projects.find((candidate) => candidate.id === connector.projectId);
+            const model = models.find(
+              (candidate) => modelValue(candidate.ref) === modelValue(connector.model),
+            );
+            return (
+              <SettingsRow
+                key={connector.id}
+                hoverable
+                leading={
+                  <SettingsStatusMark
+                    icon={connector.platform === "qq" ? <MessageCircle /> : <Cable />}
+                    dot={meta.dotTone}
+                    pulse={meta.pulse}
+                  />
+                }
+                title={connector.name}
+                badge={
+                  <>
+                    <SettingsBadge tone="neutral">
                       {connector.platform === "qq" ? "QQ" : "飞书"}
-                    </Badge>
-                    <Badge
-                      variant={connector.preRelease ? "default" : "outline"}
-                      className="h-5 px-1.5 text-[10px] font-normal"
-                    >
+                    </SettingsBadge>
+                    <SettingsBadge tone={connector.preRelease ? "info" : "outline"}>
                       {connector.preRelease ? "预发" : "线上"}
-                    </Badge>
-                  </div>
-                  <div className="truncate text-xs text-muted-foreground">
+                    </SettingsBadge>
+                    <SettingsBadge tone={meta.badgeTone} title={status?.message}>
+                      {meta.label}
+                    </SettingsBadge>
+                  </>
+                }
+                description={
+                  <span className="block truncate">
                     {connector.platform === "qq"
                       ? "个人助手（QQ 会话）"
-                      : (project?.name ?? "工作区不存在")} · {model?.label ?? connector.model.modelId}
+                      : (project?.name ?? "工作区不存在")}{" "}
+                    · {model?.label ?? connector.model.modelId}
+                  </span>
+                }
+                status={
+                  status?.message ? (
+                    <span
+                      className={
+                        state === "error" ? "text-error-foreground" : "text-muted-foreground"
+                      }
+                    >
+                      {status.message}
+                    </span>
+                  ) : null
+                }
+                control={
+                  <div className="flex items-center gap-1.5">
+                    <Switch
+                      checked={connector.enabled}
+                      disabled={togglingId !== null}
+                      aria-label={`${connector.enabled ? "停用" : "启用"} ${connector.name}`}
+                      title={connector.enabled ? "停用连接器" : "启用连接器"}
+                      onCheckedChange={(enabled) => void toggleConnector(connector, enabled)}
+                    />
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`编辑 ${connector.name}`}
+                      title="编辑"
+                      className="text-muted-foreground hover:text-foreground"
+                      onClick={() => openEdit(connector)}
+                    >
+                      <Pencil className="size-3.5" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
+                      aria-label={`删除 ${connector.name}`}
+                      title="删除"
+                      className="text-muted-foreground hover:text-error-foreground"
+                      onClick={() => setDeleting(connector)}
+                    >
+                      <Trash2 className="size-3.5" />
+                    </Button>
                   </div>
-                </div>
-                <Switch
-                  checked={connector.enabled}
-                  disabled={togglingId !== null}
-                  aria-label={`${connector.enabled ? "停用" : "启用"} ${connector.name}`}
-                  title={connector.enabled ? "停用连接器" : "启用连接器"}
-                  onCheckedChange={(enabled) => void toggleConnector(connector, enabled)}
-                />
-                <Badge
-                  variant={state === "error" ? "destructive" : "secondary"}
-                  className="h-5 px-1.5 text-[10px] font-normal"
-                  title={status?.message}
-                >
-                  {statusLabels[state]}
-                </Badge>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`编辑 ${connector.name}`}
-                  title="编辑"
-                  className="text-muted-foreground hover:text-foreground"
-                  onClick={() => openEdit(connector)}
-                >
-                  <Pencil className="h-3.5 w-3.5" />
-                </Button>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`删除 ${connector.name}`}
-                  title="删除"
-                  className="text-muted-foreground hover:text-error-foreground"
-                  onClick={() => setDeleting(connector)}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-              {status?.message && (
-                <div className={`mt-2 text-xs ${state === "error" ? "text-error-foreground" : "text-muted-foreground"}`}>
-                  {status.message}
-                </div>
-              )}
-            </div>
-          );
-        })}
-      </div>
+                }
+              />
+            );
+          })
+        )}
+      </SettingsSection>
 
       <FormDialog
         open={editing !== null}
         onClose={() => !saving && setEditing(null)}
-        title={settings.connectors.some((connector) => connector.id === editing?.id) ? "编辑连接器" : "添加连接器"}
+        title={
+          settings.connectors.some((connector) => connector.id === editing?.id)
+            ? "编辑连接器"
+            : "添加连接器"
+        }
       >
         {editing && (
           <>
-            <LabeledField label="启用">
-              <div className="flex min-h-9 items-center justify-between gap-3 rounded-lg border border-input bg-transparent px-3 py-1.5 dark:bg-input/30">
-                <span className="text-sm font-normal text-foreground">保存后建立平台长连接</span>
+            <div className="divide-y divide-border/60 rounded-xl border border-border/75 bg-muted/20">
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">启用连接</div>
+                  <div className="text-xs text-muted-foreground">保存后自动建立平台长连接</div>
+                </div>
                 <Switch
                   checked={editing.enabled}
+                  aria-label="启用"
                   onCheckedChange={(enabled) => setEditing({ ...editing, enabled })}
                 />
               </div>
-            </LabeledField>
-            <LabeledField label="预发环境">
-              <div className="flex min-h-9 items-center justify-between gap-3 rounded-lg border border-input bg-transparent px-3 py-1.5 dark:bg-input/30">
-                <span className="min-w-0 text-sm font-normal text-foreground">
-                  {editing.preRelease ? "预发环境" : "线上环境"}
-                  <span className="ml-2 text-xs text-muted-foreground">按访问域名自动判断，可手动调整</span>
-                </span>
+              <div className="flex items-center justify-between gap-3 px-3.5 py-2.5">
+                <div className="min-w-0">
+                  <div className="text-sm font-medium text-foreground">
+                    {editing.preRelease ? "预发环境" : "线上环境"}
+                  </div>
+                  <div className="text-xs text-muted-foreground">
+                    按访问域名自动判断，可手动调整
+                  </div>
+                </div>
                 <Switch
                   checked={editing.preRelease === true}
                   aria-label="预发环境"
                   onCheckedChange={(preRelease) => setEditing({ ...editing, preRelease })}
                 />
               </div>
-            </LabeledField>
-            <LabeledField label="平台">
-              <Select
-                value={editing.platform}
-                onValueChange={(platform) => {
-                  const nextPlatform = platform as ConnectorPlatform;
-                  setEditing({
-                    ...editing,
-                    platform: nextPlatform,
-                    projectId: nextPlatform === "qq" ? "" : (editing.projectId || projects[0]?.id || ""),
-                  });
-                }}
-              >
-                <SelectTrigger className="w-full" aria-label="平台"><SelectValue /></SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="qq">QQ</SelectItem>
-                  <SelectItem value="feishu">飞书</SelectItem>
-                </SelectContent>
-              </Select>
-            </LabeledField>
-            <LabeledField label="名称">
-              <Input
-                value={editing.name}
-                onChange={(event) => setEditing({ ...editing, name: event.target.value })}
-                placeholder={editing.platform === "qq" ? "例如 QQ 助手" : "例如 飞书研发助手"}
-              />
-            </LabeledField>
-            <LabeledField label="App ID（AK）">
-              <Input
-                value={editing.appId}
-                onChange={(event) => setEditing({ ...editing, appId: event.target.value })}
-                autoComplete="off"
-              />
-            </LabeledField>
-            <LabeledField label="App Secret（AS）">
-              <Input
-                type="password"
-                value={editing.appSecret}
-                onChange={(event) => setEditing({ ...editing, appSecret: event.target.value })}
-                autoComplete="new-password"
-              />
-            </LabeledField>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <LabeledField label="平台">
+                <Select
+                  value={editing.platform}
+                  onValueChange={(platform) => {
+                    const nextPlatform = platform as ConnectorPlatform;
+                    setEditing({
+                      ...editing,
+                      platform: nextPlatform,
+                      projectId:
+                        nextPlatform === "qq" ? "" : (editing.projectId || projects[0]?.id || ""),
+                    });
+                  }}
+                >
+                  <SelectTrigger className="w-full" aria-label="平台">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="qq">QQ</SelectItem>
+                    <SelectItem value="feishu">飞书</SelectItem>
+                  </SelectContent>
+                </Select>
+              </LabeledField>
+              <LabeledField label="名称">
+                <Input
+                  value={editing.name}
+                  onChange={(event) => setEditing({ ...editing, name: event.target.value })}
+                  placeholder={editing.platform === "qq" ? "例如 QQ 助手" : "例如 飞书研发助手"}
+                />
+              </LabeledField>
+              <LabeledField label="App ID（AK）">
+                <Input
+                  className="font-mono text-xs"
+                  value={editing.appId}
+                  onChange={(event) => setEditing({ ...editing, appId: event.target.value })}
+                  autoComplete="off"
+                />
+              </LabeledField>
+              <LabeledField label="App Secret（AS）">
+                <Input
+                  type="password"
+                  className="font-mono text-xs"
+                  value={editing.appSecret}
+                  onChange={(event) => setEditing({ ...editing, appSecret: event.target.value })}
+                  autoComplete="new-password"
+                />
+              </LabeledField>
+            </div>
+
             {editing.platform === "qq" ? (
-              <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs leading-5 text-muted-foreground">
-                QQ 连接器直连<strong className="font-medium text-foreground">个人助手</strong>，无需绑定工作区。每位私聊用户和每个 QQ 群会自动创建独立对话线程与记忆，所有用户均可在「QQ 会话」标签页查看。
-              </div>
+              <SettingsNotice tone="info">
+                QQ 连接器直连<strong className="font-medium text-foreground">个人助手</strong>
+                ，无需绑定工作区。每位私聊用户和每个 QQ 群会自动创建独立对话线程与记忆，所有用户均可在「QQ
+                会话」标签页查看。
+              </SettingsNotice>
             ) : (
               <LabeledField label="工作区">
                 <Select
                   value={editing.projectId ?? ""}
                   onValueChange={(projectId) => setEditing({ ...editing, projectId })}
                 >
-                  <SelectTrigger className="w-full" aria-label="工作区"><SelectValue placeholder="选择工作区" /></SelectTrigger>
+                  <SelectTrigger className="w-full" aria-label="工作区">
+                    <SelectValue placeholder="选择工作区" />
+                  </SelectTrigger>
                   <SelectContent>
-                    {projects.map((project) => <SelectItem key={project.id} value={project.id}>{project.name}</SelectItem>)}
+                    {projects.map((project) => (
+                      <SelectItem key={project.id} value={project.id}>
+                        {project.name}
+                      </SelectItem>
+                    ))}
                   </SelectContent>
                 </Select>
               </LabeledField>
             )}
+
             <LabeledField label="模型">
               <Select
                 value={modelValue(editing.model)}
-                onValueChange={(value) => setEditing({ ...editing, model: modelFromValue(value, editing.model) })}
+                onValueChange={(value) =>
+                  setEditing({ ...editing, model: modelFromValue(value, editing.model) })
+                }
               >
-                <SelectTrigger className="w-full" aria-label="模型"><SelectValue placeholder="选择服务模型" /></SelectTrigger>
+                <SelectTrigger className="w-full" aria-label="模型">
+                  <SelectValue placeholder="选择服务模型" />
+                </SelectTrigger>
                 <SelectContent>
                   {models.map((model) => (
-                    <SelectItem key={modelValue(model.ref)} value={modelValue(model.ref)}>{model.label}</SelectItem>
+                    <SelectItem key={modelValue(model.ref)} value={modelValue(model.ref)}>
+                      {model.label}
+                    </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
             </LabeledField>
+
             <LabeledField label="允许的用户 ID（可选，每行一个）">
               <Textarea
                 rows={4}
-                className="mono"
+                className="font-mono text-xs"
                 value={allowedUsers}
                 onChange={(event) => setAllowedUsers(event.target.value)}
                 placeholder="留空表示允许所有平台用户"
               />
             </LabeledField>
-            {error && <div className="mb-2 text-xs text-error-foreground" aria-live="polite">{error}</div>}
-            <div className="flex justify-end gap-2">
-              <Button variant="outline" disabled={saving} onClick={() => setEditing(null)}>取消</Button>
-              <Button disabled={saving} onClick={submit}>{saving ? "保存中" : "保存"}</Button>
-            </div>
+
+            <SettingsDialogFooter
+              status={error ? <span className="text-error-foreground">{error}</span> : null}
+            >
+              <Button variant="outline" size="sm" disabled={saving} onClick={() => setEditing(null)}>
+                取消
+              </Button>
+              <Button size="sm" disabled={saving} onClick={submit}>
+                {saving ? "保存中" : "保存"}
+              </Button>
+            </SettingsDialogFooter>
           </>
         )}
       </FormDialog>
@@ -390,10 +512,14 @@ export function ConnectorsSettings() {
         confirmLabel="删除"
         destructive
         onConfirm={() => {
-          if (deleting) void saveConnectors(settings.connectors.filter((connector) => connector.id !== deleting.id));
+          if (deleting) {
+            void saveConnectors(
+              settings.connectors.filter((connector) => connector.id !== deleting.id),
+            );
+          }
           setDeleting(null);
         }}
       />
-    </div>
+    </SettingsPageContainer>
   );
 }
