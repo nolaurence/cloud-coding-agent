@@ -169,14 +169,14 @@ export function SideChatPane({
 
         <div
           ref={composerOverlayRef}
-          className="pointer-events-none absolute inset-x-0 bottom-0 z-20 pt-2"
+          className="pointer-events-none absolute bottom-0 left-0 right-0 z-20 pt-2 md:right-[var(--app-scrollbar-width)]"
         >
           <div
             aria-hidden="true"
             className="absolute inset-0 bg-background [mask-image:linear-gradient(to_bottom,transparent_0,black_28px)]"
           />
-          <div className="relative px-2.5 pb-2.5">
-            <div className="pointer-events-auto">
+          <div className="relative px-3 pb-2.5 sm:px-4">
+            <div className="chat-content-lane pointer-events-auto">
               <Composer
                 draftKey={draftKey}
                 threadId={threadId ?? undefined}

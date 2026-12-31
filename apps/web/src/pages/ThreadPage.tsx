@@ -573,8 +573,8 @@ export function ThreadPage() {
                 aria-hidden="true"
                 className="absolute inset-0 bg-background [mask-image:linear-gradient(to_bottom,transparent_0,black_36px)]"
               />
-              <div className="relative mx-auto w-full max-w-[var(--chat-content-max-width)] px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
-                <div className="pointer-events-auto">
+              <div className="relative px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
+                <div className="chat-content-lane pointer-events-auto">
                   <div className={viewingSubagentId ? "hidden" : undefined}>
                     <Composer
                       key={threadId}

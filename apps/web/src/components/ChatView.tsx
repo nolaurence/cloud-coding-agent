@@ -844,15 +844,17 @@ export function ChatView({
               className="h-full min-h-0 overflow-y-auto overflow-x-hidden overscroll-y-contain md:[scrollbar-gutter:stable]"
             >
               <div
-                className="chat-content-lane flex min-h-full flex-col px-3 pt-5 sm:px-4 sm:pt-6"
+                className="min-h-full px-3 pt-5 sm:px-4 sm:pt-6"
                 style={{ paddingBottom: Math.max(48, bottomInset + 40) }}
               >
-                <SubagentDetail
-                  subagent={selectedSubagent}
-                  allSubagents={state.subagents}
-                  onOpenSubagent={openSubagent}
-                  onBack={leaveSubagent}
-                />
+                <div className="chat-content-lane flex min-h-full flex-col">
+                  <SubagentDetail
+                    subagent={selectedSubagent}
+                    allSubagents={state.subagents}
+                    onOpenSubagent={openSubagent}
+                    onBack={leaveSubagent}
+                  />
+                </div>
               </div>
             </div>
           ) : isEmpty ? (

@@ -267,8 +267,9 @@ export function NewChatPage() {
           </Button>
         </header>
       )}
-      <div className="min-h-0 flex-1 overflow-y-auto">
-        <div className="mx-auto flex min-h-full w-full max-w-[var(--chat-content-max-width)] flex-col justify-center px-3.5 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-10">
+      <div className="min-h-0 flex-1 overflow-y-auto md:[scrollbar-gutter:stable]">
+        <div className="flex min-h-full w-full flex-col justify-center px-3 py-6 pb-[max(2rem,env(safe-area-inset-bottom))] sm:px-4 sm:py-10">
+          <div className="chat-content-lane">
           <div className="mb-6 text-center sm:mb-7">
             <BrandLogo className="mx-auto mb-3 h-9 w-9 sm:mb-3.5 sm:h-10 sm:w-10" />
             {orderedProjects.length > 0 && effectiveProjectName ? (
@@ -361,6 +362,7 @@ export function NewChatPage() {
               }
             />
           )}
+          </div>
         </div>
       </div>
     </WorkspaceSplitLayout>
