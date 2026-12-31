@@ -173,6 +173,7 @@ export function SideChatPane({
                 quotes={quotes}
                 onRemoveQuote={(id) => setQuotes((current) => current.filter((item) => item.id !== id))}
                 onClearQuotes={() => setQuotes([])}
+                compactLayout
                 autoFocus
                 placeholder="针对引用内容追问…"
                 footerError={error || undefined}

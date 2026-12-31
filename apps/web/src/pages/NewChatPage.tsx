@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ArrowLeftRight, FolderPlus, Loader2, PanelRightOpen } from "lucide-react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, useSearchParams } from "react-router-dom";
 import {
   DEFAULT_AGENT_RUNTIME,
   DEFAULT_MODEL_PROVIDER_ID,
@@ -27,7 +27,7 @@ import { BrandLogo } from "../components/BrandLogo";
 import { Composer } from "../components/Composer";
 import { ComposerModelPicker } from "../components/ComposerModelPicker";
 import { ComposerPermissionPicker } from "../components/ComposerPermissionPicker";
-import { ComposerRuntimePicker } from "../components/ComposerRuntimePicker";
+import { ComposerContextStrip } from "../components/chat/ComposerContextStrip";
 import { RightPanel } from "../components/RightPanel";
 import { WorkspacePicker } from "../components/WorkspacePicker";
 import { WorkspaceSplitLayout } from "../components/WorkspaceSplitLayout";
@@ -45,9 +45,16 @@ export function NewChatPage() {
   const clearComposerDraft = useApp((s) => s.clearComposerDraft);
   const setComposerDraft = useApp((s) => s.setComposerDraft);
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
+  const initialRuntime: AgentRuntime =
+    searchParams.get("runtime") === "dsh"
+      ? "dsh"
+      : searchParams.get("runtime") === "codex"
+        ? "codex"
+        : DEFAULT_AGENT_RUNTIME;
   const [projectId, setProjectId] = useState<string>("");
   const [model, setModel] = useState<ModelRef | undefined>(undefined);
-  const [runtime, setRuntime] = useState<AgentRuntime>(DEFAULT_AGENT_RUNTIME);
+  const [runtime, setRuntime] = useState<AgentRuntime>(initialRuntime);
   const [agentMode, setAgentMode] = useState<AgentMode>("standard");
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("full");
   const [creating, setCreating] = useState(false);
@@ -99,6 +106,11 @@ export function NewChatPage() {
   /** DSH 只能使用应用侧配置的自定义模型服务，切到 DSH 时自动落到第一个可用模型。 */
   const selectRuntime = (next: AgentRuntime) => {
     setRuntime(next);
+    if (searchParams.get("runtime")) {
+      const nextParams = new URLSearchParams(searchParams);
+      nextParams.delete("runtime");
+      setSearchParams(nextParams, { replace: true });
+    }
     setRuntimeError("");
     if (next !== "dsh") return;
     const current = model ?? settings?.defaultModel;
@@ -313,31 +325,38 @@ export function NewChatPage() {
                 onSend(text, attachments, sentDraftAttachments)
               }
               autoFocus
-              placeholder="描述编码任务，@ 引用文件，/ 使用技能"
+              placeholder="想问什么都可以。@ 引用文件，/ 使用技能"
               footerError={runtimeError || undefined}
               leadingControls={
-                <>
-                  <ComposerRuntimePicker
-                    value={runtime}
-                    onChange={selectRuntime}
-                    disabled={creating}
-                  />
+                permissionMode !== "full" ? (
                   <ComposerPermissionPicker
                     value={permissionMode}
                     onChange={setPermissionMode}
                     runtime={runtime}
                     disabled={creating}
                   />
-                </>
+                ) : undefined
               }
               footerControls={
                 <ComposerModelPicker
                   value={effectiveModel}
                   onChange={selectModel}
                   runtime={runtime}
+                  onRuntimeChange={selectRuntime}
+                  showRuntimeRail
                   disabled={creating}
                   agentMode={agentMode}
                   onAgentModeChange={setAgentMode}
+                  permissionMode={permissionMode}
+                  onPermissionModeChange={setPermissionMode}
+                />
+              }
+              contextStrip={
+                <ComposerContextStrip
+                  projectId={effectiveProjectId}
+                  projectName={effectiveProjectName}
+                  runtime={runtime}
+                  onToggleRuntime={selectRuntime}
                 />
               }
             />

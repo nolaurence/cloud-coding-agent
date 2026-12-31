@@ -1,6 +1,6 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AlertCircle, Archive, ArrowLeft, ArrowLeftRight, FolderGit2, ListChecks, PanelRightOpen, Search, Share2 } from "lucide-react";
-import { useParams } from "react-router-dom";
+import { useNavigate, useParams } from "react-router-dom";
 import { resolveThreadModel, resolveThreadModelProviderId } from "@cca/protocol";
 import type { AgentMode, ModelRef, PermissionMode } from "@cca/protocol";
 import { useApp, useThreadSelector } from "../lib/store";
@@ -21,6 +21,8 @@ import type { ImagePreviewTarget } from "../lib/imagePreview";
 import type { HtmlRenderPreviewTarget } from "../components/HtmlRenderFrame";
 import { ReadAloudBar } from "../components/chat/ReadAloudBar";
 import { ComposerBannerAttachment } from "../components/chat/ComposerPrimitives";
+import { ComposerContextStrip } from "../components/chat/ComposerContextStrip";
+import { ContextUsageIndicator } from "../components/ContextUsageIndicator";
 import { type SideChatLaunchRequest } from "../components/chat/SideChatPane";
 import type { AssistantSelectionPayload } from "../components/chat/AssistantSelectionToolbar";
 
@@ -34,6 +36,7 @@ function readThreadView(threadId: string | undefined): ThreadView {
 
 export function ThreadPage() {
   const { threadId } = useParams<{ threadId: string }>();
+  const navigate = useNavigate();
   const thread = useApp((s) => (threadId ? s.threads.find((t) => t.id === threadId) : undefined));
   const project = useApp((s) =>
     thread?.projectId ? s.projects.find((candidate) => candidate.id === thread.projectId) : undefined,
@@ -639,7 +642,7 @@ export function ThreadPage() {
                           />
                         ) : undefined
                       }
-                      leadingControls={canManageThread ? (
+                      leadingControls={canManageThread && permissionMode !== "full" ? (
                         <ComposerPermissionPicker
                           value={permissionMode}
                           onChange={onPermissionModeChange}
@@ -652,14 +655,44 @@ export function ThreadPage() {
                         <ComposerModelPicker
                           value={effectiveModel}
                           onChange={(ref) => void onModelChange(ref)}
-                          runtime={thread?.runtime}
+                          runtime={thread?.runtime === "dsh" ? "dsh" : "codex"}
+                          runtimeLocked
+                          showRuntimeRail
+                          onSwitchRuntimeNewChat={(nextRuntime) => navigate(`/?runtime=${nextRuntime}`)}
                           disabled={running || switchingMode || switchingPermission}
                           updating={switchingModel}
                           lockedProviderId={modelProviderId}
                           agentMode={agentMode}
                           onAgentModeChange={onAgentModeChange}
+                          permissionMode={permissionMode}
+                          onPermissionModeChange={onPermissionModeChange}
                         />
                       ) : undefined}
+                      contextStrip={
+                        <ComposerContextStrip
+                          projectId={thread?.projectId}
+                          projectName={project?.name}
+                          runtime={thread?.runtime === "dsh" ? "dsh" : "codex"}
+                          onOpenFiles={
+                            canManageThread
+                              ? () => {
+                                  setTabToOpen((previous) => ({
+                                    id: "files",
+                                    requestId: (previous?.requestId ?? 0) + 1,
+                                  }));
+                                  setPanelOpen(true);
+                                }
+                              : undefined
+                          }
+                          onOpenDiff={canManageThread ? openOverviewChanges : undefined}
+                          trailing={
+                            <ContextUsageIndicator
+                              usage={contextUsage ?? null}
+                              interactive={thread?.runtime === "dsh"}
+                            />
+                          }
+                        />
+                      }
                     />
                   </div>
                   {viewingSubagentId && (

@@ -1,11 +1,16 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useMemo, useRef, useState } from "react";
 import {
+  AlertCircle,
   Check,
-  ChevronDown,
-  ChevronRight,
-  RotateCcw,
+  Cpu,
+  Hand,
+  Lock,
+  Plus,
+  Search,
+  ShieldCheck,
+  Sparkles,
 } from "lucide-react";
-import { Popover, Slider } from "radix-ui";
+import { Popover } from "radix-ui";
 import {
   DEFAULT_MODEL_PROVIDER_ID,
   REASONING_EFFORTS,
@@ -13,21 +18,11 @@ import {
   type AgentMode,
   type AgentRuntime,
   type ModelRef,
+  type PermissionMode,
   type ReasoningEffort,
 } from "@cca/protocol";
 import { useApp } from "../lib/store";
-import { Tooltip, TooltipContent, TooltipTrigger } from "./ui/tooltip";
-import {
-  COMPOSER_MODEL_MOTION,
-  modelSectionHeading,
-  pickerTriggerCopy,
-  playRectMorph,
-  playSizeMorph,
-  prefersReducedMotion,
-  reasoningSliderProgress,
-  type MorphRect,
-  type SizeBox,
-} from "../lib/composerModelPicker";
+import { cn } from "../lib/utils";
 import "./composer.css";
 
 const effortLabels: Record<ReasoningEffort, string> = {
@@ -40,487 +35,459 @@ const effortLabels: Record<ReasoningEffort, string> = {
   max: "最高",
 };
 
-function readRect(node: HTMLElement | null): MorphRect | null {
-  if (!node) return null;
-  const rect = node.getBoundingClientRect();
-  return { left: rect.left, top: rect.top, width: rect.width, height: rect.height };
+const permissionOptions: Array<{
+  mode: PermissionMode;
+  label: string;
+  description: string;
+  icon: typeof Hand;
+}> = [
+  { mode: "request", label: "请求批准", description: "关键操作始终询问", icon: Hand },
+  { mode: "auto", label: "帮我批准", description: "仅风险操作询问", icon: ShieldCheck },
+  { mode: "full", label: "完全访问", description: "自动放行所有操作", icon: AlertCircle },
+];
+
+function RuntimeIcon({ runtime, className }: { runtime: AgentRuntime; className?: string }) {
+  if (runtime === "dsh") {
+    return (
+      <span
+        aria-hidden="true"
+        className={cn(
+          "inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-500 text-white shadow-2xs",
+          className,
+        )}
+      >
+        <Sparkles className="size-2.5 stroke-[2.2]" />
+      </span>
+    );
+  }
+  return (
+    <span
+      aria-hidden="true"
+      className={cn(
+        "inline-flex size-4 shrink-0 items-center justify-center rounded-[5px] bg-gradient-to-br from-emerald-500 via-teal-500 to-cyan-500 text-white shadow-2xs",
+        className,
+      )}
+    >
+      <Cpu className="size-2.5 stroke-[2.2]" />
+    </span>
+  );
 }
 
-function readSize(node: HTMLElement | null): SizeBox | null {
-  if (!node) return null;
-  return { width: node.offsetWidth, height: node.offsetHeight };
-}
-
+/**
+ * 对齐 t3code-chinese ProviderModelPicker：
+ * - 极简触发器：[引擎图标] 模型名 推理强度（无多余下拉箭头、无悬浮黑底气泡）
+ * - 多栏弹窗：左栏引擎轨（Codex / DeepSeek Harness）+ 中栏模型搜索与列表 + 右栏推理强度 + 底栏权限与模式
+ */
 export function ComposerModelPicker({
   value,
   onChange,
   runtime = "codex",
+  onRuntimeChange,
+  onSwitchRuntimeNewChat,
+  runtimeLocked = false,
+  showRuntimeRail = false,
   disabled = false,
   updating = false,
   lockedProviderId,
   agentMode = "standard",
   onAgentModeChange,
+  permissionMode,
+  onPermissionModeChange,
   side = "top",
 }: {
   value: ModelRef | undefined;
   onChange: (model: ModelRef) => void;
   runtime?: AgentRuntime;
+  onRuntimeChange?: (runtime: AgentRuntime) => void;
+  /** 已有会话锁定引擎时，提供一键使用目标引擎新建会话的入口。 */
+  onSwitchRuntimeNewChat?: (runtime: AgentRuntime) => void;
+  runtimeLocked?: boolean;
+  showRuntimeRail?: boolean;
   disabled?: boolean;
   updating?: boolean;
   lockedProviderId?: string;
   agentMode?: AgentMode;
   onAgentModeChange?: (mode: AgentMode) => boolean | void | Promise<boolean | void>;
+  permissionMode?: PermissionMode;
+  onPermissionModeChange?: (mode: PermissionMode) => void | Promise<void>;
   side?: "top" | "bottom";
 }) {
   const models = useApp((state) => state.models);
   const settings = useApp((state) => state.settings);
   const refreshModels = useApp((state) => state.refreshModels);
   const [open, setOpen] = useState(false);
-  const [tooltipOpen, setTooltipOpen] = useState(false);
-  const [showModels, setShowModels] = useState(false);
-  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
-  const [sizeLock, setSizeLock] = useState<SizeBox | null>(null);
-  const triggerRef = useRef<HTMLButtonElement>(null);
-  const morphRef = useRef<HTMLDivElement>(null);
-  const reasoningViewRef = useRef<HTMLDivElement>(null);
-  const modelsViewRef = useRef<HTMLDivElement>(null);
-  const modelChoiceRef = useRef<HTMLButtonElement>(null);
-  const pendingFromRef = useRef<MorphRect | null>(null);
-  const morphKindRef = useRef<"open" | "view" | null>(null);
-  const closingRef = useRef(false);
-  const suppressTooltipRef = useRef(false);
-  const closeGenerationRef = useRef(0);
-  const activeAnimationRef = useRef<Animation | null>(null);
+  const [query, setQuery] = useState("");
+  const searchRef = useRef<HTMLInputElement>(null);
 
-  const isProviderCompatible = (providerId: string) => {
-    if (runtime !== "dsh") return true;
+  const isProviderCompatible = (providerId: string, targetRuntime: AgentRuntime) => {
+    if (targetRuntime !== "dsh") return true;
     if (providerId === DEFAULT_MODEL_PROVIDER_ID) return false;
     const provider = settings?.providers.find((candidate) => candidate.id === providerId);
     return Boolean(provider && provider.type !== "azure");
   };
 
-  const availableModels = models.filter((model) => isProviderCompatible(model.ref.providerId));
+  const availableModels = useMemo(
+    () => models.filter((model) => isProviderCompatible(model.ref.providerId, runtime)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [models, runtime, settings?.providers],
+  );
+
   const defaultModel = settings?.defaultModel;
   const fallbackDefault =
     defaultModel &&
-    isProviderCompatible(defaultModel.providerId) &&
+    isProviderCompatible(defaultModel.providerId, runtime) &&
     (lockedProviderId === undefined || defaultModel.providerId === lockedProviderId)
       ? defaultModel
       : undefined;
-  const current = value && isProviderCompatible(value.providerId) ? value : fallbackDefault;
+  const current =
+    value && isProviderCompatible(value.providerId, runtime) ? value : fallbackDefault;
   const option = availableModels.find(
-    (model) => model.ref.providerId === current?.providerId && model.ref.modelId === current?.modelId,
+    (model) =>
+      model.ref.providerId === current?.providerId && model.ref.modelId === current?.modelId,
   );
+
   const modelName = (model: ModelRef) =>
     settings?.providers
-      .find((provider) => provider.id === model.providerId)?.models
-      .find((entry) => entry.id === model.modelId)?.name ?? model.modelId;
+      .find((provider) => provider.id === model.providerId)
+      ?.models.find((entry) => entry.id === model.modelId)?.name ?? model.modelId;
+
   const modelLabel = current
     ? modelName(current)
     : runtime === "dsh" && availableModels.length === 0
-      ? "未配置模型"
-      : "默认模型";
-  const efforts = REASONING_EFFORTS.filter((effort) => option?.supportedReasoningEfforts?.includes(effort));
-  const selectedEffort = current?.reasoningEffort && efforts.includes(current.reasoningEffort)
-    ? current.reasoningEffort
-    : undefined;
-  const choices: Array<ReasoningEffort | undefined> = [undefined, ...efforts];
-  const effortIndex = Math.max(0, choices.indexOf(selectedEffort));
-  const displayedIndex = previewIndex ?? effortIndex;
-  const displayedEffort = choices[displayedIndex];
-  const effortLabel = displayedEffort ? effortLabels[displayedEffort] : "默认";
-  const groups = [...new Set(availableModels.map((model) => model.ref.providerId))];
+      ? "需配置自定义模型"
+      : "选择模型";
+
+  const supportedEfforts: ReasoningEffort[] = option?.supportedReasoningEfforts?.length
+    ? option.supportedReasoningEfforts
+    : [...REASONING_EFFORTS];
+  const currentEffort =
+    current?.reasoningEffort ?? option?.defaultReasoningEffort ?? supportedEfforts[0] ?? "medium";
+  const showEffort = Boolean(current) && supportedEfforts.length > 1;
+  const effortText = showEffort ? effortLabels[currentEffort] : "";
   const controlsDisabled = disabled || updating;
-  const triggerCopy = pickerTriggerCopy({
-    open,
-    showModels,
-    modelLabel,
-    effortLabel: agentMode === "ultra" ? "Ultra" : effortLabel,
-  });
+  const displayRuntimeRail = showRuntimeRail || Boolean(onRuntimeChange) || Boolean(onSwitchRuntimeNewChat);
 
-  const cancelMorph = () => {
-    activeAnimationRef.current?.cancel();
-    activeAnimationRef.current = null;
-    const element = morphRef.current;
-    if (!element) return;
-    element.style.width = "";
-    element.style.height = "";
-    element.style.transform = "";
-    element.style.opacity = "";
+  const providerTitle = (providerId: string) => {
+    if (providerId === DEFAULT_MODEL_PROVIDER_ID) return "Codex 内置模型";
+    return settings?.providers.find((provider) => provider.id === providerId)?.name ?? providerId;
   };
 
-  const playMorphFrom = (from: MorphRect, duration: number, easing: string, opacityFrom = 1) => {
-    const element = morphRef.current;
-    const to = readRect(element);
-    if (!element || !to) return null;
-    cancelMorph();
-    if (prefersReducedMotion()) return null;
-    const animation = playRectMorph(element, from, to, { duration, easing, opacityFrom, opacityTo: 1 });
-    activeAnimationRef.current = animation;
-    return animation;
-  };
-
-  const closeWithMorph = async () => {
-    if (!open || closingRef.current) return;
-    closingRef.current = true;
-    suppressTooltipRef.current = true;
-    setTooltipOpen(false);
-    const generation = closeGenerationRef.current + 1;
-    closeGenerationRef.current = generation;
-    const element = morphRef.current;
-    const trigger = readRect(triggerRef.current);
-    const layout = readRect(element);
-    if (element && trigger && layout && !prefersReducedMotion()) {
-      cancelMorph();
-      const animation = playRectMorph(element, layout, trigger, {
-        duration: COMPOSER_MODEL_MOTION.closeMs,
-        easing: COMPOSER_MODEL_MOTION.closeEasing,
-        opacityFrom: 1,
-        opacityTo: 0.92,
-        persist: true,
-      });
-      activeAnimationRef.current = animation;
-      try {
-        await animation?.finished;
-      } catch {
-        // cancelled by a newer animation
-      }
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredModels = useMemo(() => {
+    const list = availableModels.filter((candidate) => {
+      if (lockedProviderId && candidate.ref.providerId !== lockedProviderId) return false;
+      if (!normalizedQuery) return true;
+      const pName = providerTitle(candidate.ref.providerId);
+      return (
+        candidate.label.toLowerCase().includes(normalizedQuery) ||
+        candidate.ref.modelId.toLowerCase().includes(normalizedQuery) ||
+        pName.toLowerCase().includes(normalizedQuery)
+      );
+    });
+    const groups = new Map<string, { name: string; items: typeof list }>();
+    for (const item of list) {
+      const existing = groups.get(item.ref.providerId);
+      if (existing) existing.items.push(item);
+      else groups.set(item.ref.providerId, { name: providerTitle(item.ref.providerId), items: [item] });
     }
-    if (closeGenerationRef.current !== generation) return;
-    setOpen(false);
-    setShowModels(false);
-    setSizeLock(null);
-    closingRef.current = false;
-  };
+    return [...groups.values()];
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [availableModels, lockedProviderId, normalizedQuery, settings?.providers]);
 
-  const captureViewSize = () => {
-    cancelMorph();
-    const size = readSize(morphRef.current);
-    pendingFromRef.current = size ? { left: 0, top: 0, ...size } : null;
-    morphKindRef.current = "view";
-    setSizeLock(size);
-  };
-
-  const returnToReasoning = () => {
-    captureViewSize();
-    setShowModels(false);
-    requestAnimationFrame(() => modelChoiceRef.current?.focus());
-  };
-
-  const openModels = () => {
-    captureViewSize();
-    setShowModels(true);
-  };
-
-  useEffect(() => {
-    if (!open || !showModels) return;
-    const selected =
-      morphRef.current?.querySelector<HTMLButtonElement>(".composer-model-option.is-selected:not(:disabled)") ??
-      morphRef.current?.querySelector<HTMLButtonElement>(".composer-model-option:not(:disabled)");
-    selected?.focus({ preventScroll: true });
-  }, [open, showModels]);
-
-  useEffect(() => {
-    if (models.length === 0) void refreshModels();
-  }, [models.length, refreshModels]);
-
-  useEffect(() => {
-    if (disabled) {
-      cancelMorph();
-      setOpen(false);
-      setShowModels(false);
-      setSizeLock(null);
+  const handleOpenChange = (next: boolean) => {
+    if (next && controlsDisabled) return;
+    setOpen(next);
+    if (next) {
+      setQuery("");
+      void refreshModels();
+      window.requestAnimationFrame(() => searchRef.current?.focus());
     }
-  }, [disabled]);
-
-  useEffect(() => {
-    if (!updating) setPreviewIndex(null);
-  }, [effortIndex, current?.providerId, current?.modelId, open, updating]);
-
-  useLayoutEffect(() => {
-    if (!open) return;
-    const from = pendingFromRef.current;
-    const kind = morphKindRef.current;
-    pendingFromRef.current = null;
-    morphKindRef.current = null;
-    if (!from) return;
-    if (kind === "open") {
-      playMorphFrom(from, COMPOSER_MODEL_MOTION.openMs, COMPOSER_MODEL_MOTION.openEasing, 0.88);
-      return;
-    }
-    if (kind === "view") {
-      const element = morphRef.current;
-      const incoming = (showModels ? modelsViewRef : reasoningViewRef).current;
-      const to = readSize(incoming);
-      const releaseLock = () => {
-        const morph = morphRef.current;
-        if (morph) {
-          morph.style.width = "";
-          morph.style.height = "";
-        }
-        setSizeLock(null);
-      };
-      if (!element || !to) {
-        releaseLock();
-        return;
-      }
-      if (prefersReducedMotion()) {
-        releaseLock();
-        return;
-      }
-      activeAnimationRef.current = playSizeMorph(element, from, to, {
-        duration: COMPOSER_MODEL_MOTION.viewMs,
-        easing: COMPOSER_MODEL_MOTION.viewEasing,
-        onFinished: releaseLock,
-      });
-    }
-  }, [open, showModels]);
-
-  const select = async (model: ModelRef) => {
-    if (agentMode === "ultra" && onAgentModeChange) {
-      const changed = await onAgentModeChange("standard");
-      if (changed === false) return;
-    }
-    onChange(normalizeModelRefReasoning(model, availableModels));
   };
+
+  const selectModelOption = (target: (typeof availableModels)[number]) => {
+    const normalized = normalizeModelRefReasoning(
+      {
+        providerId: target.ref.providerId,
+        modelId: target.ref.modelId,
+        reasoningEffort: currentEffort,
+      },
+      availableModels,
+    );
+    onChange(normalized);
+  };
+
+  const selectEffort = (effort: ReasoningEffort) => {
+    if (!current) return;
+    onChange({
+      providerId: current.providerId,
+      modelId: current.modelId,
+      reasoningEffort: effort,
+    });
+  };
+
+  const hasFooter = Boolean(onPermissionModeChange || onAgentModeChange);
 
   return (
-    <Popover.Root
-      open={open}
-      onOpenChange={(next) => {
-        if (controlsDisabled) return;
-        if (next) {
-          suppressTooltipRef.current = true;
-          setTooltipOpen(false);
-          pendingFromRef.current = readRect(triggerRef.current);
-          morphKindRef.current = "open";
-          closingRef.current = false;
-          closeGenerationRef.current += 1;
-          setShowModels(false);
-          setOpen(true);
-          return;
-        }
-        void closeWithMorph();
-      }}
-    >
-      <Tooltip
-        delayDuration={200}
-        open={!open && !controlsDisabled && tooltipOpen}
-        onOpenChange={(next) => {
-          if (!next) {
-            setTooltipOpen(false);
-            return;
-          }
-          if (!suppressTooltipRef.current && !open && !controlsDisabled) {
-            setTooltipOpen(true);
-          }
-        }}
-      >
-        <TooltipTrigger asChild>
-          <Popover.Trigger asChild>
-            <button
-              ref={triggerRef}
-              type="button"
-              className={`composer-model-trigger${triggerCopy.muted ? " is-prompt" : ""}`}
-              aria-label="选择模型与推理强度"
-              disabled={controlsDisabled}
-              onPointerEnter={() => {
-                suppressTooltipRef.current = false;
-              }}
-              onPointerLeave={() => {
-                setTooltipOpen(false);
-              }}
-              onBlur={() => {
-                suppressTooltipRef.current = false;
-                setTooltipOpen(false);
-              }}
-            >
-              <span className="composer-model-name">{triggerCopy.name}</span>
-              {triggerCopy.effort && (
-                <span className="composer-model-effort">{triggerCopy.effort}</span>
-              )}
-              <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-            </button>
-          </Popover.Trigger>
-        </TooltipTrigger>
-        <TooltipContent
-          side="top"
-          align="center"
-          sideOffset={8}
-          showArrow={false}
-          className="composer-model-tooltip rounded-lg px-3 py-1.5 text-[12px] leading-4 shadow-lg"
+    <Popover.Root open={open} onOpenChange={handleOpenChange}>
+      <Popover.Trigger asChild>
+        <button
+          type="button"
+          className="composer-model-trigger"
+          aria-label={`模型：${modelLabel}${effortText ? `，推理强度 ${effortText}` : ""}`}
+          title={`${runtime === "dsh" ? "DeepSeek Harness" : "Codex"} · ${modelLabel}${effortText ? ` · ${effortText}` : ""}`}
+          disabled={controlsDisabled}
         >
-          选择推理强度
-        </TooltipContent>
-      </Tooltip>
+          <RuntimeIcon runtime={runtime} />
+          <span className="composer-model-name text-foreground">{modelLabel}</span>
+          {effortText && <span className="composer-model-effort">{effortText}</span>}
+        </button>
+      </Popover.Trigger>
+
       <Popover.Portal>
         <Popover.Content
-          className={`composer-popover composer-model-panel${showModels ? " is-models" : ""}`}
+          className="composer-popover w-[min(34rem,calc(100vw-24px))] overflow-hidden p-0"
           side={side}
           align="end"
-          sideOffset={8}
+          sideOffset={10}
           collisionPadding={12}
-          updatePositionStrategy="always"
-          aria-label="模型与推理强度"
-          onCloseAutoFocus={() => {
-            suppressTooltipRef.current = true;
-            setTooltipOpen(false);
-          }}
-          onEscapeKeyDown={(event) => {
-            if (showModels) {
-              event.preventDefault();
-              returnToReasoning();
-            }
-          }}
+          aria-label="选择引擎、模型与推理强度"
         >
-          <div
-            ref={morphRef}
-            className={`composer-model-morph${showModels ? " is-models" : ""}`}
-            style={sizeLock ? { width: sizeLock.width, height: sizeLock.height } : undefined}
-          >
-            <div
-              ref={reasoningViewRef}
-              className={`composer-panel-view composer-reasoning-view${showModels ? " is-hidden" : " is-active"}`}
-              aria-hidden={showModels}
-              {...(showModels ? { inert: true } : {})}
-            >
-              <div className="composer-reasoning-heading">
-                <strong key={effortLabel} aria-live="polite">{agentMode === "ultra" ? "Ultra" : effortLabel}</strong>
-                <button
-                  type="button"
-                  aria-label="重置为默认"
-                  title="重置为默认"
-                  disabled={controlsDisabled || !current}
-                  onClick={() => {
-                    const canUseDefault = defaultModel &&
-                      isProviderCompatible(defaultModel.providerId) &&
-                      (lockedProviderId === undefined || defaultModel.providerId === lockedProviderId) &&
-                      availableModels.some((model) =>
-                        model.ref.providerId === defaultModel.providerId &&
-                        model.ref.modelId === defaultModel.modelId,
-                      );
-                    if (canUseDefault) void select(defaultModel);
-                    else if (current) void select({ providerId: current.providerId, modelId: current.modelId });
-                  }}
-                >
-                  <RotateCcw className="size-3.5" aria-hidden="true" />
-                </button>
-              </div>
-              <button
-                ref={modelChoiceRef}
-                type="button"
-                className="composer-model-choice"
-                aria-label="选择模型"
-                disabled={controlsDisabled}
-                onClick={openModels}
-              >
-                <span>{modelLabel}</span>
-                <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-              </button>
-              {efforts.length > 0 ? (
-                <Slider.Root
-                  className="composer-reasoning-range"
-                  min={0}
-                  max={efforts.length}
-                  step={1}
-                  value={[displayedIndex]}
-                  disabled={controlsDisabled || !current}
-                  style={{
-                    ["--reasoning-progress" as string]: String(
-                      reasoningSliderProgress(displayedIndex, efforts.length),
-                    ),
-                  }}
-                  onValueChange={([index]) => setPreviewIndex(index ?? 0)}
-                  onValueCommit={([index]) => {
-                    if (current) void select({ ...current, reasoningEffort: choices[index ?? 0] });
-                  }}
-                >
-                  <Slider.Track className="composer-reasoning-track">
-                    <span className="composer-reasoning-fill" aria-hidden="true" />
-                    <span className="composer-reasoning-marks" aria-hidden="true">
-                      {choices.map((effort) => <span key={effort ?? "default"} />)}
-                    </span>
-                  </Slider.Track>
-                  <Slider.Thumb className="composer-reasoning-thumb" aria-label="推理强度" aria-valuetext={effortLabel} />
-                </Slider.Root>
-              ) : <p className="composer-model-empty">此模型使用默认推理设置</p>}
-            </div>
-
-            <div
-              ref={modelsViewRef}
-              className={`composer-panel-view composer-models-view${showModels ? " is-active" : " is-hidden"}`}
-              aria-hidden={!showModels}
-              {...(!showModels ? { inert: true } : {})}
-            >
-              <div className="composer-model-list-header">选择模型</div>
-              <div
-                className="composer-model-list"
-                role="group"
-                aria-label="模型列表"
-                onKeyDown={(event) => {
-                  if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
-                  event.preventDefault();
-                  const buttons = Array.from(
-                    event.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)"),
-                  );
-                  const index = buttons.indexOf(document.activeElement as HTMLButtonElement);
-                  const next = event.key === "Home"
-                    ? 0
-                    : event.key === "End"
-                      ? buttons.length - 1
-                      : (index + (event.key === "ArrowDown" ? 1 : -1) + buttons.length) % buttons.length;
-                  buttons[next]?.focus();
-                }}
-              >
-                {groups.map((providerId, groupIndex) => {
-                  const providerName = settings?.providers.find((provider) => provider.id === providerId)?.name ?? providerId;
-                  const isDefaultGroup = defaultModel
-                    ? providerId === defaultModel.providerId
-                    : groupIndex === 0;
-                  const heading = modelSectionHeading(providerName, isDefaultGroup);
-                  const groupModels = availableModels.filter((model) => model.ref.providerId === providerId);
+          <div className="flex max-h-[22rem] min-h-[16rem] max-sm:max-h-[70dvh] max-sm:flex-col">
+            {/* 左栏：执行引擎轨（Codex / DeepSeek Harness） */}
+            {displayRuntimeRail && (
+              <div className="flex w-[8.75rem] shrink-0 flex-col gap-1 border-r border-border/70 bg-muted/35 p-2 max-sm:w-full max-sm:flex-row max-sm:border-b max-sm:border-r-0">
+                <div className="px-1.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground max-sm:hidden">
+                  执行引擎
+                </div>
+                {(
+                  [
+                    { id: "codex" as const, name: "Codex", sub: "OpenAI Codex" },
+                    { id: "dsh" as const, name: "Harness", sub: "DeepSeek DSH" },
+                  ] as const
+                ).map((item) => {
+                  const active = runtime === item.id;
+                  const canSwitchDirect = Boolean(onRuntimeChange) && !runtimeLocked;
+                  const canNewChatSwitch = !active && runtimeLocked && Boolean(onSwitchRuntimeNewChat);
                   return (
-                    <div key={providerId} role="group" aria-label={providerName}>
-                      <div className="composer-model-section">
-                        <div className="composer-model-section-title">{heading.title}</div>
-                        {heading.subtitle && (
-                          <div className="composer-model-section-sub">{heading.subtitle}</div>
-                        )}
+                    <button
+                      key={item.id}
+                      type="button"
+                      disabled={controlsDisabled || (!canSwitchDirect && !canNewChatSwitch && !active)}
+                      onClick={() => {
+                        if (active) return;
+                        if (canSwitchDirect) {
+                          onRuntimeChange?.(item.id);
+                        } else if (canNewChatSwitch) {
+                          setOpen(false);
+                          onSwitchRuntimeNewChat?.(item.id);
+                        }
+                      }}
+                      title={
+                        active
+                          ? `当前引擎：${item.sub}`
+                          : canSwitchDirect
+                            ? `切换到 ${item.sub}`
+                            : canNewChatSwitch
+                              ? `会话已锁定引擎；点击用 ${item.sub} 新建会话`
+                              : "当前会话创建后不可切换引擎"
+                      }
+                      className={cn(
+                        "flex min-w-0 items-center gap-2 rounded-lg px-2 py-2 text-left transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring max-sm:flex-1",
+                        active
+                          ? "bg-background text-foreground shadow-2xs ring-1 ring-border/70"
+                          : "text-muted-foreground hover:bg-accent/70 hover:text-foreground",
+                        !active && !canSwitchDirect && !canNewChatSwitch && "opacity-50",
+                      )}
+                    >
+                      <RuntimeIcon runtime={item.id} />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-xs font-medium leading-4">
+                          {item.name}
+                        </span>
+                        <span className="block truncate text-[10px] leading-3.5 text-muted-foreground">
+                          {canNewChatSwitch ? "新建并切换" : item.sub}
+                        </span>
+                      </span>
+                      {!active && runtimeLocked && (
+                        canNewChatSwitch ? (
+                          <Plus className="size-3 shrink-0 text-muted-foreground" />
+                        ) : (
+                          <Lock className="size-3 shrink-0 text-muted-foreground/70" />
+                        )
+                      )}
+                    </button>
+                  );
+                })}
+                {runtimeLocked && (
+                  <p className="mt-auto px-1.5 pt-2 text-[10.5px] leading-4 text-muted-foreground/80 max-sm:hidden">
+                    {onSwitchRuntimeNewChat
+                      ? "当前会话已锁定引擎，点击另一引擎可快速新建会话。"
+                      : "引擎在新建会话时选定。"}
+                  </p>
+                )}
+              </div>
+            )}
+
+            {/* 中栏：模型搜索与列表 */}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <div className="flex items-center gap-1.5 border-b border-border/60 px-2.5 py-2">
+                <Search className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                <input
+                  ref={searchRef}
+                  type="search"
+                  value={query}
+                  onChange={(event) => setQuery(event.target.value)}
+                  placeholder="搜索模型…"
+                  aria-label="搜索模型"
+                  className="min-w-0 flex-1 bg-transparent text-xs text-foreground placeholder:text-placeholder focus:outline-none [&::-webkit-search-cancel-button]:hidden"
+                />
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto p-1.5">
+                {filteredModels.length === 0 ? (
+                  <div className="px-3 py-6 text-center text-xs leading-5 text-muted-foreground">
+                    {runtime === "dsh" && availableModels.length === 0
+                      ? "DSH 引擎需要先在「设置 → 模型」中配置 OpenAI 兼容或 Anthropic 自定义模型。"
+                      : "没有匹配的可用模型"}
+                  </div>
+                ) : (
+                  filteredModels.map((group) => (
+                    <div key={group.name} className="mb-1.5 last:mb-0">
+                      <div className="px-2 py-1 text-[11px] font-medium text-muted-foreground">
+                        {group.name}
                       </div>
-                      {groupModels.map((model) => {
-                        const selected = current?.providerId === providerId && current.modelId === model.ref.modelId;
-                        const locked = lockedProviderId !== undefined && providerId !== lockedProviderId;
+                      {group.items.map((item) => {
+                        const selected =
+                          current?.providerId === item.ref.providerId &&
+                          current?.modelId === item.ref.modelId;
                         return (
                           <button
-                            key={`${providerId}:${model.ref.modelId}`}
+                            key={`${item.ref.providerId}:${item.ref.modelId}`}
                             type="button"
-                            className={`composer-model-option${selected ? " is-selected" : ""}`}
-                            aria-pressed={selected}
-                            disabled={controlsDisabled || locked}
-                            title={locked ? "会话创建后不能切换模型提供方" : undefined}
-                            onClick={() => {
-                              void select({ ...model.ref, reasoningEffort: current?.reasoningEffort });
-                              returnToReasoning();
-                            }}
+                            onClick={() => selectModelOption(item)}
+                            className={cn(
+                              "flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                              selected ? "bg-accent/65 font-medium text-foreground" : "text-foreground/90",
+                            )}
                           >
-                            <span>{modelName(model.ref)}</span>
-                            {selected && <Check className="size-3.5 shrink-0" strokeWidth={2.25} aria-hidden="true" />}
+                            <span className="min-w-0 flex-1 truncate">{item.label}</span>
+                            {selected && <Check className="size-3.5 shrink-0 text-foreground" />}
                           </button>
                         );
                       })}
                     </div>
-                  );
-                })}
-                {availableModels.length === 0 && (
-                  <p className="composer-model-empty">
-                    {runtime === "dsh"
-                      ? "暂无支持 DSH 的模型，请先在「设置 → 模型」中配置"
-                      : "暂无可用模型，请先在「设置 → 模型」中配置"}
-                  </p>
+                  ))
                 )}
               </div>
             </div>
+
+            {/* 右栏：推理强度单选列（对齐 T3 Code ComposerEffortColumn） */}
+            <div className="flex w-[8.5rem] shrink-0 flex-col border-l border-border/70 bg-muted/30 p-2 max-sm:w-full max-sm:border-l-0 max-sm:border-t">
+              <div className="px-1.5 pb-1 pt-0.5 text-[11px] font-medium text-muted-foreground">
+                推理强度
+              </div>
+              <div className="flex flex-1 flex-col gap-0.5 max-sm:flex-row max-sm:flex-wrap">
+                {supportedEfforts.map((effort) => {
+                  const selected = currentEffort === effort;
+                  return (
+                    <button
+                      key={effort}
+                      type="button"
+                      disabled={!current || controlsDisabled}
+                      onClick={() => selectEffort(effort)}
+                      className={cn(
+                        "flex items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-left text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-45",
+                        selected ? "bg-background font-medium text-foreground shadow-2xs" : "text-muted-foreground hover:text-foreground",
+                      )}
+                    >
+                      <span>{effortLabels[effort]}</span>
+                      {selected && <Check className="size-3 shrink-0" />}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
           </div>
+
+          {/* 底栏：权限模式分段切换 + 会话模式（对齐 T3 Code ComposerPickerFooter） */}
+          {hasFooter && (
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-muted/25 px-3 py-2">
+              {onPermissionModeChange && permissionMode && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-muted-foreground">权限</span>
+                  <div
+                    role="radiogroup"
+                    aria-label="权限模式"
+                    className="flex rounded-lg bg-muted p-0.5 dark:bg-input/40"
+                  >
+                    {permissionOptions.map((item) => {
+                      const Icon = item.icon;
+                      const selected = permissionMode === item.mode;
+                      return (
+                        <button
+                          key={item.mode}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          title={`${item.label} · ${item.description}`}
+                          disabled={controlsDisabled}
+                          onClick={() => void onPermissionModeChange(item.mode)}
+                          className={cn(
+                            "inline-flex h-6 items-center gap-1 rounded-md px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            selected
+                              ? "bg-background font-medium text-foreground shadow-2xs dark:bg-input/75"
+                              : "text-muted-foreground hover:text-foreground",
+                            selected && item.mode === "full" && "text-warning-foreground",
+                          )}
+                        >
+                          <Icon className="size-3" />
+                          <span>{item.label}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              {onAgentModeChange && (
+                <div className="flex items-center gap-2">
+                  <span className="text-[11px] font-medium text-muted-foreground">模式</span>
+                  <div
+                    role="radiogroup"
+                    aria-label="会话模式"
+                    className="flex rounded-lg bg-muted p-0.5 dark:bg-input/40"
+                  >
+                    {(
+                      [
+                        { id: "standard" as const, label: "标准" },
+                        { id: "ultra" as const, label: "Ultra" },
+                      ] as const
+                    ).map((item) => {
+                      const selected = agentMode === item.id;
+                      return (
+                        <button
+                          key={item.id}
+                          type="button"
+                          role="radio"
+                          aria-checked={selected}
+                          disabled={controlsDisabled}
+                          onClick={() => void onAgentModeChange(item.id)}
+                          className={cn(
+                            "inline-flex h-6 items-center rounded-md px-2 text-[11px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                            selected
+                              ? "bg-background font-medium text-foreground shadow-2xs dark:bg-input/75"
+                              : "text-muted-foreground hover:text-foreground",
+                          )}
+                        >
+                          {item.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </Popover.Content>
       </Popover.Portal>
     </Popover.Root>

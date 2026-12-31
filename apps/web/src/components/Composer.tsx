@@ -5,7 +5,9 @@ import {
   ImagePlus,
   ListPlus,
   Loader2,
-  Plus,
+  Mic,
+  MicOff,
+  Paperclip,
   Sparkles,
   Upload,
 } from "lucide-react";
@@ -86,6 +88,8 @@ export function Composer({
   onRemoveQuote,
   onClearQuotes,
   attachedBanners,
+  contextStrip,
+  compactLayout = false,
   onSend,
   onSteer,
   onRemoveQueued,
@@ -110,6 +114,8 @@ export function Composer({
   onRemoveQuote?: (id: string) => void;
   onClearQuotes?: () => void;
   attachedBanners?: ReactNode;
+  contextStrip?: ReactNode;
+  compactLayout?: boolean;
   onSend: (
     text: string,
     attachments: TurnAttachment[],
@@ -161,12 +167,99 @@ export function Composer({
   const dragDepthRef = useRef(0);
   const [contentMenuOpen, setContentMenuOpen] = useState(false);
   const [steerModifierActive, setSteerModifierActive] = useState(false);
+  const [dictating, setDictating] = useState(false);
+  const recognitionRef = useRef<{ stop: () => void } | null>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
   const focusAfterMenuRef = useRef(false);
   const submittingRef = useRef(false);
   const completionId = useId();
+
+  const speechRecognitionCtor =
+    typeof window !== "undefined"
+      ? ((window as unknown as {
+          SpeechRecognition?: new () => {
+            lang: string;
+            continuous: boolean;
+            interimResults: boolean;
+            onresult: ((event: { results: ArrayLike<{ isFinal?: boolean; 0?: { transcript?: string } }> }) => void) | null;
+            onerror: (() => void) | null;
+            onend: (() => void) | null;
+            start: () => void;
+            stop: () => void;
+          };
+          webkitSpeechRecognition?: new () => {
+            lang: string;
+            continuous: boolean;
+            interimResults: boolean;
+            onresult: ((event: { results: ArrayLike<{ isFinal?: boolean; 0?: { transcript?: string } }> }) => void) | null;
+            onerror: (() => void) | null;
+            onend: (() => void) | null;
+            start: () => void;
+            stop: () => void;
+          };
+        }).SpeechRecognition ??
+        (window as unknown as { webkitSpeechRecognition?: new () => unknown }).webkitSpeechRecognition)
+      : undefined;
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+    };
+  }, []);
+
+  const toggleDictation = () => {
+    if (dictating) {
+      recognitionRef.current?.stop();
+      recognitionRef.current = null;
+      setDictating(false);
+      return;
+    }
+    if (!speechRecognitionCtor) {
+      setSubmitError("当前浏览器暂不支持语音听写");
+      return;
+    }
+    try {
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      const recognition = new (speechRecognitionCtor as any)();
+      recognition.lang = "zh-CN";
+      recognition.continuous = false;
+      recognition.interimResults = false;
+      recognition.onresult = (event: {
+        results: ArrayLike<{ 0?: { transcript?: string } }>;
+      }) => {
+        const transcripts: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const piece = event.results[i]?.[0]?.transcript?.trim();
+          if (piece) transcripts.push(piece);
+        }
+        const spoken = transcripts.join(" ").trim();
+        if (spoken) {
+          const current = useApp.getState().composerDrafts[draftKey] ?? "";
+          const next = current.trim() ? `${current.trimEnd()} ${spoken}` : spoken;
+          setComposerDraft(draftKey, next);
+          textareaRef.current?.focus();
+        }
+      };
+      recognition.onerror = () => {
+        recognitionRef.current = null;
+        setDictating(false);
+      };
+      recognition.onend = () => {
+        recognitionRef.current = null;
+        setDictating(false);
+      };
+      recognitionRef.current = recognition;
+      setSubmitError("");
+      setDictating(true);
+      recognition.start();
+    } catch {
+      setDictating(false);
+      setSubmitError("无法启动麦克风语音听写");
+    }
+  };
 
   const project = projects.find((candidate) => candidate.id === projectId);
   const canSendWhileRunning = Boolean(threadId);
@@ -618,12 +711,16 @@ export function Composer({
           aria-activedescendant={popupVisible && items[activeIndex] ? `${completionId}-${activeIndex}` : undefined}
           disabled={submitting || compacting}
           rows={1}
-          className={cn("composer-textarea", !threadId && "is-hero")}
+          className={cn(
+            "composer-textarea",
+            compactLayout && "is-compact",
+            !threadId && !compactLayout && "is-hero",
+          )}
           placeholder={
             placeholder ??
             (running && canSendWhileRunning
               ? `工作中… 回车排队，${isMacPlatform ? "⌘" : "Ctrl"}/Alt+回车 立刻插话`
-              : "随时提问，@ 引用文件，/ 使用技能")
+              : "想问什么都可以。@ 引用文件，/ 使用技能")
           }
           value={text}
           onChange={(event) => {
@@ -700,12 +797,12 @@ export function Composer({
               <DropdownMenu.Trigger asChild>
                 <button
                   type="button"
-                  aria-label="添加文件或调用指令"
-                  title="添加文件或调用指令（Ctrl/⌘ + O）"
+                  aria-label="添加附件或调用指令"
+                  title="添加附件或调用指令（Ctrl/⌘ + O）"
                   className="composer-icon-button"
                   disabled={submitting || compacting}
                 >
-                  <Plus className="size-4" aria-hidden="true" />
+                  <Paperclip className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
@@ -785,14 +882,34 @@ export function Composer({
 
           <div className="composer-trailing-tools">
             <div className="composer-footer-controls">
-              {footerControls}
               {leadingControls}
+              {footerControls}
             </div>
-            {threadId && (
+            {threadId && !contextStrip && (
               <ContextUsageIndicator
                 usage={contextUsage ?? null}
                 interactive={contextBreakdownEnabled}
               />
+            )}
+            {Boolean(speechRecognitionCtor) && (
+              <button
+                type="button"
+                aria-label={dictating ? "停止语音听写" : "语音输入"}
+                title={dictating ? "停止语音听写" : "语音输入"}
+                aria-pressed={dictating}
+                disabled={submitting || compacting}
+                onClick={toggleDictation}
+                className={cn(
+                  "composer-icon-button",
+                  dictating && "bg-destructive/12 text-destructive hover:bg-destructive/20 hover:text-destructive",
+                )}
+              >
+                {dictating ? (
+                  <MicOff className="size-4 animate-pulse" aria-hidden="true" />
+                ) : (
+                  <Mic className="size-[17px]" strokeWidth={1.75} aria-hidden="true" />
+                )}
+              </button>
             )}
             {running && onInterrupt ? (
               <>
@@ -874,6 +991,7 @@ export function Composer({
         </div>
       </div>
 
+      {contextStrip}
       {statusBar && (
         <div
           data-slot="composer-context-strip"
