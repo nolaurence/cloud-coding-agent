@@ -99,6 +99,8 @@
   --ds-code-inline: #f5f6f7;
   --ds-link: #4176e6;
   --ds-ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --assistant-citation-highlight-color: var(--primary);
+  --assistant-citation-highlight-peak: 45%;
 }
 .dark {
   color-scheme: dark;
@@ -179,6 +181,8 @@
   --ds-code-bg: #1b1b1c;
   --ds-code-inline: #292929;
   --ds-link: #7aaaff;
+  --assistant-citation-highlight-color: #86888a;
+  --assistant-citation-highlight-peak: 72%;
 }
 
 .no-transitions,
@@ -578,6 +582,23 @@ button:disabled,
 .dark ::highlight(cca-find-active) {
   background-color: color-mix(in srgb, var(--warning) 80%, transparent);
   color: #0f1115;
+}
+
+/* ---- 点击引用回跳后的精确文本脉冲高亮（对齐 t3code-chinese） ---- */
+@property --assistant-citation-highlight-opacity {
+  syntax: "<number>";
+  inherits: true;
+  initial-value: 0;
+}
+
+[data-citation-highlighted]::highlight(cca-assistant-citation),
+[data-citation-highlighted] ::highlight(cca-assistant-citation) {
+  background-color: color-mix(
+    in oklab,
+    var(--assistant-citation-highlight-color)
+      calc(var(--assistant-citation-highlight-opacity) * var(--assistant-citation-highlight-peak)),
+    transparent
+  );
 }
 
 /* ---- 对话流轨道与顶部渐隐（对齐 t3code-chinese） ---- */

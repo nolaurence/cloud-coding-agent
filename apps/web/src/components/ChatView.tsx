@@ -26,7 +26,15 @@ import {
 } from "../lib/timelinePositionStore";
 import { findMatchesInTimeline } from "../lib/threadFind";
 import { readAloudController } from "../lib/readAloud";
-import type { AssistantCitationData } from "../lib/assistantCitations";
+import {
+  findAssistantCitationText,
+  stripBasicMarkdown,
+  type AssistantCitationData,
+} from "../lib/assistantCitations";
+import {
+  clearAssistantCitationHighlight,
+  startAssistantCitationReveal,
+} from "../lib/assistantCitationHighlight";
 import { cn } from "../lib/utils";
 import { HtmlRenderFrame, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -195,6 +203,11 @@ export function ChatView({
   const [findActiveIndex, setFindActiveIndex] = useState(0);
   const [findFocusId, setFindFocusId] = useState(0);
   const [findNavigationId, setFindNavigationId] = useState(0);
+  const [citationReveal, setCitationReveal] = useState<{
+    messageId: string;
+    citation: AssistantCitationData;
+    requestId: number;
+  } | null>(null);
 
   // 切换会话时恢复记忆的滚动与折叠状态，并停止旧会话朗读
   useEffect(() => {
@@ -207,10 +220,13 @@ export function ChatView({
     setFindOpen(false);
     setFindQuery("");
     setFindActiveIndex(0);
+    setCitationReveal(null);
     clearThreadFindHighlights();
+    clearAssistantCitationHighlight();
     return () => {
       readAloudController.stopForPrefix(`${threadId}:`);
       clearThreadFindHighlights();
+      clearAssistantCitationHighlight();
     };
   }, [threadId]);
 
@@ -386,8 +402,13 @@ export function ChatView({
       const matchRowIndex = rows.findIndex((row) => row.id === activeFindMatch.rowId);
       if (matchRowIndex >= 0) indices.add(matchRowIndex);
     }
+    if (citationReveal) {
+      const targetRowId = `message:${citationReveal.messageId}`;
+      const revealRowIndex = rows.findIndex((row) => row.id === targetRowId);
+      if (revealRowIndex >= 0) indices.add(revealRowIndex);
+    }
     return indices.size > 0 ? [...indices].sort((a, b) => a - b) : undefined;
-  }, [activeFindMatch, rows, selectedRowIds]);
+  }, [activeFindMatch, citationReveal, rows, selectedRowIds]);
 
   // 查找导航与 CSS Custom Highlight 高亮应用
   useEffect(() => {
@@ -515,43 +536,66 @@ export function ChatView({
     [threadId],
   );
 
-  const citationRevealTimerRef = useRef<number | null>(null);
-  useEffect(() => {
-    return () => {
-      if (citationRevealTimerRef.current !== null) {
-        window.clearTimeout(citationRevealTimerRef.current);
-      }
-    };
-  }, []);
+  const citationRequestIdRef = useRef(0);
+  const rowsRef = useRef(rows);
+  rowsRef.current = rows;
 
   const handleRevealCitation = useCallback(
     (citation: AssistantCitationData) => {
-      if (!citation.messageId) return;
-      const targetRowId = `message:${citation.messageId}`;
-      const index = rows.findIndex((row) => row.id === targetRowId);
-      if (index < 0) return;
+      const currentRows = rowsRef.current;
+      let targetMessageId = citation.messageId;
+      let index = targetMessageId
+        ? currentRows.findIndex((row) => row.id === `message:${targetMessageId}`)
+        : -1;
+
+      // 兼容没有 messageId 的历史引用块：按文本匹配最近的助手消息
+      if (index < 0 && citation.text.trim()) {
+        for (let i = currentRows.length - 1; i >= 0; i -= 1) {
+          const row = currentRows[i]!;
+          if (row.kind !== "assistant") continue;
+          if (
+            findAssistantCitationText(row.message.text, citation) ||
+            findAssistantCitationText(stripBasicMarkdown(row.message.text), citation)
+          ) {
+            targetMessageId = row.message.id;
+            index = i;
+            break;
+          }
+        }
+      }
+
+      if (!targetMessageId || index < 0) return;
       pinnedRef.current = false;
       setAtBottom(false);
-      void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
-      const snippet = citation.text.trim().slice(0, 80);
-      if (!snippet) return;
-      if (citationRevealTimerRef.current !== null) {
-        window.clearTimeout(citationRevealTimerRef.current);
-      }
-      window.setTimeout(() => {
-        applyThreadFindHighlights(viewportElement, snippet, {
-          id: `${targetRowId}#0`,
-          rowId: targetRowId,
-          occurrenceInRow: 0,
-        });
-        citationRevealTimerRef.current = window.setTimeout(() => {
-          citationRevealTimerRef.current = null;
-          if (!findOpen) clearThreadFindHighlights();
-        }, 2200);
-      }, 260);
+      citationRequestIdRef.current += 1;
+      setCitationReveal({
+        messageId: targetMessageId,
+        citation,
+        requestId: citationRequestIdRef.current,
+      });
     },
-    [findOpen, rows, viewportElement],
+    [],
   );
+
+  // 执行引用跳转与 T3 Code 同款双闪脉冲高亮（不依赖 rows，避免流式输出重置正在播放的闪烁动画）
+  useEffect(() => {
+    if (!citationReveal || !viewportElement || !listRef.current) return;
+    const targetRowId = `message:${citationReveal.messageId}`;
+    const targetIndex = rowsRef.current.findIndex((row) => row.id === targetRowId);
+    if (targetIndex < 0) return;
+    return startAssistantCitationReveal({
+      viewport: viewportElement,
+      list: listRef.current,
+      targetIndex,
+      messageId: citationReveal.messageId,
+      citation: citationReveal.citation,
+      onComplete: () => {
+        setCitationReveal((current) =>
+          current?.requestId === citationReveal.requestId ? null : current,
+        );
+      },
+    });
+  }, [citationReveal, viewportElement]);
 
   const shouldShowAuthors =
     showAuthors ??

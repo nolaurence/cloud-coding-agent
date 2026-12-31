@@ -29,6 +29,7 @@ import { useApp } from "../../lib/store";
 import { reasoningPreview } from "../../lib/chatTimeline";
 import { readAloudController } from "../../lib/readAloud";
 import {
+  extractAssistantOpeningCitation,
   parseUserMessageCitations,
   type AssistantCitationData,
 } from "../../lib/assistantCitations";
@@ -470,11 +471,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
                 <AssistantCitationCard
                   key={`${citation.messageId ?? "quote"}-${index}`}
                   citation={citation}
-                  onClick={
-                    onRevealCitation && citation.messageId
-                      ? () => onRevealCitation(citation)
-                      : undefined
-                  }
+                  onClick={onRevealCitation ? () => onRevealCitation(citation) : undefined}
                 />
               ))}
             </div>
@@ -534,6 +531,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   showReasoning?: boolean;
 }) {
   const { threadId, shareToken, onCiteSelection } = useContext(MessageContext);
+  const citationSourceRef = useRef<HTMLDivElement>(null);
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
   const readAloudId = `${threadId}:${message.id}`;
@@ -546,7 +544,11 @@ export const AssistantMessage = memo(function AssistantMessage({
         <ReasoningBlock text={message.reasoning} streaming={streaming} at={message.createdAt} />
       )}
       {message.text && (
-        <div data-assistant-citation-source={message.id} className="min-w-0">
+        <div
+          ref={citationSourceRef}
+          data-assistant-citation-source={message.id}
+          className="min-w-0"
+        >
           <Markdown>{message.text}</Markdown>
         </div>
       )}
@@ -584,14 +586,16 @@ export const AssistantMessage = memo(function AssistantMessage({
           {message.text && onCiteSelection && (
             <IconAction
               label="引用回复"
-              onClick={() =>
+              onClick={() => {
+                const opening = extractAssistantOpeningCitation(
+                  citationSourceRef.current,
+                  message.text,
+                );
                 onCiteSelection({
                   messageId: message.id,
-                  text: firstLine(message.text) || message.text.slice(0, 160),
-                  prefix: "",
-                  suffix: "",
-                })
-              }
+                  ...opening,
+                });
+              }}
             >
               <Reply className="size-3.5" />
             </IconAction>
