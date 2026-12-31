@@ -11,6 +11,7 @@
   --control-radius: 0.5rem;
   --chat-content-max-width: 46rem;
   --workspace-topbar-height: 52px;
+  --workspace-titlebar-scroll-fade-height: 1.5rem;
   --ds-font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC",
     "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
   --ds-font-mono: "SF Mono", "JetBrains Mono", "Fira Code", Consolas,
@@ -408,6 +409,24 @@ button:disabled,
   line-height: 1.55;
 }
 
+.markdown-body .chat-markdown-codeblock pre {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 0.65rem 0.85rem 0.8rem;
+}
+
+.markdown-body .chat-markdown-codeblock[data-wrap="true"] pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.markdown-body .chat-markdown-codeblock[data-wrap="false"] pre {
+  white-space: pre;
+  overflow-wrap: normal;
+}
+
 .markdown-body pre code {
   background: transparent;
   padding: 0;
@@ -529,7 +548,173 @@ button:disabled,
   line-height: 18px;
 }
 
-/* ---- 运行中文本的微光扫过（对齐 harness TextShimmer） ---- */
+/* ---- 对话内查找高亮（CSS Custom Highlight API，对齐 t3code-chinese） ---- */
+::highlight(cca-find-match) {
+  background-color: color-mix(in srgb, var(--warning) 28%, transparent);
+  color: inherit;
+}
+
+::highlight(cca-find-active) {
+  background-color: color-mix(in srgb, var(--warning) 72%, transparent);
+  color: #0f1115;
+}
+
+.dark ::highlight(cca-find-match) {
+  background-color: color-mix(in srgb, var(--warning) 30%, transparent);
+}
+
+.dark ::highlight(cca-find-active) {
+  background-color: color-mix(in srgb, var(--warning) 80%, transparent);
+  color: #0f1115;
+}
+
+/* ---- 对话流轨道与顶部渐隐（对齐 t3code-chinese） ---- */
+.chat-content-lane {
+  margin-inline: auto;
+  width: 100%;
+  min-width: 0;
+  max-width: var(--chat-content-max-width);
+}
+
+.topbar-scroll-fade {
+  -webkit-mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgb(0 0 0 / 10%) 10%,
+      rgb(0 0 0 / 30%) 24%,
+      rgb(0 0 0 / 58%) 42%,
+      rgb(0 0 0 / 82%) 62%,
+      rgb(0 0 0 / 96%) 82%,
+      black 100%
+    ),
+    linear-gradient(black, black),
+    linear-gradient(black, black);
+  -webkit-mask-position: top, bottom, right;
+  -webkit-mask-repeat: no-repeat;
+  -webkit-mask-size:
+    100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
+    100% calc(100% - var(--workspace-titlebar-scroll-fade-height)),
+    var(--app-scrollbar-width) 100%;
+  mask-image:
+    linear-gradient(
+      to bottom,
+      transparent 0%,
+      rgb(0 0 0 / 10%) 10%,
+      rgb(0 0 0 / 30%) 24%,
+      rgb(0 0 0 / 58%) 42%,
+      rgb(0 0 0 / 82%) 62%,
+      rgb(0 0 0 / 96%) 82%,
+      black 100%
+    ),
+    linear-gradient(black, black),
+    linear-gradient(black, black);
+  mask-position: top, bottom, right;
+  mask-repeat: no-repeat;
+  mask-size:
+    100% calc(var(--workspace-titlebar-scroll-fade-height) + 1px),
+    100% calc(100% - var(--workspace-titlebar-scroll-fade-height)),
+    var(--app-scrollbar-width) 100%;
+}
+
+/* ---- 运行中活动扫光（对齐 t3code-chinese live-activity-focus） ---- */
+@keyframes live-activity-focus {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@keyframes live-activity-focus-counter {
+  from {
+    transform: translateX(0);
+  }
+  to {
+    transform: translateX(-100%);
+  }
+}
+
+.live-activity-focus {
+  --live-activity-focus-width: 4.5rem;
+  right: auto;
+  left: calc(-1 * var(--live-activity-focus-width));
+  width: calc(100% + var(--live-activity-focus-width) + var(--live-activity-focus-width));
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    rgb(0 0 0 / 12%) 0.675rem,
+    rgb(0 0 0 / 55%) 1.575rem,
+    black 2.25rem,
+    rgb(0 0 0 / 55%) 2.925rem,
+    rgb(0 0 0 / 12%) 3.825rem,
+    transparent var(--live-activity-focus-width),
+    transparent 100%
+  );
+  -webkit-mask-repeat: no-repeat;
+  mask-image: linear-gradient(
+    to right,
+    transparent 0,
+    rgb(0 0 0 / 12%) 0.675rem,
+    rgb(0 0 0 / 55%) 1.575rem,
+    black 2.25rem,
+    rgb(0 0 0 / 55%) 2.925rem,
+    rgb(0 0 0 / 12%) 3.825rem,
+    transparent var(--live-activity-focus-width),
+    transparent 100%
+  );
+  mask-repeat: no-repeat;
+  animation: live-activity-focus 2.2s linear infinite;
+  will-change: transform;
+}
+
+.live-activity-focus-counter {
+  width: 100%;
+  animation: live-activity-focus-counter 2.2s linear infinite;
+  will-change: transform;
+}
+
+.live-activity-focus-aligned {
+  width: calc(100% - var(--live-activity-focus-width) - var(--live-activity-focus-width));
+  margin-inline-start: var(--live-activity-focus-width);
+}
+
+.live-tool-shine > .live-activity-focus {
+  width: calc(100% + var(--live-activity-focus-width));
+  -webkit-mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 2.25rem,
+    transparent var(--live-activity-focus-width)
+  );
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 2.25rem,
+    transparent var(--live-activity-focus-width)
+  );
+}
+
+.live-tool-shine .live-activity-focus-aligned {
+  width: calc(100% - var(--live-activity-focus-width));
+  margin-inline: 0;
+  margin-left: var(--live-activity-focus-width);
+}
+
+@media (prefers-reduced-motion: reduce), (forced-colors: active) {
+  .live-activity-focus {
+    animation: none;
+    opacity: 0;
+    will-change: auto;
+  }
+  .live-activity-focus-counter {
+    animation: none;
+    will-change: auto;
+  }
+}
+
+/* ---- 运行中文本的微光扫过（兼容保留） ---- */
 .text-shimmer {
   background-image: linear-gradient(
     90deg,
@@ -558,61 +743,6 @@ button:disabled,
     background-image: none;
     -webkit-text-fill-color: currentcolor;
     animation: none;
-  }
-}
-
-/* dsh TurnProcessNodeView: full-width disclosure with a bottom hairline. */
-.turn-process-header {
-  box-sizing: border-box;
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  width: 100%;
-  min-width: 0;
-  height: 33px;
-  padding: 0 0 8px;
-  border: none;
-  border-bottom: 0.5px solid var(--ds-line-2);
-  background: none;
-  color: var(--ds-label-3);
-  text-align: left;
-  transition: color 100ms ease;
-}
-
-.turn-process-header:hover {
-  color: var(--ds-label-1);
-}
-
-.turn-process-header[aria-expanded="false"] {
-  margin-bottom: 8px;
-}
-
-.turn-process-label {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 13px;
-  line-height: 24px;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.turn-process-chevron {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-left: 4px;
-  color: var(--ds-label-caption);
-  transition: transform 100ms ease;
-}
-
-.turn-process-header[aria-expanded="true"] .turn-process-chevron {
-  transform: rotate(180deg);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .turn-process-header,
-  .turn-process-chevron {
-    transition: none;
   }
 }
 

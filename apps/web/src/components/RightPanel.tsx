@@ -13,6 +13,7 @@ import {
   LayoutGrid,
   ListChecks,
   Loader2,
+  MessagesSquare,
   PanelRightClose,
   Plus,
   RefreshCw,
@@ -30,6 +31,7 @@ import type { ImagePreviewTarget } from "../lib/imagePreview";
 import { HtmlRenderPanel, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SessionOverview } from "./SessionOverview";
+import { SideChatPane, type SideChatLaunchRequest } from "./chat/SideChatPane";
 
 const FilesPanel = lazy(() =>
   import("./workspace/FilesPanel").then((m) => ({ default: m.FilesPanel })),
@@ -49,7 +51,8 @@ type StaticPanelTab = "overview" | "browser" | "terminal" | "files" | "diff" | "
 type PanelTab =
   | { id: StaticPanelTab; kind: "static"; label: string; icon: typeof Globe2 }
   | { id: string; kind: "image"; label: string; icon: typeof Globe2; image: ImagePreviewTarget }
-  | { id: string; kind: "html-render"; label: string; icon: typeof Globe2; target: HtmlRenderPreviewTarget };
+  | { id: string; kind: "html-render"; label: string; icon: typeof Globe2; target: HtmlRenderPreviewTarget }
+  | { id: string; kind: "side-chat"; label: string; icon: typeof Globe2; request: SideChatLaunchRequest };
 
 const panelOptions: {
   id: StaticPanelTab;
@@ -256,6 +259,7 @@ export function RightPanel({
   panelVisible,
   imageToOpen,
   htmlRenderToOpen,
+  sideChatToOpen,
   fileToOpen,
   tabToOpen,
   overview,
@@ -270,6 +274,7 @@ export function RightPanel({
   panelVisible: boolean;
   imageToOpen?: ImagePreviewTarget | null;
   htmlRenderToOpen?: HtmlRenderPreviewTarget | null;
+  sideChatToOpen?: SideChatLaunchRequest | null;
   fileToOpen?: WorkspaceFileTarget | null;
   tabToOpen?: { id: "diff" | "overview" | "files"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
@@ -280,6 +285,7 @@ export function RightPanel({
   const [openTabs, setOpenTabs] = useState<PanelTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
   const [linkedFile, setLinkedFile] = useState<WorkspaceFileTarget | null>(null);
+  const [sideChatThreadIds, setSideChatThreadIds] = useState<Record<string, string>>({});
   const thread = useApp((state) => state.threads.find((candidate) => candidate.id === threadId));
   const ownsProject = useApp((state) => Boolean(projectId && state.projects.some((candidate) => candidate.id === projectId)));
   const draftOwner = useApp((state) => state.user?.username ?? "anonymous");
@@ -346,6 +352,28 @@ export function RightPanel({
     setActiveTab(tabId);
   }, [htmlRenderToOpen]);
 
+  useEffect(() => {
+    if (!sideChatToOpen) return;
+    const tabId = `side-chat:${sideChatToOpen.id}`;
+    const snippet = sideChatToOpen.quoteText.trim().replace(/\s+/g, " ").slice(0, 14);
+    const label = snippet ? `侧边 · ${snippet}${sideChatToOpen.quoteText.trim().length > 14 ? "…" : ""}` : "侧边对话";
+    setOpenTabs((current) =>
+      current.some((tab) => tab.id === tabId)
+        ? current
+        : [
+            ...current,
+            {
+              id: tabId,
+              kind: "side-chat",
+              label,
+              icon: MessagesSquare,
+              request: sideChatToOpen,
+            },
+          ],
+    );
+    setActiveTab(tabId);
+  }, [sideChatToOpen]);
+
   const closeTab = (tabId: string) => {
     const index = visibleTabs.findIndex((tab) => tab.id === tabId);
     if (index < 0) return;
@@ -388,6 +416,17 @@ export function RightPanel({
   const renderPanel = (tab: PanelTab) => {
     if (tab.kind === "image") return <ImagePreviewPanel image={tab.image} />;
     if (tab.kind === "html-render") return <HtmlRenderPanel target={tab.target} />;
+    if (tab.kind === "side-chat") {
+      return (
+        <SideChatPane
+          request={tab.request}
+          threadId={sideChatThreadIds[tab.request.id] ?? null}
+          onThreadCreated={(createdThreadId) =>
+            setSideChatThreadIds((current) => ({ ...current, [tab.request.id]: createdThreadId }))
+          }
+        />
+      );
+    }
     switch (tab.id) {
       case "overview":
         return panelVisible && resolvedActiveTab === "overview" && overview

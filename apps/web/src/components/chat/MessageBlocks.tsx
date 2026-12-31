@@ -1,32 +1,68 @@
-import { memo, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import {
-  Bot,
+  memo,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+  type KeyboardEvent,
+  type ReactNode,
+} from "react";
+import {
+  Brain,
   Check,
   ChevronRight,
   Copy,
   Download,
   FileText,
   Loader2,
+  Reply,
   Sparkles,
+  Square,
+  Volume2,
 } from "lucide-react";
 import type { ChatMessage } from "@cca/protocol";
 import { useImageObjectUrl } from "../../hooks/useImageObjectUrl";
 import { downloadFile } from "../../lib/client";
 import { useApp } from "../../lib/store";
 import { reasoningPreview } from "../../lib/chatTimeline";
+import { readAloudController } from "../../lib/readAloud";
 import { Markdown } from "../Markdown";
 import { cn } from "../../lib/utils";
-import { firstLine, MessageContext, shortTimeFormatter } from "./MessageContext";
+import {
+  firstLine,
+  formatDayAwareTimestamp,
+  formatFullTimestampTooltip,
+  MessageContext,
+} from "./MessageContext";
+import {
+  TimelineRowTimestamp,
+  WorkLogDetails,
+  WorkLogRow,
+} from "./WorkLog";
 
 /** 对齐 t3code-chinese 的媒体内描边：深色截图在深色背景上保持清晰边界。 */
 const MEDIA_EDGE_CLASS_NAME =
   "relative overflow-hidden rounded-2xl after:pointer-events-none after:absolute after:inset-0 after:z-10 after:rounded-[inherit] after:ring-1 after:ring-inset after:ring-black/9 dark:after:ring-white/12";
 
 const ACTIONS_REVEAL_CLASS_NAME =
-  "flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground opacity-100 transition-opacity duration-200 sm:opacity-0 sm:focus-within:opacity-100";
+  "flex items-center gap-1.5 text-xs tabular-nums text-muted-foreground opacity-0 transition-opacity duration-200 pointer-coarse:opacity-100 focus-within:opacity-100";
 
-/** 对齐 t3code-chinese AssistantReasoningBlock 的紧凑可折叠思考块。 */
-export function ReasoningBlock({ text, streaming = false }: { text: string; streaming?: boolean }) {
+const COLLAPSED_USER_MESSAGE_THRESHOLD_PX = 208;
+const COLLAPSED_USER_MESSAGE_FADE_MASK =
+  "linear-gradient(to bottom, black calc(100% - 1.75rem), transparent)";
+
+/** 对齐 t3code-chinese ReasoningTraceEntry + WorkLogRow：轻量无重框的可折叠思考行。 */
+export function ReasoningBlock({
+  text,
+  streaming = false,
+  at,
+}: {
+  text: string;
+  streaming?: boolean;
+  at?: number;
+}) {
   const [open, setOpen] = useState(streaming);
 
   useEffect(() => {
@@ -34,38 +70,80 @@ export function ReasoningBlock({ text, streaming = false }: { text: string; stre
   }, [streaming]);
 
   const preview = streaming ? reasoningPreview(text) : firstLine(text);
+  const toggle = () => setOpen((value) => !value);
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return;
+    if (event.key !== "Enter" && event.key !== " ") return;
+    event.preventDefault();
+    toggle();
+  };
 
   return (
     <div
-      className="min-w-0 rounded-md border border-border/50 bg-muted/30"
+      className="min-w-0"
       data-reasoning-streaming={streaming ? "true" : "false"}
       data-reasoning-open={open ? "true" : "false"}
     >
-      <button
-        type="button"
-        aria-expanded={open}
-        className="flex w-full min-w-0 items-center gap-1.5 rounded-md px-2.5 py-1.5 text-left text-xs font-medium text-muted-foreground transition-colors hover:bg-muted/50 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
-        onClick={() => setOpen((value) => !value)}
-      >
-        <ChevronRight
-          className={cn("size-3.5 shrink-0 transition-transform duration-150", open && "rotate-90")}
-          aria-hidden="true"
-        />
-        <Bot className="size-3.5 shrink-0" aria-hidden="true" />
-        <span className={cn("shrink-0", streaming && "text-shimmer")}>
-          {streaming ? "正在思考" : "思考过程"}
-        </span>
-        {preview && !open && (
-          <span className="min-w-0 flex-1 truncate font-normal text-secondary-label">
-            · {preview}
+      <WorkLogRow
+        onClick={toggle}
+        toggle={{
+          role: "button",
+          tabIndex: 0,
+          "aria-expanded": open,
+          "aria-label": streaming ? "正在思考" : "思考过程",
+          onKeyDown,
+        }}
+        icon={
+          <span className="flex size-4 items-center justify-center text-icon-muted">
+            <Brain className="block size-4 shrink-0 stroke-[1.8]" />
           </span>
+        }
+        label={
+          <p className="flex min-w-0 w-full items-baseline gap-1.5 text-sm leading-relaxed">
+            <span
+              className={cn(
+                "shrink-0 text-secondary-label transition-colors group-hover/timeline-row:text-foreground",
+                streaming && "text-shimmer",
+              )}
+            >
+              {streaming ? "正在思考" : open ? "思考过程" : preview || "思考过程"}
+            </span>
+            {streaming && preview && !open && (
+              <span className="min-w-0 flex-1 truncate text-muted-foreground/80">
+                {preview}
+              </span>
+            )}
+          </p>
+        }
+        trailing={
+          <>
+            <TimelineRowTimestamp at={at} className="leading-6" />
+            <span
+              aria-hidden="true"
+              className={cn(
+                "flex size-4 shrink-0 items-center justify-center transition-opacity",
+                !open &&
+                  "opacity-0 group-hover/timeline-row:opacity-100 group-focus-within/timeline-row:opacity-100 pointer-coarse:opacity-100",
+              )}
+            >
+              <ChevronRight
+                className={cn(
+                  "size-3 shrink-0 text-icon-muted opacity-70 transition-transform duration-200",
+                  open && "rotate-90",
+                )}
+              />
+            </span>
+          </>
+        }
+      >
+        {open && (
+          <WorkLogDetails kind="text" followLive={streaming}>
+            <div className="markdown-compact min-w-0 text-muted-foreground">
+              <Markdown>{text}</Markdown>
+            </div>
+          </WorkLogDetails>
         )}
-      </button>
-      {open && (
-        <div className="markdown-compact ms-2.5 min-w-0 border-s-2 border-border/50 pb-2.5 pe-2.5 ps-2.5 pt-0.5 text-sm text-muted-foreground/90">
-          <Markdown>{text}</Markdown>
-        </div>
-      )}
+      </WorkLogRow>
     </div>
   );
 }
@@ -152,10 +230,12 @@ function CopyAction({
 }
 
 function MessageTime({ at }: { at: number }) {
+  const label = formatDayAwareTimestamp(at);
+  if (!label) return null;
   const date = new Date(at);
   return (
-    <time dateTime={date.toISOString()} title={date.toLocaleString("zh-CN")}>
-      {shortTimeFormatter.format(date)}
+    <time dateTime={date.toISOString()} title={formatFullTimestampTooltip(at)}>
+      {label}
     </time>
   );
 }
@@ -165,11 +245,15 @@ function MessageImage({
   name,
   threadId,
   shareToken,
+  collage = false,
+  cornerClassName,
 }: {
   id: string;
   name: string;
   threadId: string;
   shareToken?: string;
+  collage?: boolean;
+  cornerClassName?: string;
 }) {
   const { onOpenImage } = useContext(MessageContext);
   const image = { id, displayName: name, threadId, shareToken };
@@ -177,21 +261,45 @@ function MessageImage({
 
   if (error) {
     return (
-      <div className="flex h-28 w-44 items-center justify-center rounded-2xl border border-border bg-muted px-3 text-center text-xs leading-5 text-muted-foreground">
+      <div
+        className={cn(
+          "flex items-center justify-center border border-border bg-muted px-3 text-center text-xs leading-5 text-muted-foreground",
+          collage ? "h-full w-full" : "h-28 w-44 rounded-2xl",
+          !collage && cornerClassName,
+        )}
+      >
         {error}
       </div>
     );
   }
   if (loading || !src) {
-    return <div className="h-28 w-44 animate-pulse rounded-2xl bg-muted" />;
+    return (
+      <div
+        className={cn(
+          "animate-pulse bg-muted",
+          collage ? "h-full w-full" : "h-48 w-64 max-w-full rounded-2xl",
+          !collage && cornerClassName,
+        )}
+      />
+    );
   }
 
-  const thumbnail = (
-    <span className={cn("block", MEDIA_EDGE_CLASS_NAME)}>
+  const imageElement = collage ? (
+    <img
+      src={src}
+      alt={name}
+      loading="lazy"
+      decoding="async"
+      className="block size-full transform-gpu object-cover"
+    />
+  ) : (
+    <span className={cn("block", MEDIA_EDGE_CLASS_NAME, cornerClassName)}>
       <img
         src={src}
         alt={name}
-        className="max-h-64 max-w-full rounded-2xl object-contain"
+        loading="lazy"
+        decoding="async"
+        className="block max-h-64 max-w-full transform-gpu object-contain"
       />
     </span>
   );
@@ -199,16 +307,26 @@ function MessageImage({
   return onOpenImage ? (
     <button
       type="button"
-      className="cursor-zoom-in rounded-2xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      className={cn(
+        "block cursor-zoom-in text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        collage ? "h-full w-full" : "rounded-2xl",
+        !collage && cornerClassName,
+      )}
       aria-label={`在右侧栏打开图片：${name}`}
       title={`打开图片：${name}`}
       onClick={() => onOpenImage(image)}
     >
-      {thumbnail}
+      {imageElement}
     </button>
   ) : (
-    <a href={src} target="_blank" rel="noreferrer" className="cursor-zoom-in" title={name}>
-      {thumbnail}
+    <a
+      href={src}
+      target="_blank"
+      rel="noreferrer"
+      className={cn("block cursor-zoom-in", collage && "h-full w-full")}
+      title={name}
+    >
+      {imageElement}
     </a>
   );
 }
@@ -217,10 +335,12 @@ function MessageFile({
   id,
   name,
   variant = "assistant",
+  className,
 }: {
   id: string;
   name: string;
   variant?: "user" | "assistant";
+  className?: string;
 }) {
   const { threadId, shareToken } = useContext(MessageContext);
   const [downloading, setDownloading] = useState(false);
@@ -247,6 +367,7 @@ function MessageFile({
           variant === "user"
             ? "bg-message text-message-foreground hover:brightness-97 dark:hover:brightness-110"
             : "border border-border bg-card text-card-foreground hover:bg-accent/50",
+          className,
         )}
         aria-label={`下载文件 ${name}`}
         title={name}
@@ -257,68 +378,213 @@ function MessageFile({
           <FileText className="size-4" strokeWidth={1.75} />
         </span>
         <span className="min-w-0 flex-1">
-          <span className="block truncate text-sm font-medium group-hover/file:underline">{name}</span>
-          <span className="block text-xs text-muted-foreground tabular-nums">
+          <span className="block truncate text-sm font-medium group-hover/file:underline">
+            {name}
+          </span>
+          <span className="block text-xs tabular-nums text-muted-foreground">
             {downloading ? "正在下载…" : ext ? `${ext} · 点击下载` : "点击下载"}
           </span>
         </span>
-        {downloading
-          ? <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
-          : <Download className="size-4 shrink-0 text-muted-foreground" />}
+        {downloading ? (
+          <Loader2 className="size-4 shrink-0 animate-spin text-muted-foreground" />
+        ) : (
+          <Download className="size-4 shrink-0 text-muted-foreground" />
+        )}
       </button>
-      {error && <p className="mt-1 text-xs text-destructive" role="alert">{error}</p>}
+      {error && (
+        <p className="mt-1 text-xs text-destructive" role="alert">
+          {error}
+        </p>
+      )}
     </div>
   );
 }
 
-/** 对齐 t3code-chinese AssistantTimelineRow */
+/** 对齐 t3code-chinese CollapsibleUserMessageBody：超长用户消息自动折叠并带底部渐隐遮罩。 */
+const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
+  content,
+  skills,
+}: {
+  content: string;
+  skills: readonly string[];
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [canCollapse, setCanCollapse] = useState(false);
+  const contentRef = useRef<HTMLDivElement>(null);
+
+  useLayoutEffect(() => {
+    const element = contentRef.current;
+    if (!element) return;
+    const measure = () => {
+      setCanCollapse(element.scrollHeight > COLLAPSED_USER_MESSAGE_THRESHOLD_PX);
+    };
+    measure();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [content, skills.length]);
+
+  const isCollapsed = canCollapse && !expanded;
+
+  return (
+    <div>
+      <div
+        className={cn("relative", isCollapsed && "max-h-44 overflow-hidden")}
+        data-user-message-body="true"
+        data-user-message-collapsed={isCollapsed ? "true" : "false"}
+        style={
+          isCollapsed
+            ? {
+                WebkitMaskImage: COLLAPSED_USER_MESSAGE_FADE_MASK,
+                maskImage: COLLAPSED_USER_MESSAGE_FADE_MASK,
+              }
+            : undefined
+        }
+      >
+        <div ref={contentRef}>
+          {skills.length > 0 && (
+            <div className="mb-1 flex flex-wrap gap-1.5 text-xs leading-5 text-muted-foreground">
+              {skills.map((skill) => (
+                <span
+                  key={skill}
+                  className="inline-flex items-center gap-1 rounded-md bg-background/50 px-1.5 py-0.5"
+                >
+                  <Sparkles className="size-3" />/{skill}
+                </span>
+              ))}
+            </div>
+          )}
+          {content && <Markdown>{content}</Markdown>}
+        </div>
+      </div>
+      {canCollapse && (
+        <div className="mt-1.5 flex items-center justify-end">
+          <button
+            type="button"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((value) => !value)}
+            className="rounded-md px-1.5 py-0.5 text-xs text-muted-foreground transition-colors hover:bg-background/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          >
+            {expanded ? "收起" : "显示完整消息"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+});
+
+function ReadAloudAction({ id, text }: { id: string; text: string }) {
+  const snapshot = useSyncExternalStore(
+    readAloudController.subscribe,
+    readAloudController.getSnapshot,
+  );
+  if (!snapshot.supported || !text.trim()) return null;
+  const isCurrent = snapshot.id === id && snapshot.status !== "idle";
+  return (
+    <IconAction
+      label={isCurrent ? "停止朗读" : "朗读回复"}
+      onClick={() => {
+        if (isCurrent) readAloudController.stop();
+        else readAloudController.start(id, text);
+      }}
+      className={isCurrent ? "text-info hover:text-info" : undefined}
+    >
+      {isCurrent ? <Square className="size-3 fill-current" /> : <Volume2 className="size-3.5" />}
+    </IconAction>
+  );
+}
+
+/** 对齐 t3code-chinese AssistantTimelineRow & AssistantMetaTimelineRow */
 export const AssistantMessage = memo(function AssistantMessage({
   message,
   streaming = false,
   showMeta = true,
+  alwaysShowMeta = false,
   showReasoning = true,
 }: {
   message: ChatMessage;
   streaming?: boolean;
   showMeta?: boolean;
+  alwaysShowMeta?: boolean;
   showReasoning?: boolean;
 }) {
-  const { threadId, shareToken } = useContext(MessageContext);
+  const { threadId, shareToken, onCiteText } = useContext(MessageContext);
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
+  const readAloudId = `${threadId}:${message.id}`;
   return (
     <article
       className="assistant-message group/assistant relative flex min-w-0 flex-col gap-3 px-1 py-0.5"
       aria-live={streaming ? "polite" : undefined}
     >
       {showReasoning && message.reasoning && (
-        <ReasoningBlock text={message.reasoning} streaming={streaming} />
+        <ReasoningBlock text={message.reasoning} streaming={streaming} at={message.createdAt} />
       )}
-      {message.text && <Markdown>{message.text}</Markdown>}
+      {message.text && (
+        <div data-assistant-citation-source={message.id} className="min-w-0">
+          <Markdown>{message.text}</Markdown>
+        </div>
+      )}
       {images.length > 0 && threadId && (
         <div className={cn("grid max-w-2xl gap-2", images.length > 1 && "grid-cols-2")}>
           {images.map((image) => (
-            <MessageImage key={image.id} id={image.id} name={image.displayName} threadId={threadId} shareToken={shareToken} />
+            <MessageImage
+              key={image.id}
+              id={image.id}
+              name={image.displayName}
+              threadId={threadId}
+              shareToken={shareToken}
+            />
           ))}
         </div>
       )}
       {files.length > 0 && threadId && (
         <div className="flex max-w-full flex-wrap gap-2">
-          {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} variant="assistant" />)}
+          {files.map((file) => (
+            <MessageFile key={file.id} id={file.id} name={file.displayName} variant="assistant" />
+          ))}
         </div>
       )}
       {showMeta && !streaming && (message.text || images.length > 0 || files.length > 0) && (
-        <div className={cn("mt-0.5 -ml-1 h-6 sm:group-hover/assistant:opacity-100", ACTIONS_REVEAL_CLASS_NAME)}>
+        <div
+          data-thread-find-ignore=""
+          className={cn(
+            "mt-0.5 -ml-1 h-6",
+            alwaysShowMeta
+              ? "flex items-center gap-1 text-xs tabular-nums text-muted-foreground opacity-100"
+              : cn(ACTIONS_REVEAL_CLASS_NAME, "gap-1 group-hover/assistant:opacity-100"),
+          )}
+        >
           {message.text && <CopyAction text={message.text} label="复制回复" />}
-          <MessageTime at={message.createdAt} />
+          {message.text && onCiteText && (
+            <IconAction
+              label="引用回复"
+              onClick={() => onCiteText(firstLine(message.text) || message.text.slice(0, 160))}
+            >
+              <Reply className="size-3.5" />
+            </IconAction>
+          )}
+          {message.text && <ReadAloudAction id={readAloudId} text={message.text} />}
+          <span className="ms-0.5">
+            <MessageTime at={message.createdAt} />
+          </span>
         </div>
       )}
     </article>
   );
 });
 
-/** 对齐 t3code-chinese TimelineUserMessageRow */
-export const UserMessage = memo(function UserMessage({ message }: { message: ChatMessage }) {
+/** 对齐 t3code-chinese TimelineUserMessageRow：多图拼贴、长消息折叠、连发圆角收紧与操作栏。 */
+export const UserMessage = memo(function UserMessage({
+  message,
+  groupedWithPrevious = false,
+  groupedWithNext = false,
+}: {
+  message: ChatMessage;
+  groupedWithPrevious?: boolean;
+  groupedWithNext?: boolean;
+}) {
   const { threadId, shareToken, showAuthors } = useContext(MessageContext);
   const currentUsername = useApp((state) => state.user?.username);
   const skillMatch = message.text.match(
@@ -328,58 +594,96 @@ export const UserMessage = memo(function UserMessage({ message }: { message: Cha
   const content = skillMatch?.[2] ?? message.text;
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
-  const mediaAboveText = images.length > 0 && Boolean(content || skills.length > 0);
+  const hasTextBody = Boolean(content || skills.length > 0);
+  const mediaAboveText = images.length > 0 && hasTextBody;
+  const filesAboveText = files.length > 0 && hasTextBody;
+  const collage = images.length > 1;
+  const mediaCornerClassName = cn(
+    groupedWithPrevious && "rounded-tr-md",
+    (mediaAboveText || groupedWithNext) && "rounded-br-md",
+  );
 
   return (
     <article className="group/user flex flex-col items-end gap-1">
-      {message.authorId && showAuthors && (
+      {message.authorId && showAuthors && !groupedWithPrevious && (
         <div className="me-1 text-[11px] text-muted-foreground/80">
           {message.authorId === currentUsername ? "你" : message.authorId}
         </div>
       )}
-      <div className="flex min-w-0 max-w-[80%] flex-col items-end gap-1.5">
-        {images.length > 0 && (
-          <div className={cn("grid gap-2", images.length > 1 && "grid-cols-2")}>
-            {images.map((image) => (
-              threadId ? (
+      <div className="flex min-w-0 max-w-[80%] flex-col items-end gap-1">
+        {images.length > 0 && threadId && (
+          <div
+            className={cn(
+              "grid max-w-full",
+              collage
+                ? cn(
+                    MEDIA_EDGE_CLASS_NAME,
+                    "w-80 gap-px bg-black/9 dark:bg-white/12",
+                    mediaCornerClassName,
+                    images.length === 2
+                      ? "auto-rows-[12rem] grid-cols-2"
+                      : images.length === 3
+                        ? "auto-rows-[calc(6rem-0.5px)] grid-cols-[3fr_2fr]"
+                        : "auto-rows-[6rem] grid-cols-2",
+                  )
+                : undefined,
+            )}
+          >
+            {images.map((image, index) => (
+              <div
+                key={image.id}
+                className={cn(
+                  collage && "overflow-hidden bg-background",
+                  collage && images.length === 3 && index === 0 && "row-span-2",
+                  collage &&
+                    images.length > 3 &&
+                    images.length % 2 === 1 &&
+                    index === images.length - 1 &&
+                    "col-span-2",
+                )}
+              >
                 <MessageImage
-                  key={image.id}
                   id={image.id}
                   name={image.displayName}
                   threadId={threadId}
                   shareToken={shareToken}
+                  collage={collage}
+                  cornerClassName={collage ? undefined : mediaCornerClassName}
                 />
-              ) : null
+              </div>
             ))}
           </div>
         )}
         {files.length > 0 && threadId && (
-          <div className="flex max-w-full flex-wrap justify-end gap-1.5">
-            {files.map((file) => <MessageFile key={file.id} id={file.id} name={file.displayName} variant="user" />)}
+          <div className="flex max-w-full flex-col items-end gap-1">
+            {files.map((file, index) => (
+              <MessageFile
+                key={file.id}
+                id={file.id}
+                name={file.displayName}
+                variant="user"
+                className={cn(
+                  filesAboveText && index === files.length - 1 && "rounded-br-md",
+                  groupedWithPrevious && index === 0 && !mediaAboveText && "rounded-tr-md",
+                )}
+              />
+            ))}
           </div>
         )}
-        {(content || skills.length > 0) && (
+        {hasTextBody && (
           <div
             data-user-message-bubble=""
             className={cn(
               "chat-bubble relative min-w-0 max-w-full rounded-2xl bg-message p-3 text-message-foreground",
-              mediaAboveText && "rounded-tr-md",
+              (mediaAboveText || filesAboveText || groupedWithPrevious) && "rounded-tr-md",
+              groupedWithNext && "rounded-br-md",
             )}
           >
-            {skills.length > 0 && (
-              <div className="mb-1 flex flex-wrap gap-1.5 text-xs leading-5 text-muted-foreground">
-                {skills.map((skill) => (
-                  <span key={skill} className="inline-flex items-center gap-1 rounded-md bg-background/50 px-1.5 py-0.5">
-                    <Sparkles className="h-3 w-3" />/{skill}
-                  </span>
-                ))}
-              </div>
-            )}
-            {content && <Markdown>{content}</Markdown>}
+            <CollapsibleUserMessageBody content={content} skills={skills} />
           </div>
         )}
       </div>
-      <div className={cn("h-6 pe-1 sm:group-hover/user:opacity-100", ACTIONS_REVEAL_CLASS_NAME)}>
+      <div className={cn("h-6 pe-1 group-hover/user:opacity-100", ACTIONS_REVEAL_CLASS_NAME)}>
         <MessageTime at={message.createdAt} />
         <CopyAction text={message.text} label="复制消息" />
       </div>

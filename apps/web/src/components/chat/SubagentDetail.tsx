@@ -7,7 +7,7 @@ import { subagentStatusText, subagentTaskTitle } from "../SubagentTaskCard";
 import { cn } from "../../lib/utils";
 import { formatDuration } from "./MessageContext";
 import { AssistantMessage } from "./MessageBlocks";
-import { ProcessEntries, WorkingIndicator } from "./ProcessGroup";
+import { ProcessEntries, ThinkingIndicator, WorkingIndicator } from "./ProcessGroup";
 
 function subagentTimelineEntries(
   subagent: SubagentActivity,
@@ -61,9 +61,9 @@ export function SubagentDetail({
   const parent = subagent.parentAgentId
     ? allSubagents.find((candidate) => candidate.id === subagent.parentAgentId)
     : undefined;
-  const duration = subagent.durationMs ?? (
-    subagent.endedAt ? subagent.endedAt - subagent.startedAt : undefined
-  );
+  const duration =
+    subagent.durationMs ??
+    (subagent.endedAt ? subagent.endedAt - subagent.startedAt : undefined);
   const details = [
     subagent.model,
     duration !== undefined ? formatDuration(duration) : undefined,
@@ -81,64 +81,68 @@ export function SubagentDetail({
 
   return (
     <div className="flex min-h-full flex-col">
-      <header className="sticky top-0 z-10 -mx-4 mb-5 border-b border-line-2 bg-background/95 px-4 pb-3 pt-1 backdrop-blur">
-        <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-label-3">
+      <header className="sticky top-0 z-10 -mx-4 mb-5 border-b border-border bg-background/95 px-4 pb-3 pt-1 backdrop-blur">
+        <div className="flex min-w-0 items-center gap-1.5 text-[13px] text-muted-foreground">
           <button
             type="button"
-            className="flex h-7 shrink-0 items-center gap-1 rounded-[8px] px-1.5 transition-colors hover:bg-hover hover:text-label-1"
+            className="flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 transition-colors hover:bg-accent hover:text-foreground"
             onClick={onBack}
           >
-            <ArrowLeft className="h-3.5 w-3.5" />
+            <ArrowLeft className="size-3.5" />
             <span>{parent ? parent.agentDisplayName : "主会话"}</span>
           </button>
-          <ChevronRight className="h-3 w-3 shrink-0 text-label-caption" />
+          <ChevronRight className="size-3 shrink-0 text-muted-foreground/60" />
           <span className="min-w-0 truncate">{taskTitle}</span>
         </div>
       </header>
 
-      <section className="mb-5 border-b border-line-2 pb-5">
+      <section className="mb-5 border-b border-border pb-5">
         <div className="flex min-w-0 items-start gap-3">
-          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-[10px] bg-hover text-label-2">
-            <Bot className="h-4 w-4" strokeWidth={1.8} />
+          <span className="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-secondary text-muted-foreground">
+            <Bot className="size-4" strokeWidth={1.8} />
           </span>
           <div className="min-w-0 flex-1">
-            <div className="text-[12px] text-label-3">
+            <div className="text-xs text-muted-foreground">
               {subagent.agentDisplayName || "子代理"}
             </div>
-            <h2 className="mt-0.5 break-words text-[16px] leading-6 text-label-1">
+            <h2 className="mt-0.5 break-words text-base font-medium leading-6 text-foreground">
               {taskTitle}
             </h2>
-            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-label-3">
+            <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
               <span className="inline-flex items-center gap-1">
                 {subagent.status === "running" ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
+                  <Loader2 className="size-3 animate-spin" />
                 ) : subagent.status === "idle" ? (
-                  <Pause className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                  <Pause className="size-3 text-warning-foreground" />
                 ) : subagent.status === "cancelled" ? (
-                  <Ban className="h-3 w-3 text-amber-600 dark:text-amber-400" />
+                  <Ban className="size-3 text-warning-foreground" />
                 ) : subagent.status === "error" ? (
-                  <X className="h-3 w-3 text-destructive" />
+                  <X className="size-3 text-destructive" />
                 ) : (
-                  <Check className="h-3 w-3 text-emerald-600 dark:text-emerald-400" />
+                  <Check className="size-3 text-success-foreground" />
                 )}
                 {subagentStatusText(subagent)}
               </span>
-              {details.map((detail) => <span key={detail}>· {detail}</span>)}
+              {details.map((detail) => (
+                <span key={detail}>· {detail}</span>
+              ))}
             </div>
           </div>
         </div>
         {subagent.prompt && subagent.prompt !== taskTitle && !hasPromptMessage && (
-          <div className="mt-4 border-l-2 border-line-2 pl-3.5 text-[13px] leading-5 text-label-2">
+          <div className="markdown-compact mt-4 border-l-2 border-border pl-3.5 text-[13px] leading-5 text-muted-foreground">
             <Markdown>{subagent.prompt}</Markdown>
           </div>
         )}
       </section>
 
-      <div className="flex flex-col gap-4">
-        <ProcessEntries
-          entries={entries}
-          onOpenSubagent={onOpenSubagent}
-        />
+      <div className="flex flex-col gap-2">
+        {subagent.status === "running" && (
+          <div className="pb-1.5">
+            <WorkingIndicator startedAt={subagent.startedAt} />
+          </div>
+        )}
+        <ProcessEntries entries={entries} onOpenSubagent={onOpenSubagent} />
         {hasLive && subagent.live && (
           <AssistantMessage
             streaming
@@ -154,12 +158,12 @@ export function SubagentDetail({
             }}
           />
         )}
-        {subagent.status === "running" && !hasLive && (
-          <WorkingIndicator startedAt={subagent.startedAt} />
+        {subagent.status === "running" && !hasLive && entries.length === 0 && (
+          <ThinkingIndicator />
         )}
         {subagent.status === "idle" && !hasLive && (
-          <div className="flex items-center gap-2 text-[13px] leading-6 text-label-3">
-            <Pause className="h-3.5 w-3.5" />
+          <div className="flex items-center gap-2 text-[13px] leading-6 text-muted-foreground">
+            <Pause className="size-3.5" />
             等待后续任务
           </div>
         )}
@@ -168,16 +172,26 @@ export function SubagentDetail({
             role="alert"
             className={cn(
               "flex items-start gap-2 text-[13px] leading-5",
-              subagent.status === "cancelled" ? "text-amber-600 dark:text-amber-400" : "text-destructive",
+              subagent.status === "cancelled" ? "text-warning-foreground" : "text-destructive",
             )}
           >
-            {subagent.status === "cancelled" ? <Ban className="mt-0.5 h-3.5 w-3.5 shrink-0" /> : <X className="mt-0.5 h-3.5 w-3.5 shrink-0" />}
+            {subagent.status === "cancelled" ? (
+              <Ban className="mt-0.5 size-3.5 shrink-0" />
+            ) : (
+              <X className="mt-0.5 size-3.5 shrink-0" />
+            )}
             <span>{subagent.error}</span>
           </div>
         )}
-        {subagent.status !== "running" && subagent.status !== "idle" && !subagent.error && entries.length === 0 && !hasLive && (
-          <div className="py-8 text-center text-[13px] text-label-caption">子代理没有返回可展示的内容</div>
-        )}
+        {subagent.status !== "running" &&
+          subagent.status !== "idle" &&
+          !subagent.error &&
+          entries.length === 0 &&
+          !hasLive && (
+            <div className="py-8 text-center text-[13px] text-muted-foreground">
+              子代理没有返回可展示的内容
+            </div>
+          )}
       </div>
     </div>
   );

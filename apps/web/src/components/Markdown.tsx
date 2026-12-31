@@ -1,5 +1,6 @@
 import {
   createContext,
+  isValidElement,
   memo,
   useContext,
   useEffect,
@@ -8,9 +9,12 @@ import {
   useState,
   type KeyboardEvent,
   type MouseEvent,
+  type ReactNode,
 } from "react";
+import { Check, Copy, WrapText } from "lucide-react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
+import { cn } from "../lib/utils";
 
 const REMARK_PLUGINS = [remarkGfm];
 
@@ -88,13 +92,121 @@ export function classifyMarkdownHref(href?: string): ClassifiedHref {
   return { kind: "workspace", raw: value, ...parsed };
 }
 
-function copyPathFallback(text: string) {
+function copyTextFallback(text: string): Promise<boolean> {
   if (typeof navigator !== "undefined" && navigator.clipboard?.writeText) {
-    void navigator.clipboard.writeText(text).catch(() => {});
+    return navigator.clipboard
+      .writeText(text)
+      .then(() => true)
+      .catch(() => false);
+  }
+  try {
+    const textarea = document.createElement("textarea");
+    textarea.value = text;
+    textarea.style.position = "fixed";
+    textarea.style.opacity = "0";
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand("copy");
+    textarea.remove();
+    return Promise.resolve(true);
+  } catch {
+    return Promise.resolve(false);
   }
 }
 
-export const Markdown = memo(function Markdown({ children }: { children: string }) {
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === "string" || typeof node === "number") return String(node);
+  if (Array.isArray(node)) return node.map(extractNodeText).join("");
+  if (isValidElement<{ children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return "";
+}
+
+function extractCodeBlockMeta(children: ReactNode): { language: string; code: string } {
+  const child = Array.isArray(children) ? children[0] : children;
+  if (isValidElement<{ className?: string; children?: ReactNode }>(child)) {
+    const className = child.props.className ?? "";
+    const match = /\blanguage-([a-zA-Z0-9_+#.-]+)/.exec(className);
+    const language = match?.[1] ?? "text";
+    const code = extractNodeText(child.props.children).replace(/\n$/, "");
+    return { language, code };
+  }
+  return { language: "text", code: extractNodeText(children).replace(/\n$/, "") };
+}
+
+/** 对齐 t3code-chinese MarkdownCodeBlockFrame：带语言标题、自动换行与一键复制。 */
+function MarkdownCodeBlock({ children }: { children: ReactNode }) {
+  const { language, code } = useMemo(() => extractCodeBlockMeta(children), [children]);
+  const [wrapped, setWrapped] = useState(true);
+  const [copied, setCopied] = useState(false);
+  const timerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    };
+  }, []);
+
+  const handleCopy = async () => {
+    const ok = await copyTextFallback(code);
+    if (!ok) return;
+    setCopied(true);
+    if (timerRef.current !== null) window.clearTimeout(timerRef.current);
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      setCopied(false);
+    }, 1200);
+  };
+
+  return (
+    <div
+      dir="ltr"
+      className="chat-markdown-codeblock my-[0.65rem] overflow-clip rounded-lg border border-border/70 bg-secondary text-start leading-snug dark:border-transparent dark:bg-input/32"
+      data-language={language}
+      data-wrap={wrapped ? "true" : "false"}
+    >
+      <div className="chat-markdown-codeblock-header flex select-none items-center justify-between gap-2 pb-0 pl-3 pr-1.5 pt-1.5">
+        <span className="inline-flex min-w-0 items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+          <span className="truncate">{language}</span>
+        </span>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <button
+            type="button"
+            aria-label={wrapped ? "关闭自动换行" : "开启自动换行"}
+            title={wrapped ? "关闭自动换行" : "开启自动换行"}
+            aria-pressed={wrapped}
+            onClick={() => setWrapped((value) => !value)}
+            className={cn(
+              "flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70",
+              wrapped && "text-foreground/80",
+            )}
+          >
+            <WrapText className="size-3.5" />
+          </button>
+          <button
+            type="button"
+            aria-label={copied ? "已复制代码" : "复制代码"}
+            title={copied ? "已复制代码" : "复制代码"}
+            onClick={() => void handleCopy()}
+            className="flex size-6 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring/70"
+          >
+            {copied ? <Check className="size-3.5" /> : <Copy className="size-3.5" />}
+          </button>
+        </div>
+      </div>
+      <pre>{children}</pre>
+    </div>
+  );
+}
+
+export const Markdown = memo(function Markdown({
+  children,
+  className,
+}: {
+  children: string;
+  className?: string;
+}) {
   const { onOpenWorkspaceFile } = useContext(MarkdownLinkContext);
   const [notice, setNotice] = useState("");
   const noticeTimerRef = useRef<number | null>(null);
@@ -114,85 +226,93 @@ export const Markdown = memo(function Markdown({ children }: { children: string 
     }, 3200);
   };
 
-  const components = useMemo<Components>(() => ({
-    table({ node: _node, ...props }) {
-      return (
-        <div className="my-2.5 min-w-0 max-w-full overflow-x-auto">
-          <table {...props} className="my-0!" />
-        </div>
-      );
-    },
-    a({ node: _node, href, children: linkChildren, title, ...rest }) {
-      const classified = classifyMarkdownHref(href);
-      if (classified.kind === "external") {
+  const components = useMemo<Components>(
+    () => ({
+      pre({ children: preChildren }) {
+        return <MarkdownCodeBlock>{preChildren}</MarkdownCodeBlock>;
+      },
+      table({ node: _node, ...props }) {
         return (
-          <a
-            {...rest}
-            href={classified.href}
-            title={title}
-            target="_blank"
-            rel="noopener noreferrer"
-          >
-            {linkChildren}
-          </a>
+          <div className="my-2.5 min-w-0 max-w-full overflow-x-auto">
+            <table {...props} className="my-0!" />
+          </div>
         );
-      }
-      if (classified.kind === "mailto" || classified.kind === "anchor") {
-        return (
-          <a {...rest} href={classified.href} title={title}>
-            {linkChildren}
-          </a>
-        );
-      }
-      if (classified.kind === "workspace") {
-        const displayTarget = classified.line
-          ? `${classified.path}:${classified.line}`
-          : classified.path;
-        const triggerOpen = (event: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>) => {
-          event.preventDefault();
-          event.stopPropagation();
-          if (onOpenWorkspaceFile && classified.path) {
-            onOpenWorkspaceFile(classified.path, classified.line);
-            return;
-          }
-          if (displayTarget) copyPathFallback(displayTarget);
-          showNotice(`已阻止页面跳转，路径已复制：${displayTarget || classified.raw}`);
-        };
-        return (
-          <a
-            {...rest}
-            role="button"
-            tabIndex={0}
-            className="markdown-file-link"
-            data-workspace-file={displayTarget}
-            title={
-              title ||
-              (onOpenWorkspaceFile
-                ? `在右侧文件面板打开 ${displayTarget}`
-                : `工作区路径（点击复制）：${displayTarget}`)
+      },
+      a({ node: _node, href, children: linkChildren, title, ...rest }) {
+        const classified = classifyMarkdownHref(href);
+        if (classified.kind === "external") {
+          return (
+            <a
+              {...rest}
+              href={classified.href}
+              title={title}
+              target="_blank"
+              rel="noopener noreferrer"
+            >
+              {linkChildren}
+            </a>
+          );
+        }
+        if (classified.kind === "mailto" || classified.kind === "anchor") {
+          return (
+            <a {...rest} href={classified.href} title={title}>
+              {linkChildren}
+            </a>
+          );
+        }
+        if (classified.kind === "workspace") {
+          const displayTarget = classified.line
+            ? `${classified.path}:${classified.line}`
+            : classified.path;
+          const triggerOpen = (
+            event: MouseEvent<HTMLAnchorElement> | KeyboardEvent<HTMLAnchorElement>,
+          ) => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (onOpenWorkspaceFile && classified.path) {
+              onOpenWorkspaceFile(classified.path, classified.line);
+              return;
             }
-            onClick={triggerOpen}
-            onKeyDown={(event) => {
-              if (event.key === "Enter" || event.key === " ") triggerOpen(event);
-            }}
+            if (displayTarget) void copyTextFallback(displayTarget);
+            showNotice(`已阻止页面跳转，路径已复制：${displayTarget || classified.raw}`);
+          };
+          return (
+            <a
+              {...rest}
+              role="button"
+              tabIndex={0}
+              className="markdown-file-link"
+              data-workspace-file={displayTarget}
+              title={
+                title ||
+                (onOpenWorkspaceFile
+                  ? `在右侧文件面板打开 ${displayTarget}`
+                  : `工作区路径（点击复制）：${displayTarget}`)
+              }
+              onClick={triggerOpen}
+              onKeyDown={(event) => {
+                if (event.key === "Enter" || event.key === " ") triggerOpen(event);
+              }}
+            >
+              {linkChildren}
+            </a>
+          );
+        }
+        return (
+          <span
+            className="text-muted-foreground"
+            title={title || "已拦截不安全的链接跳转"}
           >
             {linkChildren}
-          </a>
+          </span>
         );
-      }
-      return (
-        <span
-          className="text-muted-foreground"
-          title={title || "已拦截不安全的链接跳转"}
-        >
-          {linkChildren}
-        </span>
-      );
-    },
-  }), [onOpenWorkspaceFile]);
+      },
+    }),
+    [onOpenWorkspaceFile],
+  );
 
   return (
-    <div className="markdown-body min-w-0 max-w-full text-sm leading-6 break-words">
+    <div className={cn("markdown-body min-w-0 max-w-full break-words", className)}>
       <ReactMarkdown remarkPlugins={REMARK_PLUGINS} components={components}>
         {children}
       </ReactMarkdown>

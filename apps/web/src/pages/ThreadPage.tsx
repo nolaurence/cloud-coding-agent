@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AlertCircle, Archive, ArrowLeft, ArrowLeftRight, FolderGit2, ListChecks, PanelRightOpen, Share2 } from "lucide-react";
+import { AlertCircle, Archive, ArrowLeft, ArrowLeftRight, FolderGit2, ListChecks, PanelRightOpen, Search, Share2 } from "lucide-react";
 import { useParams } from "react-router-dom";
 import { resolveThreadModel, resolveThreadModelProviderId } from "@cca/protocol";
 import type { AgentMode, ModelRef, PermissionMode } from "@cca/protocol";
@@ -19,6 +19,12 @@ import { SessionOverview } from "../components/SessionOverview";
 import { inlineOverviewWidth, INLINE_OVERVIEW_INSET } from "../lib/sessionOverviewLayout";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
 import type { HtmlRenderPreviewTarget } from "../components/HtmlRenderFrame";
+import { ReadAloudBar } from "../components/chat/ReadAloudBar";
+import {
+  formatQuotedMarkdown,
+  type SideChatLaunchRequest,
+} from "../components/chat/SideChatPane";
+import type { AssistantSelectionPayload } from "../components/chat/AssistantSelectionToolbar";
 
 const DshTrajectory = lazy(() => import("../components/DshTrajectory"));
 type ThreadView = "chat" | "trajectory";
@@ -50,6 +56,7 @@ export function ThreadPage() {
   const setPanelPlacement = useApp((s) => s.setPanelPlacement);
   const shareDialogOpen = useApp((s) => s.shareDialogOpen);
   const setShareDialogOpen = useApp((s) => s.setShareDialogOpen);
+  const setComposerDraft = useApp((s) => s.setComposerDraft);
 
   const running = useThreadSelector(threadId, (s) => s.running);
   const queuedMessages = useThreadSelector(threadId, (s) => s.queuedMessages);
@@ -80,7 +87,9 @@ export function ThreadPage() {
   const [viewingSubagentId, setViewingSubagentId] = useState<string | null>(null);
   const [imageToOpen, setImageToOpen] = useState<ImagePreviewTarget | null>(null);
   const [htmlRenderToOpen, setHtmlRenderToOpen] = useState<HtmlRenderPreviewTarget | null>(null);
+  const [sideChatToOpen, setSideChatToOpen] = useState<SideChatLaunchRequest | null>(null);
   const [fileToOpen, setFileToOpen] = useState<WorkspaceFileTarget | null>(null);
+  const [findTrigger, setFindTrigger] = useState(0);
   const [overviewOpen, setOverviewOpen] = useState(() => {
     try { return localStorage.getItem("cca:session-overview") !== "0"; } catch { return true; }
   });
@@ -180,6 +189,52 @@ export function ThreadPage() {
     [sendMessage, threadId],
   );
 
+  const handleCiteText = useCallback(
+    (quotedText: string) => {
+      if (!threadId || !canInteract) return;
+      const draftKey = threadComposerDraftKey(threadId);
+      const current = useApp.getState().composerDrafts[draftKey] ?? "";
+      const snippet = formatQuotedMarkdown(quotedText);
+      const next = current.trim() ? `${current.trimEnd()}\n\n${snippet}` : snippet;
+      setComposerDraft(draftKey, next);
+      window.requestAnimationFrame(() => {
+        const textarea = composerOverlayRef.current?.querySelector<HTMLTextAreaElement>("textarea");
+        if (textarea) {
+          textarea.focus();
+          textarea.setSelectionRange(next.length, next.length);
+        }
+      });
+    },
+    [canInteract, setComposerDraft, threadId],
+  );
+
+  const handleAskInSideChat = useCallback(
+    (selection: AssistantSelectionPayload) => {
+      if (!threadId || !canManageThread) return;
+      setSideChatToOpen({
+        id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+        quoteText: selection.text,
+        sourceThreadId: threadId,
+        projectId: thread?.projectId,
+        model: effectiveModel,
+        agentMode,
+        permissionMode,
+        runtime: thread?.runtime === "dsh" ? "dsh" : "codex",
+      });
+      setPanelOpen(true);
+    },
+    [
+      agentMode,
+      canManageThread,
+      effectiveModel,
+      permissionMode,
+      setPanelOpen,
+      thread?.projectId,
+      thread?.runtime,
+      threadId,
+    ],
+  );
+
   const overviewCallbacks = useMemo(
     () => ({ onJump: jumpToTurn, onOpenChanges: openOverviewChanges }),
     [jumpToTurn, openOverviewChanges],
@@ -237,6 +292,7 @@ export function ThreadPage() {
     setViewingSubagentId(null);
     setImageToOpen(null);
     setHtmlRenderToOpen(null);
+    setSideChatToOpen(null);
     setFileToOpen(null);
     setRevealTurn(null);
     setTabToOpen(null);
@@ -299,6 +355,7 @@ export function ThreadPage() {
             }}
             imageToOpen={imageToOpen?.threadId === threadId ? imageToOpen : null}
             htmlRenderToOpen={htmlRenderToOpen?.threadId === threadId ? htmlRenderToOpen : null}
+            sideChatToOpen={sideChatToOpen?.sourceThreadId === threadId ? sideChatToOpen : null}
             fileToOpen={fileToOpen}
             onClose={() => setPanelOpen(false)}
           />
@@ -363,6 +420,20 @@ export function ThreadPage() {
                 概览
               </Button>
               <div className="hidden items-center gap-0.5 md:flex">
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  aria-label="在对话中查找"
+                  title="在对话中查找 (⌘F)"
+                  className="text-muted-foreground"
+                  onClick={() => {
+                    selectView("chat");
+                    setFindTrigger((value) => value + 1);
+                  }}
+                >
+                  <Search className="h-4 w-4" />
+                </Button>
                 <Button
                   type="button"
                   variant="ghost"
@@ -440,6 +511,7 @@ export function ThreadPage() {
               <ChatView
                 threadId={threadId}
                 revealTurn={revealTurn}
+                findTrigger={findTrigger}
                 bottomInset={canInteract ? composerHeight : 0}
                 selectedSubagentId={viewingSubagentId}
                 onSubagentViewChange={setViewingSubagentId}
@@ -447,6 +519,8 @@ export function ThreadPage() {
                 onOpenHtmlRender={canManageThread ? handleOpenHtmlRender : undefined}
                 onOpenWorkspaceFile={canManageThread ? handleOpenWorkspaceFile : undefined}
                 onSendMessage={canInteract ? handleChatSendMessage : undefined}
+                onCiteText={canInteract ? handleCiteText : undefined}
+                onAskInSideChat={canManageThread ? handleAskInSideChat : undefined}
               />
             )}
           </ErrorBoundary>
@@ -481,6 +555,7 @@ export function ThreadPage() {
               />
               <div className="relative mx-auto w-full max-w-[var(--chat-content-max-width)] px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
                 <div className="pointer-events-auto">
+                  <ReadAloudBar />
                   {pendingPermission && (
                     <div className="mx-auto mb-2 w-full rounded-2xl border border-warning/35 bg-warning-surface p-3 text-foreground shadow-sm">
                       <div className="flex items-start gap-2">
