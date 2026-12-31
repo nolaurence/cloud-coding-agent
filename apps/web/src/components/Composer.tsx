@@ -25,7 +25,10 @@ import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerCompletionMenu, type ComposerCompletionItem } from "./ComposerCompletionMenu";
 import { ContextUsageIndicator } from "./ContextUsageIndicator";
 import { ComposerCitationStrip, QueuedRunsStrip } from "./chat/ComposerPrimitives";
-import { formatQuotedMarkdown } from "./chat/SideChatPane";
+import {
+  serializeCitationToMarkdown,
+  type AssistantCitationData,
+} from "../lib/assistantCitations";
 import type {
   ContextCompactionResult,
   ContextUsage,
@@ -68,9 +71,8 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export interface ComposerQuoteItem {
+export interface ComposerQuoteItem extends AssistantCitationData {
   readonly id: string;
-  readonly text: string;
 }
 
 const isMacPlatform =
@@ -412,7 +414,7 @@ export function Composer({
   };
 
   const buildPayload = () => {
-    const quotePrefix = quotes.map((quote) => formatQuotedMarkdown(quote.text)).join("");
+    const quotePrefix = quotes.map((quote) => serializeCitationToMarkdown(quote)).join("");
     let { prompt, attachments } = project
       ? buildFileMentionPayload(text)
       : { prompt: text, attachments: [] };

@@ -26,6 +26,7 @@ import {
 } from "../lib/timelinePositionStore";
 import { findMatchesInTimeline } from "../lib/threadFind";
 import { readAloudController } from "../lib/readAloud";
+import type { AssistantCitationData } from "../lib/assistantCitations";
 import { cn } from "../lib/utils";
 import { HtmlRenderFrame, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame";
 import { McpAppFrame } from "./McpAppFrame";
@@ -144,7 +145,7 @@ export function ChatView({
   onOpenHtmlRender,
   onOpenWorkspaceFile,
   onSendMessage,
-  onCiteText,
+  onCiteSelection,
   onAskInSideChat,
   revealTurn,
 }: {
@@ -161,7 +162,7 @@ export function ChatView({
   onOpenHtmlRender?: (target: HtmlRenderPreviewTarget) => void;
   onOpenWorkspaceFile?: (filePath: string, line?: number) => void;
   onSendMessage?: (text: string) => Promise<void>;
-  onCiteText?: (text: string) => void;
+  onCiteSelection?: (citation: AssistantCitationData) => void;
   onAskInSideChat?: (selection: AssistantSelectionPayload) => void;
   revealTurn?: { turnId: string; requestId: number } | null;
 }) {
@@ -514,6 +515,44 @@ export function ChatView({
     [threadId],
   );
 
+  const citationRevealTimerRef = useRef<number | null>(null);
+  useEffect(() => {
+    return () => {
+      if (citationRevealTimerRef.current !== null) {
+        window.clearTimeout(citationRevealTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleRevealCitation = useCallback(
+    (citation: AssistantCitationData) => {
+      if (!citation.messageId) return;
+      const targetRowId = `message:${citation.messageId}`;
+      const index = rows.findIndex((row) => row.id === targetRowId);
+      if (index < 0) return;
+      pinnedRef.current = false;
+      setAtBottom(false);
+      void listRef.current?.scrollToIndex({ index, animated: true, viewPosition: 0.3 });
+      const snippet = citation.text.trim().slice(0, 80);
+      if (!snippet) return;
+      if (citationRevealTimerRef.current !== null) {
+        window.clearTimeout(citationRevealTimerRef.current);
+      }
+      window.setTimeout(() => {
+        applyThreadFindHighlights(viewportElement, snippet, {
+          id: `${targetRowId}#0`,
+          rowId: targetRowId,
+          occurrenceInRow: 0,
+        });
+        citationRevealTimerRef.current = window.setTimeout(() => {
+          citationRevealTimerRef.current = null;
+          if (!findOpen) clearThreadFindHighlights();
+        }, 2200);
+      }, 260);
+    },
+    [findOpen, rows, viewportElement],
+  );
+
   const shouldShowAuthors =
     showAuthors ??
     Boolean(thread?.shared || thread?.access === "readonly" || thread?.access === "collaborate");
@@ -526,10 +565,12 @@ export function ChatView({
       onOpenImage,
       onOpenHtmlRender,
       onSendMessage,
-      onCiteText,
+      onCiteSelection,
+      onRevealCitation: handleRevealCitation,
     }),
     [
-      onCiteText,
+      handleRevealCitation,
+      onCiteSelection,
       onOpenHtmlRender,
       onOpenImage,
       onSendMessage,
@@ -747,7 +788,7 @@ export function ChatView({
           {!selectedSubagent && !isEmpty && (
             <AssistantSelectionToolbar
               viewport={viewportElement}
-              onCite={onCiteText ? (selection) => onCiteText(selection.text) : undefined}
+              onCite={onCiteSelection}
               onAskInSideChat={onAskInSideChat}
               onReadFromHere={canReadAloud ? handleReadSelection : undefined}
             />

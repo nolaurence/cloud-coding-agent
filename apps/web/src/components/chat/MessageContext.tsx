@@ -1,6 +1,7 @@
 import { createContext } from "react";
 import type { ImagePreviewTarget } from "../../lib/imagePreview";
 import type { HtmlRenderPreviewTarget } from "../HtmlRenderFrame";
+import type { AssistantCitationData } from "../../lib/assistantCitations";
 
 export const shortTimeFormatter = new Intl.DateTimeFormat("zh-CN", {
   hour: "2-digit",
@@ -65,7 +66,8 @@ export interface MessageContextValue {
   onOpenImage?: (image: ImagePreviewTarget) => void;
   onOpenHtmlRender?: (target: HtmlRenderPreviewTarget) => void;
   onSendMessage?: (text: string) => Promise<void>;
-  onCiteText?: (text: string) => void;
+  onCiteSelection?: (citation: AssistantCitationData) => void;
+  onRevealCitation?: (citation: AssistantCitationData) => void;
 }
 
 export const MessageContext = createContext<MessageContextValue>({

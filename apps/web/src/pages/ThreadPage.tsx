@@ -25,6 +25,7 @@ import { ComposerContextStrip } from "../components/chat/ComposerContextStrip";
 import { ContextUsageIndicator } from "../components/ContextUsageIndicator";
 import { type SideChatLaunchRequest } from "../components/chat/SideChatPane";
 import type { AssistantSelectionPayload } from "../components/chat/AssistantSelectionToolbar";
+import type { AssistantCitationData } from "../lib/assistantCitations";
 
 const DshTrajectory = lazy(() => import("../components/DshTrajectory"));
 type ThreadView = "chat" | "trajectory";
@@ -190,14 +191,20 @@ export function ThreadPage() {
     [sendMessage, threadId],
   );
 
-  const handleCiteText = useCallback(
-    (quotedText: string) => {
+  const handleCiteSelection = useCallback(
+    (citation: AssistantCitationData) => {
       if (!threadId || !canInteract) return;
-      const cleaned = quotedText.trim();
+      const cleaned = citation.text.trim();
       if (!cleaned) return;
       setComposerQuotes((current) => [
         ...current,
-        { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text: cleaned },
+        {
+          id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+          messageId: citation.messageId,
+          text: cleaned,
+          prefix: citation.prefix,
+          suffix: citation.suffix,
+        },
       ]);
       window.requestAnimationFrame(() => {
         composerOverlayRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
@@ -212,6 +219,9 @@ export function ThreadPage() {
       setSideChatToOpen({
         id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
         quoteText: selection.text,
+        quotePrefix: selection.prefix,
+        quoteSuffix: selection.suffix,
+        sourceMessageId: selection.messageId,
         sourceThreadId: threadId,
         projectId: thread?.projectId,
         model: effectiveModel,
@@ -518,7 +528,7 @@ export function ThreadPage() {
                 onOpenHtmlRender={canManageThread ? handleOpenHtmlRender : undefined}
                 onOpenWorkspaceFile={canManageThread ? handleOpenWorkspaceFile : undefined}
                 onSendMessage={canInteract ? handleChatSendMessage : undefined}
-                onCiteText={canInteract ? handleCiteText : undefined}
+                onCiteSelection={canInteract ? handleCiteSelection : undefined}
                 onAskInSideChat={canManageThread ? handleAskInSideChat : undefined}
               />
             )}

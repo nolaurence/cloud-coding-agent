@@ -1,6 +1,10 @@
 import { useState, type ReactNode } from "react";
-import { ArrowUp, ChevronDown, Paperclip, Quote, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Paperclip, X } from "lucide-react";
 import type { QueuedTurnItem } from "@cca/protocol";
+import {
+  flattenCitationText,
+  type AssistantCitationData,
+} from "../../lib/assistantCitations";
 import { cn } from "../../lib/utils";
 
 export type ComposerBannerVariant = "default" | "warning" | "error";
@@ -159,12 +163,67 @@ export function QueuedRunsStrip({
   );
 }
 
-/** 对齐 t3code-chinese 的引用片段卡片条：划词引用时显示在输入区顶部，可一键取消。 */
+/** 直接对齐 t3code-chinese AssistantCitationChip.tsx 的原版引用卡片样式。 */
+export const CITATION_CARD_CLASS_NAME =
+  "block w-full min-w-0 rounded-lg bg-black/10 px-2.5 py-1.5 text-start text-sm leading-relaxed text-muted-foreground no-underline [overflow-wrap:anywhere] transition-colors hover:bg-black/14 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring dark:bg-black/35 dark:hover:bg-black/50";
+
+export function CitationPreviewContent({ citation }: { citation: AssistantCitationData }) {
+  const flatText = flattenCitationText(citation.text);
+  const flatPrefix = flattenCitationText(citation.prefix);
+  const flatSuffix = flattenCitationText(citation.suffix);
+  const hasContext = Boolean(flatPrefix || flatSuffix);
+
+  return (
+    <span className="line-clamp-2">
+      {hasContext ? (
+        <>
+          {flatPrefix ? `…${flatPrefix} ` : null}
+          <mark className="rounded-sm bg-foreground/12 px-0.5 text-foreground">
+            {flatText}
+          </mark>
+          {flatSuffix ? ` ${flatSuffix}…` : null}
+        </>
+      ) : (
+        <mark className="rounded-sm bg-foreground/12 px-0.5 text-foreground">{flatText}</mark>
+      )}
+    </span>
+  );
+}
+
+/** 对齐 t3code-chinese AssistantCitationEmbed：用户气泡内嵌高亮引用卡片，点击可跳回原助手回复。 */
+export function AssistantCitationCard({
+  citation,
+  onClick,
+}: {
+  citation: AssistantCitationData;
+  onClick?: () => void;
+}) {
+  if (onClick && citation.messageId) {
+    return (
+      <button
+        type="button"
+        data-thread-find-ignore=""
+        aria-label={`跳转到原回复：${flattenCitationText(citation.text).slice(0, 60)}`}
+        onClick={onClick}
+        className={cn(CITATION_CARD_CLASS_NAME, "cursor-pointer")}
+      >
+        <CitationPreviewContent citation={citation} />
+      </button>
+    );
+  }
+  return (
+    <div data-thread-find-ignore="" className={CITATION_CARD_CLASS_NAME}>
+      <CitationPreviewContent citation={citation} />
+    </div>
+  );
+}
+
+/** 对齐 t3code-chinese 的输入框引用片段卡片条：划词引用时显示在输入区顶部，可一键取消。 */
 export function ComposerCitationStrip({
   quotes,
   onRemove,
 }: {
-  quotes: readonly { readonly id: string; readonly text: string }[];
+  quotes: readonly (AssistantCitationData & { readonly id: string })[];
   onRemove: (id: string) => void;
 }) {
   if (quotes.length === 0) return null;
@@ -173,18 +232,17 @@ export function ComposerCitationStrip({
       {quotes.map((quote) => (
         <div
           key={quote.id}
-          className="flex items-start gap-2 rounded-xl border border-border/80 bg-muted/65 px-2.5 py-1.5 text-xs text-foreground/90"
+          className="flex items-start gap-2 rounded-lg bg-black/8 px-2.5 py-1.5 text-start text-sm leading-relaxed text-muted-foreground dark:bg-black/35"
         >
-          <Quote className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <p className="line-clamp-2 min-w-0 flex-1 whitespace-pre-wrap break-words leading-relaxed">
-            {quote.text}
-          </p>
+          <div className="min-w-0 flex-1">
+            <CitationPreviewContent citation={quote} />
+          </div>
           <button
             type="button"
             aria-label="移除引用"
             title="移除引用"
             onClick={() => onRemove(quote.id)}
-            className="flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="mt-0.5 flex size-5 shrink-0 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <X className="size-3" />
           </button>

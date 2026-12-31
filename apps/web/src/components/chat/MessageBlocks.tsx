@@ -28,8 +28,13 @@ import { downloadFile } from "../../lib/client";
 import { useApp } from "../../lib/store";
 import { reasoningPreview } from "../../lib/chatTimeline";
 import { readAloudController } from "../../lib/readAloud";
+import {
+  parseUserMessageCitations,
+  type AssistantCitationData,
+} from "../../lib/assistantCitations";
 import { Markdown } from "../Markdown";
 import { cn } from "../../lib/utils";
+import { AssistantCitationCard } from "./ComposerPrimitives";
 import {
   firstLine,
   formatDayAwareTimestamp,
@@ -404,9 +409,13 @@ function MessageFile({
 const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
   content,
   skills,
+  citations,
+  onRevealCitation,
 }: {
   content: string;
   skills: readonly string[];
+  citations: readonly AssistantCitationData[];
+  onRevealCitation?: (citation: AssistantCitationData) => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [canCollapse, setCanCollapse] = useState(false);
@@ -423,7 +432,7 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
     const observer = new ResizeObserver(measure);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [content, skills.length]);
+  }, [content, skills.length, citations.length]);
 
   const isCollapsed = canCollapse && !expanded;
 
@@ -442,9 +451,9 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
             : undefined
         }
       >
-        <div ref={contentRef}>
+        <div ref={contentRef} className="flex min-w-0 flex-col gap-1.5">
           {skills.length > 0 && (
-            <div className="mb-1 flex flex-wrap gap-1.5 text-xs leading-5 text-muted-foreground">
+            <div className="flex flex-wrap gap-1.5 text-xs leading-5 text-muted-foreground">
               {skills.map((skill) => (
                 <span
                   key={skill}
@@ -452,6 +461,21 @@ const CollapsibleUserMessageBody = memo(function CollapsibleUserMessageBody({
                 >
                   <Sparkles className="size-3" />/{skill}
                 </span>
+              ))}
+            </div>
+          )}
+          {citations.length > 0 && (
+            <div className="flex min-w-0 flex-col gap-1.5">
+              {citations.map((citation, index) => (
+                <AssistantCitationCard
+                  key={`${citation.messageId ?? "quote"}-${index}`}
+                  citation={citation}
+                  onClick={
+                    onRevealCitation && citation.messageId
+                      ? () => onRevealCitation(citation)
+                      : undefined
+                  }
+                />
               ))}
             </div>
           )}
@@ -509,7 +533,7 @@ export const AssistantMessage = memo(function AssistantMessage({
   alwaysShowMeta?: boolean;
   showReasoning?: boolean;
 }) {
-  const { threadId, shareToken, onCiteText } = useContext(MessageContext);
+  const { threadId, shareToken, onCiteSelection } = useContext(MessageContext);
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
   const readAloudId = `${threadId}:${message.id}`;
@@ -557,10 +581,17 @@ export const AssistantMessage = memo(function AssistantMessage({
           )}
         >
           {message.text && <CopyAction text={message.text} label="复制回复" />}
-          {message.text && onCiteText && (
+          {message.text && onCiteSelection && (
             <IconAction
               label="引用回复"
-              onClick={() => onCiteText(firstLine(message.text) || message.text.slice(0, 160))}
+              onClick={() =>
+                onCiteSelection({
+                  messageId: message.id,
+                  text: firstLine(message.text) || message.text.slice(0, 160),
+                  prefix: "",
+                  suffix: "",
+                })
+              }
             >
               <Reply className="size-3.5" />
             </IconAction>
@@ -585,16 +616,17 @@ export const UserMessage = memo(function UserMessage({
   groupedWithPrevious?: boolean;
   groupedWithNext?: boolean;
 }) {
-  const { threadId, shareToken, showAuthors } = useContext(MessageContext);
+  const { threadId, shareToken, showAuthors, onRevealCitation } = useContext(MessageContext);
   const currentUsername = useApp((state) => state.user?.username);
   const skillMatch = message.text.match(
     /^Use these skills for this request: ([^\n]+)\.\n\n([\s\S]*)$/,
   );
   const skills = skillMatch?.[1]?.split(", ").filter(Boolean) ?? [];
-  const content = skillMatch?.[2] ?? message.text;
+  const rawContent = skillMatch?.[2] ?? message.text;
+  const { citations, body: content } = parseUserMessageCitations(rawContent);
   const images = message.attachments?.filter((attachment) => attachment.kind === "image") ?? [];
   const files = message.attachments?.filter((attachment) => attachment.kind === "file") ?? [];
-  const hasTextBody = Boolean(content || skills.length > 0);
+  const hasTextBody = Boolean(content || skills.length > 0 || citations.length > 0);
   const mediaAboveText = images.length > 0 && hasTextBody;
   const filesAboveText = files.length > 0 && hasTextBody;
   const collage = images.length > 1;
@@ -679,7 +711,12 @@ export const UserMessage = memo(function UserMessage({
               groupedWithNext && "rounded-br-md",
             )}
           >
-            <CollapsibleUserMessageBody content={content} skills={skills} />
+            <CollapsibleUserMessageBody
+              content={content}
+              skills={skills}
+              citations={citations}
+              onRevealCitation={onRevealCitation}
+            />
           </div>
         )}
       </div>

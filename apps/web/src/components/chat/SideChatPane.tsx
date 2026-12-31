@@ -10,6 +10,9 @@ import { Composer, type ComposerQuoteItem } from "../Composer";
 export interface SideChatLaunchRequest {
   readonly id: string;
   readonly quoteText: string;
+  readonly quotePrefix?: string;
+  readonly quoteSuffix?: string;
+  readonly sourceMessageId?: string;
   readonly sourceThreadId: string;
   readonly projectId?: string;
   readonly model?: ModelRef;
@@ -53,7 +56,17 @@ export function SideChatPane({
   const [composerHeight, setComposerHeight] = useState(0);
   const [error, setError] = useState("");
   const [quotes, setQuotes] = useState<ComposerQuoteItem[]>(() =>
-    request.quoteText.trim() ? [{ id: request.id, text: request.quoteText.trim() }] : [],
+    request.quoteText.trim()
+      ? [
+          {
+            id: request.id,
+            messageId: request.sourceMessageId,
+            text: request.quoteText.trim(),
+            prefix: request.quotePrefix ?? "",
+            suffix: request.quoteSuffix ?? "",
+          },
+        ]
+      : [],
   );
   const draftKey = `side-chat:${request.id}`;
 

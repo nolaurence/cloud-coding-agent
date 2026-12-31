@@ -1,10 +1,13 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { MessagesSquare, Quote, Volume2 } from "lucide-react";
+import {
+  extractSelectionContext,
+  type AssistantCitationData,
+} from "../../lib/assistantCitations";
 
-export interface AssistantSelectionPayload {
+export interface AssistantSelectionPayload extends AssistantCitationData {
   readonly messageId: string;
-  readonly text: string;
 }
 
 const MAX_CITATION_LENGTH = 2400;
@@ -12,6 +15,8 @@ const MAX_CITATION_LENGTH = 2400;
 interface CapturedSelection {
   readonly messageId: string;
   readonly text: string;
+  readonly prefix: string;
+  readonly suffix: string;
   readonly rect: DOMRect;
   readonly bounds: DOMRect;
 }
@@ -51,7 +56,17 @@ function captureAssistantSelection(viewport: HTMLElement): CapturedSelection | n
     rect.left < bounds.right - 4;
   if (!visible) return null;
 
-  return { messageId, text, rect, bounds };
+  const context = extractSelectionContext(startSource, range);
+  if (!context) return null;
+
+  return {
+    messageId,
+    text: context.text,
+    prefix: context.prefix,
+    suffix: context.suffix,
+    rect,
+    bounds,
+  };
 }
 
 /**
@@ -153,6 +168,13 @@ export function AssistantSelectionToolbar({
     setCaptured(null);
   };
 
+  const payload: AssistantSelectionPayload = {
+    messageId: captured.messageId,
+    text: captured.text,
+    prefix: captured.prefix,
+    suffix: captured.suffix,
+  };
+
   return createPortal(
     <div
       ref={toolbarRef}
@@ -167,7 +189,7 @@ export function AssistantSelectionToolbar({
           type="button"
           disabled={tooLong}
           onClick={() => {
-            onCite({ messageId: captured.messageId, text: captured.text });
+            onCite(payload);
             clearAndDismiss();
           }}
           className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-45"
@@ -181,7 +203,7 @@ export function AssistantSelectionToolbar({
           type="button"
           disabled={tooLong}
           onClick={() => {
-            onAskInSideChat({ messageId: captured.messageId, text: captured.text });
+            onAskInSideChat(payload);
             clearAndDismiss();
           }}
           className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-45"
@@ -194,7 +216,7 @@ export function AssistantSelectionToolbar({
         <button
           type="button"
           onClick={() => {
-            onReadFromHere({ messageId: captured.messageId, text: captured.text });
+            onReadFromHere(payload);
             clearAndDismiss();
           }}
           className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent"
