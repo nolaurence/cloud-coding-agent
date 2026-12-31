@@ -31,6 +31,13 @@
         const background = isDark ? darkBackground : lightBackground;
         document.documentElement.classList.toggle("dark", isDark);
         document.documentElement.dataset.theme = theme;
+        const isStandalone =
+          window.matchMedia("(display-mode: standalone)").matches ||
+          window.matchMedia("(display-mode: fullscreen)").matches ||
+          window.navigator.standalone === true;
+        if (isStandalone) {
+          document.documentElement.dataset.standalone = "true";
+        }
         document.documentElement.style.backgroundColor = background;
         document.querySelector('meta[name="theme-color"]')?.setAttribute("content", background);
         document

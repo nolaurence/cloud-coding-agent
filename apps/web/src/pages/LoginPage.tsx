@@ -71,7 +71,7 @@ export function LoginPage() {
   };
 
   return (
-    <div className="flex h-dvh items-center justify-center overflow-y-auto bg-background px-4 text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
+    <div className="flex h-[var(--app-viewport-height,var(--app-viewport-default-height,100dvh))] items-center justify-center overflow-y-auto bg-background px-4 text-foreground pt-[env(safe-area-inset-top)] pb-[env(safe-area-inset-bottom)]">
       <div className="w-full max-w-sm rounded-2xl border border-border bg-card p-6 shadow-sm sm:p-7">
         <div className="mb-6 flex flex-col items-center gap-2 text-center">
           <BrandLogo className="mb-1 h-12 w-12" />

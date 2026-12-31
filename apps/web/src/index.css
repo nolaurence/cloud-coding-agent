@@ -5,6 +5,7 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 :root {
+  --app-viewport-default-height: 100dvh;
   --app-scrollbar-width: 6px;
   --app-scrollbar-thumb: #e5e5e5;
   --app-scrollbar-thumb-hover: #d4d4d4;
@@ -199,6 +200,28 @@ body,
   height: 100%;
   overscroll-behavior: none;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* 修复 iOS Standalone PWA（viewport-fit=cover）下 100dvh 冷启动偏矮导致的底部大块空白 */
+@media (display-mode: standalone), (display-mode: fullscreen) {
+  :root {
+    --app-viewport-default-height: 100vh;
+  }
+  html,
+  body,
+  #root {
+    height: var(--app-viewport-height, 100vh);
+  }
+}
+
+html[data-standalone="true"] {
+  --app-viewport-default-height: 100vh;
+  height: var(--app-viewport-height, 100vh);
+}
+
+html[data-standalone="true"] body,
+html[data-standalone="true"] #root {
+  height: var(--app-viewport-height, 100vh);
 }
 
 body {

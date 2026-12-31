@@ -118,7 +118,7 @@ export function AppLayout() {
   }, []);
 
   return (
-    <div className="relative flex h-[var(--app-viewport-height,100dvh)] overflow-hidden bg-sidebar">
+    <div className="relative flex h-[var(--app-viewport-height,var(--app-viewport-default-height,100dvh))] overflow-hidden bg-sidebar">
       <div className="hidden h-full min-h-0 shrink-0 md:flex">
         <NavRail
           sidebarCollapsed={sidebarCollapsed}

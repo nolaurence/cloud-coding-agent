@@ -387,7 +387,7 @@ export function McpAppFrame({
             "relative overflow-hidden",
             app.prefersBorder !== false && !fullscreen && "rounded-xl border border-border",
             fullscreen
-              ? "fixed inset-0 z-50 flex h-dvh w-dvw flex-col bg-background"
+              ? "fixed inset-0 z-50 flex h-[var(--app-viewport-default-height,100dvh)] w-dvw flex-col bg-background"
               : "size-full",
           )}
         >
