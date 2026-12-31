@@ -1,47 +1,65 @@
 .composer-surface {
-  border: 1px solid var(--border);
-  border-radius: 20px;
-  background: var(--card);
-  box-shadow: 0 1px 2px rgb(0 0 0 / 5%);
-  transition: border-color 150ms ease, box-shadow 150ms ease;
+  --chat-composer-glass-surface: var(--card);
+  --chat-composer-outline: rgb(0 0 0 / 8%);
+  --chat-composer-highlight: transparent;
+  position: relative;
+  border: 1px solid var(--chat-composer-outline);
+  border-radius: 1rem;
+  background: color-mix(in srgb, var(--chat-composer-glass-surface) var(--glass-opacity, 82%), transparent);
+  backdrop-filter: blur(18px) saturate(1.25);
+  -webkit-backdrop-filter: blur(18px) saturate(1.25);
+  box-shadow: var(--shadow-composer, 0 1px 2px rgb(0 0 0 / 5%));
+  transition: border-color 150ms ease, box-shadow 150ms ease, background-color 150ms ease;
 }
 
 .dark .composer-surface {
-  box-shadow: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  --chat-composer-glass-surface: var(--surface-raised);
+  --chat-composer-outline: rgb(255 255 255 / 7%);
+  --chat-composer-highlight: rgb(255 255 255 / 4%);
+  box-shadow:
+    inset 0 1px 0 var(--chat-composer-highlight),
+    var(--shadow-composer-dark, 0 14px 32px -18px rgb(0 0 0 / 75%));
 }
 
 .composer-surface:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
-  box-shadow: 0 2px 10px rgb(0 0 0 / 6%);
+  border-color: color-mix(in srgb, var(--foreground) 16%, var(--chat-composer-outline));
+  box-shadow: 0 2px 12px rgb(0 0 0 / 6%);
 }
 
 .dark .composer-surface:focus-within {
-  border-color: color-mix(in srgb, var(--foreground) 24%, var(--border));
-  box-shadow: 0 14px 32px -18px rgb(0 0 0 / 82%);
+  border-color: rgb(255 255 255 / 12%);
+  box-shadow:
+    inset 0 1px 0 rgb(255 255 255 / 6%),
+    0 14px 32px -18px rgb(0 0 0 / 82%);
 }
 
 .composer-surface.is-dragging {
-  border-color: var(--info);
-  background: color-mix(in srgb, var(--info) 6%, var(--card));
+  border-color: color-mix(in srgb, var(--primary) 70%, transparent);
+  background: color-mix(in srgb, var(--accent) 45%, var(--chat-composer-glass-surface));
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--primary) 55%, transparent);
 }
 
 .composer-icon-button {
   display: inline-flex;
-  width: 30px;
-  height: 30px;
-  flex: 0 0 30px;
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
   align-items: center;
   justify-content: center;
-  border-radius: 50%;
-  color: var(--ds-label-1);
-  background: var(--ds-hover);
-  transition: background-color 120ms ease, color 120ms ease;
+  border-radius: var(--control-radius);
+  color: var(--muted-foreground);
+  background: transparent;
+  transition: background-color 120ms ease, color 120ms ease, transform 100ms ease;
 }
 
 .composer-icon-button:hover:not(:disabled),
 .composer-icon-button[data-state="open"] {
   background: var(--accent);
   color: var(--foreground);
+}
+
+.composer-icon-button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
 .composer-icon-button:focus-visible,
@@ -126,18 +144,21 @@
 .composer-model-trigger {
   display: inline-flex;
   min-width: 0;
-  max-width: 280px;
-  height: 30px;
+  max-width: 260px;
+  height: 28px;
   align-items: center;
-  gap: 6px;
-  border-radius: 15px;
+  gap: 5px;
+  border-radius: var(--control-radius);
   padding: 0 8px;
-  font-size: 12px;
-  transition: background-color 120ms ease;
+  color: color-mix(in srgb, var(--foreground) 80%, transparent);
+  font-size: 13px;
+  font-weight: 500;
+  transition: background-color 120ms ease, color 120ms ease;
 }
 
 .composer-model-trigger:hover:not(:disabled), .composer-model-trigger[data-state="open"] {
   background: var(--accent);
+  color: var(--foreground);
 }
 
 .composer-model-trigger.is-prompt {
@@ -515,16 +536,16 @@
 .composer-textarea {
   display: block;
   width: 100%;
-  min-height: 36px;
+  min-height: 28px;
   max-height: 336px;
-  margin-top: 8px;
-  padding: 6px 14px;
+  margin-top: 0;
+  padding: 14px 16px 8px;
   resize: none;
   overflow-y: auto;
   background: transparent;
   color: var(--foreground);
   font-size: 14px;
-  line-height: 24px;
+  line-height: 1.6;
   outline: none;
 }
 
@@ -542,41 +563,43 @@
 
 .composer-toolbar {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
+  gap: 8px;
   min-width: 0;
-  margin-top: 8px;
-  padding: 2px 8px 6px;
+  margin-top: 0;
+  padding: 0 8px 8px;
 }
 
 .composer-leading-tools {
   display: flex;
-  flex: 0 1 auto;
-  flex-wrap: wrap;
+  flex: 0 0 auto;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
   min-width: 0;
-}
-
-.composer-leading-tools .composer-model-trigger {
-  flex-shrink: 0;
-  max-width: none;
 }
 
 .composer-trailing-tools {
   display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composer-footer-controls {
+  display: flex;
   flex: 0 1 auto;
   align-items: center;
   justify-content: flex-end;
-  gap: 8px;
+  gap: 2px;
   min-width: 0;
-  max-width: 100%;
-  margin-left: auto;
 }
 
-.composer-trailing-tools .composer-model-trigger {
+.composer-footer-controls .composer-model-trigger {
   flex: 0 1 auto;
   min-width: 0;
 }
@@ -586,100 +609,70 @@
   flex: none;
   align-items: center;
   justify-content: center;
-  width: 34px;
-  height: 34px;
-  border-radius: 50%;
-  background: var(--primary);
-  color: var(--primary-foreground);
-  transition: opacity 120ms ease, transform 120ms ease;
+  width: 32px;
+  height: 32px;
+  border-radius: 9999px;
+  background: var(--message-action);
+  color: var(--message-action-foreground);
+  box-shadow:
+    var(--inset-shadow-control-highlight, inset 0 1px rgb(255 255 255 / 16%)),
+    0 1px 2px color-mix(in srgb, var(--message-action) 24%, transparent);
+  transition: background-color 150ms ease, transform 150ms ease, box-shadow 150ms ease, opacity 150ms ease;
 }
 
 .composer-primary-button:hover:not(:disabled) {
-  opacity: 0.88;
+  background: var(--message-action-hover);
+  transform: scale(1.05);
 }
 
 .composer-primary-button:active:not(:disabled) {
-  transform: scale(0.95);
+  transform: scale(0.98);
+  box-shadow: var(--inset-shadow-control-pressed, inset 0 1px rgb(0 0 0 / 10%));
 }
 
 .composer-primary-button:disabled {
-  opacity: 0.4;
+  background: color-mix(in srgb, var(--foreground) 12%, transparent);
+  color: var(--muted-foreground);
+  box-shadow: none;
   cursor: default;
+  transform: none;
 }
 
-.composer-primary-button:focus-visible,
-.composer-steer-button:focus-visible,
-.composer-queue-button:focus-visible,
-.composer-attachment button:focus-visible,
-.composer-rail-arrow:focus-visible {
-  outline: 2px solid var(--ring);
-  outline-offset: 2px;
-}
-
-.composer-steer-button {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  gap: 4px;
-  height: 30px;
-  padding: 0 11px;
-  border-radius: 15px;
-  border: 1px solid color-mix(in srgb, var(--info) 35%, var(--border));
-  background: color-mix(in srgb, var(--info) 10%, var(--card));
-  color: var(--info-foreground);
-  font-size: 12px;
-  font-weight: 500;
-  transition: background-color 120ms ease, opacity 120ms ease, transform 120ms ease;
-}
-
-.composer-steer-button:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--info) 18%, var(--card));
-}
-
-.composer-steer-button:active:not(:disabled) {
-  transform: scale(0.96);
-}
-
-.composer-steer-button:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-
-.composer-queue-button {
+.composer-stop-button {
   display: inline-flex;
   flex: none;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  border-radius: 50%;
-  background: var(--ds-hover);
-  color: var(--ds-label-1);
-  transition: background-color 120ms ease, color 120ms ease, transform 120ms ease;
+  border-radius: 9999px;
+  background: color-mix(in srgb, var(--destructive) 90%, transparent);
+  color: #ffffff;
+  box-shadow:
+    var(--inset-shadow-control-highlight, inset 0 1px rgb(255 255 255 / 16%)),
+    0 1px 2px color-mix(in srgb, var(--destructive) 24%, transparent);
+  transition: background-color 150ms ease, transform 150ms ease, opacity 150ms ease;
 }
 
-.composer-queue-button:hover:not(:disabled) {
-  background: var(--accent);
-  color: var(--foreground);
+.composer-stop-button:hover:not(:disabled) {
+  background: var(--destructive);
 }
 
-.composer-queue-button:active:not(:disabled) {
-  transform: scale(0.95);
+.composer-stop-button:active:not(:disabled) {
+  transform: scale(0.97);
 }
 
-.composer-queue-button:disabled {
-  opacity: 0.45;
+.composer-stop-button:disabled {
+  opacity: 0.64;
   cursor: default;
 }
 
-.composer-queue-card {
-  margin-bottom: 8px;
-  border: 1px solid var(--border);
-  border-radius: 14px;
-  background: var(--card);
-  padding: 8px 12px;
-  box-shadow: 0 1px 3px rgb(0 0 0 / 5%);
+.composer-primary-button:focus-visible,
+.composer-stop-button:focus-visible,
+.composer-attachment button:focus-visible,
+.composer-rail-arrow:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
 }
 
 .composer-drop-overlay {

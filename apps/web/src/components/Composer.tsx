@@ -1,16 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import {
-  ArrowUp,
-  CornerDownLeft,
+  CornerUpRight,
   FolderSearch,
   ImagePlus,
+  ListPlus,
   Loader2,
-  Paperclip,
   Plus,
   Sparkles,
-  Square,
   Upload,
-  X,
 } from "lucide-react";
 import { DropdownMenu } from "radix-ui";
 import { buildFileMentionPayload } from "../lib/composerDrafts";
@@ -25,6 +22,8 @@ import {
 import { ComposerAttachments } from "./ComposerAttachments";
 import { ComposerCompletionMenu, type ComposerCompletionItem } from "./ComposerCompletionMenu";
 import { ContextUsageIndicator } from "./ContextUsageIndicator";
+import { ComposerCitationStrip, QueuedRunsStrip } from "./chat/ComposerPrimitives";
+import { formatQuotedMarkdown } from "./chat/SideChatPane";
 import type {
   ContextCompactionResult,
   ContextUsage,
@@ -67,6 +66,14 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+export interface ComposerQuoteItem {
+  readonly id: string;
+  readonly text: string;
+}
+
+const isMacPlatform =
+  typeof navigator !== "undefined" && /mac|iphone|ipad|ipod/i.test(navigator.platform || navigator.userAgent);
+
 export function Composer({
   draftKey,
   threadId,
@@ -75,6 +82,10 @@ export function Composer({
   contextBreakdownEnabled = false,
   running,
   queuedMessages = [],
+  quotes = [],
+  onRemoveQuote,
+  onClearQuotes,
+  attachedBanners,
   onSend,
   onSteer,
   onRemoveQueued,
@@ -95,6 +106,10 @@ export function Composer({
   contextBreakdownEnabled?: boolean;
   running: boolean;
   queuedMessages?: readonly QueuedTurnItem[];
+  quotes?: readonly ComposerQuoteItem[];
+  onRemoveQuote?: (id: string) => void;
+  onClearQuotes?: () => void;
+  attachedBanners?: ReactNode;
   onSend: (
     text: string,
     attachments: TurnAttachment[],
@@ -145,6 +160,7 @@ export function Composer({
   const [draggingFiles, setDraggingFiles] = useState(false);
   const dragDepthRef = useRef(0);
   const [contentMenuOpen, setContentMenuOpen] = useState(false);
+  const [steerModifierActive, setSteerModifierActive] = useState(false);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const imageInputRef = useRef<HTMLInputElement>(null);
@@ -155,7 +171,26 @@ export function Composer({
   const project = projects.find((candidate) => candidate.id === projectId);
   const canSendWhileRunning = Boolean(threadId);
   const submitBlocked = (!canSendWhileRunning && running) || submitting || compacting;
-  const hasDraftContent = Boolean(text.trim() || draftAttachments.length > 0);
+  const hasDraftContent = Boolean(text.trim() || draftAttachments.length > 0 || quotes.length > 0);
+
+  useEffect(() => {
+    if (!running || !canSendWhileRunning) {
+      setSteerModifierActive(false);
+      return;
+    }
+    const updateModifier = (event: KeyboardEvent) => {
+      setSteerModifierActive(event.altKey || (isMacPlatform ? event.metaKey : event.ctrlKey));
+    };
+    const clearModifier = () => setSteerModifierActive(false);
+    window.addEventListener("keydown", updateModifier, true);
+    window.addEventListener("keyup", updateModifier, true);
+    window.addEventListener("blur", clearModifier);
+    return () => {
+      window.removeEventListener("keydown", updateModifier, true);
+      window.removeEventListener("keyup", updateModifier, true);
+      window.removeEventListener("blur", clearModifier);
+    };
+  }, [canSendWhileRunning, running]);
 
   const resizeTextarea = useCallback(() => {
     const element = textareaRef.current;
@@ -284,6 +319,7 @@ export function Composer({
   };
 
   const buildPayload = () => {
+    const quotePrefix = quotes.map((quote) => formatQuotedMarkdown(quote.text)).join("");
     let { prompt, attachments } = project
       ? buildFileMentionPayload(text)
       : { prompt: text, attachments: [] };
@@ -297,7 +333,9 @@ export function Composer({
       const names = usedSkills.map((skill) => skill.name).join(", ");
       const alternation = usedSkills.map((skill) => escapeRegExp(skill.name)).join("|");
       prompt = prompt.replace(new RegExp(`(^|\\s)/(?:${alternation})(?=\\s|$)`, "g"), "$1");
-      prompt = `Use these skills for this request: ${names}.\n\n${prompt.trim()}`;
+      prompt = `Use these skills for this request: ${names}.\n\n${quotePrefix}${prompt.trim()}`;
+    } else if (quotePrefix) {
+      prompt = `${quotePrefix}${prompt.trim()}`;
     }
     return { prompt: prompt.trim(), attachments };
   };
@@ -376,6 +414,7 @@ export function Composer({
         }
       }
       clearComposerDraft(draftKey, sentText);
+      onClearQuotes?.();
       setTrigger(null);
       takeSentAttachments(sentAttachments);
       try {
@@ -508,84 +547,20 @@ export function Composer({
         />
       )}
 
-      {queuedMessages.length > 0 && (
-        <div className="composer-queue-card" role="region" aria-label="待发送队列">
-          <div className="flex items-center justify-between gap-2 text-[11.5px] text-muted-foreground">
-            <span>
-              待发送队列（{queuedMessages.length} 条 · {running ? "当前完成后自动发送" : "已暂停"}）
-            </span>
-            <div className="flex items-center gap-3">
-              {onSteer && (
-                <button
-                  type="button"
-                  disabled={steering}
-                  onClick={() => void steerQueued()}
-                  className="font-medium text-info-foreground hover:underline disabled:opacity-50"
-                >
-                  {steering ? "发送中…" : running ? "立刻插话" : "立即发送"}
-                </button>
-              )}
-              {onRemoveQueued && (
-                <button
-                  type="button"
-                  onClick={() => void removeQueued()}
-                  className="text-muted-foreground hover:text-foreground"
-                >
-                  清空
-                </button>
-              )}
-            </div>
-          </div>
-          <div className="mt-1.5 max-h-32 space-y-1 overflow-y-auto">
-            {queuedMessages.map((item) => {
-              const attachmentCount = item.attachments?.length ?? 0;
-              const previewText = item.text.trim();
-              return (
-                <div
-                  key={item.id}
-                  className="flex items-center justify-between gap-2 rounded-[10px] bg-muted/60 px-2.5 py-1 text-[12.5px] text-foreground"
-                >
-                  <span className="min-w-0 flex-1 truncate">
-                    {previewText || `附件（${attachmentCount}）`}
-                  </span>
-                  {previewText && attachmentCount > 0 && (
-                    <span className="inline-flex shrink-0 items-center gap-0.5 text-[11px] text-muted-foreground">
-                      <Paperclip className="size-3" aria-hidden="true" />
-                      {attachmentCount}
-                    </span>
-                  )}
-                  {onSteer && (
-                    <button
-                      type="button"
-                      disabled={steering}
-                      title={running ? "立刻插话发送该条" : "立即发送该条"}
-                      onClick={() => void steerQueued(item.id)}
-                      className="shrink-0 text-[11px] font-medium text-info-foreground hover:underline disabled:opacity-50"
-                    >
-                      {running ? "插话" : "发送"}
-                    </button>
-                  )}
-                  {onRemoveQueued && (
-                    <button
-                      type="button"
-                      title="移出队列"
-                      aria-label="移出队列"
-                      onClick={() => void removeQueued(item.id)}
-                      className="shrink-0 text-muted-foreground hover:text-foreground"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
+      <QueuedRunsStrip
+        items={queuedMessages}
+        running={running}
+        steering={steering}
+        onSendNow={onSteer ? (itemId) => void steerQueued(itemId) : undefined}
+        onRemove={onRemoveQueued ? (itemId) => void removeQueued(itemId) : undefined}
+      />
+
+      {attachedBanners}
 
       <div
+        data-slot="composer-host"
         className={cn(
-          "composer-surface relative",
+          "composer-surface relative z-10",
           draggingFiles && "is-dragging",
         )}
         onDragEnter={(event) => {
@@ -623,6 +598,9 @@ export function Composer({
             <span>文件最大 20 MB · 图片最大 10 MB</span>
           </div>
         )}
+        {quotes.length > 0 && onRemoveQuote && (
+          <ComposerCitationStrip quotes={quotes} onRemove={onRemoveQuote} />
+        )}
         {draftAttachments.length > 0 && (
           <ComposerAttachments
             attachments={draftAttachments}
@@ -644,8 +622,8 @@ export function Composer({
           placeholder={
             placeholder ??
             (running && canSendWhileRunning
-              ? "工作中… 回车排队，Alt+回车 立刻插话"
-              : "发送消息，@ 引用文件，/ 使用技能")
+              ? `工作中… 回车排队，${isMacPlatform ? "⌘" : "Ctrl"}/Alt+回车 立刻插话`
+              : "随时提问，@ 引用文件，/ 使用技能")
           }
           value={text}
           onChange={(event) => {
@@ -727,7 +705,7 @@ export function Composer({
                   className="composer-icon-button"
                   disabled={submitting || compacting}
                 >
-                  <Plus className="size-[18px]" aria-hidden="true" />
+                  <Plus className="size-4" aria-hidden="true" />
                 </button>
               </DropdownMenu.Trigger>
               <DropdownMenu.Portal>
@@ -735,7 +713,7 @@ export function Composer({
                   className="composer-popover composer-action-menu"
                   side="top"
                   align="start"
-                  sideOffset={12}
+                  sideOffset={10}
                   collisionPadding={12}
                   aria-label="添加内容"
                   onCloseAutoFocus={(event) => {
@@ -803,11 +781,13 @@ export function Composer({
                 </DropdownMenu.Content>
               </DropdownMenu.Portal>
             </DropdownMenu.Root>
-            {leadingControls}
           </div>
 
           <div className="composer-trailing-tools">
-            {footerControls}
+            <div className="composer-footer-controls">
+              {footerControls}
+              {leadingControls}
+            </div>
             {threadId && (
               <ContextUsageIndicator
                 usage={contextUsage ?? null}
@@ -817,48 +797,47 @@ export function Composer({
             {running && onInterrupt ? (
               <>
                 {canSendWhileRunning && hasDraftContent && (
-                  <>
-                    <button
-                      type="button"
-                      aria-label="立刻插话引导"
-                      title="立刻插话引导（Alt + Enter）"
-                      className="composer-steer-button"
-                      onClick={() => void submit("steer")}
-                      disabled={submitBlocked || uploadsPending || steering}
-                      aria-busy={steering}
-                    >
-                      {steering ? (
-                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                      ) : (
-                        <CornerDownLeft className="h-3.5 w-3.5" aria-hidden="true" />
-                      )}
-                      <span>插话</span>
-                    </button>
-                    <button
-                      type="button"
-                      aria-label="排入待发送队列"
-                      title="排入队列（当前完成后自动发送 · Enter）"
-                      className="composer-queue-button"
-                      onClick={() => void submit("queue")}
-                      disabled={submitBlocked || uploadsPending}
-                    >
-                      <ArrowUp className="h-4 w-4 stroke-[2.25]" />
-                    </button>
-                  </>
+                  <button
+                    type="button"
+                    aria-label={steerModifierActive ? "立刻插话引导" : "排入待发送队列"}
+                    title={
+                      steerModifierActive
+                        ? "立刻插话引导当前任务"
+                        : `点击排入队列，按住 ${isMacPlatform ? "⌘" : "Ctrl"}/Alt 点击可立刻插话`
+                    }
+                    className={actionButtonClass}
+                    onClick={(event) => {
+                      const shouldSteer =
+                        steerModifierActive || event.altKey || event.metaKey || event.ctrlKey;
+                      void submit(shouldSteer ? "steer" : "queue");
+                    }}
+                    disabled={submitBlocked || uploadsPending || steering}
+                    aria-busy={steering}
+                  >
+                    {steering ? (
+                      <Loader2 className="size-4 animate-spin" />
+                    ) : steerModifierActive ? (
+                      <CornerUpRight className="size-4" aria-hidden="true" />
+                    ) : (
+                      <ListPlus className="size-4" aria-hidden="true" />
+                    )}
+                  </button>
                 )}
                 <button
                   type="button"
-                  aria-label="停止任务"
-                  title="停止任务"
-                  className={actionButtonClass}
+                  aria-label={interrupting ? "正在停止" : "停止生成"}
+                  title={interrupting ? "正在停止…" : "停止生成"}
+                  className="composer-stop-button"
                   onClick={() => void stop()}
                   disabled={interrupting}
                   aria-busy={interrupting}
                 >
                   {interrupting ? (
-                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <Loader2 className="size-4 animate-spin" />
                   ) : (
-                    <Square className="h-3.5 w-3.5 fill-current" />
+                    <svg width="12" height="12" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true">
+                      <rect x="2" y="2" width="8" height="8" rx="1.5" />
+                    </svg>
                   )}
                 </button>
               </>
@@ -866,25 +845,43 @@ export function Composer({
               <button
                 type="button"
                 aria-label="发送消息"
-                title="发送消息"
+                title="发送消息 (Enter)"
                 className={actionButtonClass}
                 onClick={() => void submit()}
                 disabled={!hasDraftContent || submitBlocked || uploadsPending}
-                aria-busy={submitting || compacting || draftAttachments.some((item) => item.status === "uploading")}
+                aria-busy={
+                  submitting ||
+                  compacting ||
+                  draftAttachments.some((item) => item.status === "uploading")
+                }
               >
                 {submitting || compacting ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <Loader2 className="size-4 animate-spin" />
                 ) : (
-                  <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+                  <svg width="14" height="14" viewBox="0 0 14 14" fill="none" aria-hidden="true">
+                    <path
+                      d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                    />
+                  </svg>
                 )}
               </button>
             )}
           </div>
         </div>
-        {statusBar && (
-          <div className="border-t border-border/70">{statusBar}</div>
-        )}
       </div>
+
+      {statusBar && (
+        <div
+          data-slot="composer-context-strip"
+          className="mt-1 px-1 text-muted-foreground"
+        >
+          {statusBar}
+        </div>
+      )}
     </div>
   );
 }

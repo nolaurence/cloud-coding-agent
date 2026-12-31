@@ -55,6 +55,14 @@
   --border: rgba(0, 0, 0, 0.1);
   --input: rgba(0, 0, 0, 0.1);
   --ring: #4176e6;
+  --message-action: #0f1115;
+  --message-action-foreground: #ffffff;
+  --message-action-hover: #43454a;
+  --glass-opacity: 82%;
+  --shadow-composer: 0 1px 2px rgb(0 0 0 / 5%);
+  --shadow-composer-dark: 0 14px 32px -18px rgb(0 0 0 / 75%);
+  --inset-shadow-control-highlight: inset 0 1px rgb(255 255 255 / 16%);
+  --inset-shadow-control-pressed: inset 0 1px rgb(0 0 0 / 10%);
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -133,6 +141,10 @@
   --border: rgba(255, 255, 255, 0.08);
   --input: rgba(255, 255, 255, 0.12);
   --ring: #7aaaff;
+  --message-action: #f9fafb;
+  --message-action-foreground: #0f1115;
+  --message-action-hover: #ebeef2;
+  --glass-opacity: 82%;
   --chart-1: oklch(0.87 0 0);
   --chart-2: oklch(0.556 0 0);
   --chart-3: oklch(0.439 0 0);
@@ -777,6 +789,9 @@ button:disabled,
   --color-code: var(--ds-code-bg);
   --color-message: var(--message-surface);
   --color-message-foreground: var(--message-foreground);
+  --color-message-action: var(--message-action);
+  --color-message-action-foreground: var(--message-action-foreground);
+  --color-message-action-hover: var(--message-action-hover);
   --color-surface-raised: var(--surface-raised);
   --color-info: var(--info);
   --color-info-foreground: var(--info-foreground);

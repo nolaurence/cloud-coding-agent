@@ -6,7 +6,7 @@ import type { AgentMode, ModelRef, PermissionMode } from "@cca/protocol";
 import { useApp, useThreadSelector } from "../lib/store";
 import { threadComposerDraftKey } from "../lib/composerDrafts";
 import { ChatView } from "../components/ChatView";
-import { Composer } from "../components/Composer";
+import { Composer, type ComposerQuoteItem } from "../components/Composer";
 import { ComposerModelPicker } from "../components/ComposerModelPicker";
 import { ComposerPermissionPicker } from "../components/ComposerPermissionPicker";
 import { ErrorBoundary } from "../components/ErrorBoundary";
@@ -20,10 +20,8 @@ import { inlineOverviewWidth, INLINE_OVERVIEW_INSET } from "../lib/sessionOvervi
 import type { ImagePreviewTarget } from "../lib/imagePreview";
 import type { HtmlRenderPreviewTarget } from "../components/HtmlRenderFrame";
 import { ReadAloudBar } from "../components/chat/ReadAloudBar";
-import {
-  formatQuotedMarkdown,
-  type SideChatLaunchRequest,
-} from "../components/chat/SideChatPane";
+import { ComposerBannerAttachment } from "../components/chat/ComposerPrimitives";
+import { type SideChatLaunchRequest } from "../components/chat/SideChatPane";
 import type { AssistantSelectionPayload } from "../components/chat/AssistantSelectionToolbar";
 
 const DshTrajectory = lazy(() => import("../components/DshTrajectory"));
@@ -56,7 +54,6 @@ export function ThreadPage() {
   const setPanelPlacement = useApp((s) => s.setPanelPlacement);
   const shareDialogOpen = useApp((s) => s.shareDialogOpen);
   const setShareDialogOpen = useApp((s) => s.setShareDialogOpen);
-  const setComposerDraft = useApp((s) => s.setComposerDraft);
 
   const running = useThreadSelector(threadId, (s) => s.running);
   const queuedMessages = useThreadSelector(threadId, (s) => s.queuedMessages);
@@ -90,6 +87,7 @@ export function ThreadPage() {
   const [sideChatToOpen, setSideChatToOpen] = useState<SideChatLaunchRequest | null>(null);
   const [fileToOpen, setFileToOpen] = useState<WorkspaceFileTarget | null>(null);
   const [findTrigger, setFindTrigger] = useState(0);
+  const [composerQuotes, setComposerQuotes] = useState<ComposerQuoteItem[]>([]);
   const [overviewOpen, setOverviewOpen] = useState(() => {
     try { return localStorage.getItem("cca:session-overview") !== "0"; } catch { return true; }
   });
@@ -192,20 +190,17 @@ export function ThreadPage() {
   const handleCiteText = useCallback(
     (quotedText: string) => {
       if (!threadId || !canInteract) return;
-      const draftKey = threadComposerDraftKey(threadId);
-      const current = useApp.getState().composerDrafts[draftKey] ?? "";
-      const snippet = formatQuotedMarkdown(quotedText);
-      const next = current.trim() ? `${current.trimEnd()}\n\n${snippet}` : snippet;
-      setComposerDraft(draftKey, next);
+      const cleaned = quotedText.trim();
+      if (!cleaned) return;
+      setComposerQuotes((current) => [
+        ...current,
+        { id: `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`, text: cleaned },
+      ]);
       window.requestAnimationFrame(() => {
-        const textarea = composerOverlayRef.current?.querySelector<HTMLTextAreaElement>("textarea");
-        if (textarea) {
-          textarea.focus();
-          textarea.setSelectionRange(next.length, next.length);
-        }
+        composerOverlayRef.current?.querySelector<HTMLTextAreaElement>("textarea")?.focus();
       });
     },
-    [canInteract, setComposerDraft, threadId],
+    [canInteract, threadId],
   );
 
   const handleAskInSideChat = useCallback(
@@ -294,6 +289,7 @@ export function ThreadPage() {
     setHtmlRenderToOpen(null);
     setSideChatToOpen(null);
     setFileToOpen(null);
+    setComposerQuotes([]);
     setRevealTurn(null);
     setTabToOpen(null);
     setActivePanelTab(null);
@@ -555,51 +551,6 @@ export function ThreadPage() {
               />
               <div className="relative mx-auto w-full max-w-[var(--chat-content-max-width)] px-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:px-4">
                 <div className="pointer-events-auto">
-                  <ReadAloudBar />
-                  {pendingPermission && (
-                    <div className="mx-auto mb-2 w-full rounded-2xl border border-warning/35 bg-warning-surface p-3 text-foreground shadow-sm">
-                      <div className="flex items-start gap-2">
-                        <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-warning-foreground" />
-                        <div className="min-w-0 flex-1">
-                          <div className="text-[13px] font-medium">{thread?.runtime === "dsh" ? "DSH" : "Codex"} 请求权限</div>
-                          <div className="mt-0.5 text-[11px] text-warning-foreground">
-                            {pendingPermission.kind === "command"
-                              ? "执行命令"
-                              : pendingPermission.kind === "file"
-                                ? "修改工作区外的文件"
-                                : "访问额外权限"}
-                          </div>
-                          {pendingPermission.command && (
-                            <pre className="mt-2 max-h-28 overflow-auto rounded-md border border-border/60 bg-background/70 px-2 py-1.5 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all text-foreground">
-                              {pendingPermission.command}
-                            </pre>
-                          )}
-                          {pendingPermission.reason && (
-                            <p className="mt-1.5 text-[11px] leading-4 text-muted-foreground">
-                              {pendingPermission.reason}
-                            </p>
-                          )}
-                        </div>
-                      </div>
-                      <div className="mt-2 flex justify-end gap-2">
-                        <Button
-                          type="button"
-                          variant="outline"
-                          size="sm"
-                          onClick={() => void onPermissionDecision("decline")}
-                        >
-                          拒绝
-                        </Button>
-                        <Button
-                          type="button"
-                          size="sm"
-                          onClick={() => void onPermissionDecision("accept")}
-                        >
-                          允许
-                        </Button>
-                      </div>
-                    </div>
-                  )}
                   <div className={viewingSubagentId ? "hidden" : undefined}>
                     <Composer
                       key={threadId}
@@ -610,6 +561,66 @@ export function ThreadPage() {
                       contextBreakdownEnabled={thread?.runtime === "dsh"}
                       running={running}
                       queuedMessages={queuedMessages}
+                      quotes={composerQuotes}
+                      onRemoveQuote={(id) =>
+                        setComposerQuotes((current) => current.filter((item) => item.id !== id))
+                      }
+                      onClearQuotes={() => setComposerQuotes([])}
+                      attachedBanners={
+                        <>
+                          <ReadAloudBar />
+                          {pendingPermission && (
+                            <ComposerBannerAttachment variant="warning">
+                              <div className="flex items-start gap-2 text-foreground">
+                                <AlertCircle className="mt-0.5 size-4 shrink-0 text-warning-foreground" />
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex flex-wrap items-center justify-between gap-2">
+                                    <div className="min-w-0">
+                                      <span className="text-[13px] font-medium">
+                                        {thread?.runtime === "dsh" ? "DSH" : "Codex"} 请求权限
+                                      </span>
+                                      <span className="ms-2 text-[11px] text-warning-foreground">
+                                        {pendingPermission.kind === "command"
+                                          ? "执行命令"
+                                          : pendingPermission.kind === "file"
+                                            ? "修改工作区外的文件"
+                                            : "访问额外权限"}
+                                      </span>
+                                    </div>
+                                    <div className="flex shrink-0 items-center gap-1.5">
+                                      <Button
+                                        type="button"
+                                        variant="outline"
+                                        size="xs"
+                                        onClick={() => void onPermissionDecision("decline")}
+                                      >
+                                        拒绝
+                                      </Button>
+                                      <Button
+                                        type="button"
+                                        size="xs"
+                                        onClick={() => void onPermissionDecision("accept")}
+                                      >
+                                        允许
+                                      </Button>
+                                    </div>
+                                  </div>
+                                  {pendingPermission.command && (
+                                    <pre className="mt-1.5 max-h-24 overflow-auto rounded-md border border-border/60 bg-background/70 px-2 py-1 font-mono text-[11px] leading-4 whitespace-pre-wrap break-all text-foreground">
+                                      {pendingPermission.command}
+                                    </pre>
+                                  )}
+                                  {pendingPermission.reason && (
+                                    <p className="mt-1 text-[11px] leading-4 text-muted-foreground">
+                                      {pendingPermission.reason}
+                                    </p>
+                                  )}
+                                </div>
+                              </div>
+                            </ComposerBannerAttachment>
+                          )}
+                        </>
+                      }
                       onSend={(text, attachments, _draftAttachments, mode) =>
                         sendMessage(threadId, text, attachments, mode)
                       }

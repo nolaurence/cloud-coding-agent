@@ -5,7 +5,7 @@ import type { AgentMode, AgentRuntime, ModelRef, PermissionMode } from "@cca/pro
 import { useApp, useThreadSelector } from "../../lib/store";
 import { Button } from "@/components/ui/button";
 import { ChatView } from "../ChatView";
-import { Composer } from "../Composer";
+import { Composer, type ComposerQuoteItem } from "../Composer";
 
 export interface SideChatLaunchRequest {
   readonly id: string;
@@ -43,8 +43,6 @@ export function SideChatPane({
   const steerMessage = useApp((state) => state.steerMessage);
   const removeQueuedMessage = useApp((state) => state.removeQueuedMessage);
   const interrupt = useApp((state) => state.interrupt);
-  const setComposerDraft = useApp((state) => state.setComposerDraft);
-  const existingDraft = useApp((state) => state.composerDrafts[`side-chat:${request.id}`]);
 
   const running = useThreadSelector(threadId ?? undefined, (state) => state.running);
   const queuedMessages = useThreadSelector(threadId ?? undefined, (state) => state.queuedMessages);
@@ -54,16 +52,10 @@ export function SideChatPane({
   const composerOverlayRef = useRef<HTMLDivElement>(null);
   const [composerHeight, setComposerHeight] = useState(0);
   const [error, setError] = useState("");
-  const initializedDraftRef = useRef(false);
+  const [quotes, setQuotes] = useState<ComposerQuoteItem[]>(() =>
+    request.quoteText.trim() ? [{ id: request.id, text: request.quoteText.trim() }] : [],
+  );
   const draftKey = `side-chat:${request.id}`;
-
-  useEffect(() => {
-    if (initializedDraftRef.current || threadId) return;
-    initializedDraftRef.current = true;
-    if (!existingDraft && request.quoteText.trim()) {
-      setComposerDraft(draftKey, formatQuotedMarkdown(request.quoteText));
-    }
-  }, [draftKey, existingDraft, request.quoteText, setComposerDraft, threadId]);
 
   useEffect(() => {
     const element = composerOverlayRef.current;
@@ -104,6 +96,7 @@ export function SideChatPane({
         { text, attachments },
         request.runtime,
       );
+      setQuotes([]);
       onThreadCreated(created.id);
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : "创建侧边对话失败");
@@ -177,6 +170,9 @@ export function SideChatPane({
                 projectId={request.projectId}
                 running={running}
                 queuedMessages={queuedMessages}
+                quotes={quotes}
+                onRemoveQuote={(id) => setQuotes((current) => current.filter((item) => item.id !== id))}
+                onClearQuotes={() => setQuotes([])}
                 autoFocus
                 placeholder="针对引用内容追问…"
                 footerError={error || undefined}
