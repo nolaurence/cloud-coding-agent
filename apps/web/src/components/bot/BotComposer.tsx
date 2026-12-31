@@ -154,7 +154,7 @@ export function BotComposer({
           </div>
         )}
 
-        <div className="dsb-composer-capsule flex items-end gap-2 rounded-[18px] py-2 pr-2 pl-2.5 sm:rounded-[20px]">
+        <div className="dsb-composer-capsule flex items-end gap-2 rounded-[26px] p-2">
           {/* 左侧 "+" 快捷操作菜单（不支持新建机器人） */}
           <div ref={plusMenuRef} className="relative shrink-0">
             <button
