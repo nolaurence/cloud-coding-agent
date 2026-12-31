@@ -245,12 +245,12 @@ export function NewChatPage() {
             type="button"
             variant="ghost"
             size="icon-sm"
-            aria-label="打开工作区面板"
-            title="打开工作区面板"
+            aria-label={panelOpen ? "收起工作区面板" : "打开工作区面板"}
+            title={panelOpen ? "收起工作区面板" : "打开工作区面板"}
             aria-controls="thread-workspace-panel"
             aria-expanded={panelOpen}
             className={panelOpen ? "bg-accent text-foreground" : "text-muted-foreground"}
-            onClick={() => setPanelOpen(true)}
+            onClick={() => setPanelOpen(!panelOpen)}
           >
             <PanelRightOpen className="h-4 w-4" />
           </Button>

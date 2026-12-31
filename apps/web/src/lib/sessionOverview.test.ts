@@ -2,7 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import type { ChatMessage, ToolActivity } from "@cca/protocol";
 import { currentOverviewStep, overviewArtifacts, overviewChecks, overviewPlan, shortOverviewText } from "./sessionOverview.js";
-import { inlineOverviewWidth } from "./sessionOverviewLayout.js";
+import {
+  inlineOverviewWidth,
+  pruneOverviewTabs,
+  shouldPromoteOverviewToInline,
+} from "./sessionOverviewLayout.js";
 
 test("inline overview only uses the spare right gutter without narrowing the conversation", () => {
   for (const width of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, 390, 1024, 1280, 1319]) {
@@ -16,6 +20,48 @@ test("inline overview only uses the spare right gutter without narrowing the con
   assert.equal(inlineOverviewWidth(1920 - 540 - 8), 286);
   assert.equal(inlineOverviewWidth(1640 - 540 - 8), null);
   assert.equal(inlineOverviewWidth(2560 - 540 - 8), 300);
+});
+
+test("pruneOverviewTabs drops ghost overview tab when switching back to inline overview", () => {
+  const onlyOverview = [{ id: "overview" }];
+  assert.deepEqual(pruneOverviewTabs(onlyOverview, false), []);
+  assert.equal(pruneOverviewTabs(onlyOverview, true), onlyOverview);
+
+  const mixed = [{ id: "overview" }, { id: "files" }];
+  assert.deepEqual(pruneOverviewTabs(mixed, false), [{ id: "files" }]);
+
+  const noOverview = [{ id: "files" }];
+  assert.equal(pruneOverviewTabs(noOverview, false), noOverview);
+});
+
+test("shouldPromoteOverviewToInline never closes an empty right panel", () => {
+  assert.equal(
+    shouldPromoteOverviewToInline({
+      inlineOverviewAvailable: true,
+      panelOpen: true,
+      activePanelTab: null,
+      panelTabCount: 0,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPromoteOverviewToInline({
+      inlineOverviewAvailable: true,
+      panelOpen: true,
+      activePanelTab: "overview",
+      panelTabCount: 2,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldPromoteOverviewToInline({
+      inlineOverviewAvailable: true,
+      panelOpen: true,
+      activePanelTab: "overview",
+      panelTabCount: 1,
+    }),
+    true,
+  );
 });
 
 function activity(overrides: Partial<ToolActivity> = {}): ToolActivity {

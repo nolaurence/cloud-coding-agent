@@ -32,6 +32,7 @@ import { HtmlRenderPanel, type HtmlRenderPreviewTarget } from "./HtmlRenderFrame
 import { ErrorBoundary } from "./ErrorBoundary";
 import { SessionOverview } from "./SessionOverview";
 import { SideChatPane, type SideChatLaunchRequest } from "./chat/SideChatPane";
+import { pruneOverviewTabs } from "../lib/sessionOverviewLayout";
 
 const FilesPanel = lazy(() =>
   import("./workspace/FilesPanel").then((m) => ({ default: m.FilesPanel })),
@@ -264,7 +265,6 @@ export function RightPanel({
   tabToOpen,
   overview,
   overviewInline = false,
-  canInlineOverview = false,
   onActiveTabChange,
 }: {
   threadId: string;
@@ -279,13 +279,14 @@ export function RightPanel({
   tabToOpen?: { id: "diff" | "overview" | "files"; requestId: number } | null;
   overview?: { onJump: (turnId: string) => void; onOpenChanges: () => void };
   overviewInline?: boolean;
-  canInlineOverview?: boolean;
   onActiveTabChange?: (tabId: string | null, openTabCount: number) => void;
 }) {
   const [openTabs, setOpenTabs] = useState<PanelTab[]>([]);
   const [activeTab, setActiveTab] = useState<string | null>(null);
   const [linkedFile, setLinkedFile] = useState<WorkspaceFileTarget | null>(null);
   const [sideChatThreadIds, setSideChatThreadIds] = useState<Record<string, string>>({});
+  const lastTabRequestIdRef = useRef<number | null>(null);
+  const lastFileRequestIdRef = useRef<number | null>(null);
   const thread = useApp((state) => state.threads.find((candidate) => candidate.id === threadId));
   const ownsProject = useApp((state) => Boolean(projectId && state.projects.some((candidate) => candidate.id === projectId)));
   const draftOwner = useApp((state) => state.user?.username ?? "anonymous");
@@ -293,7 +294,6 @@ export function RightPanel({
   const overviewInTab = Boolean(overview) && !overviewInline;
   const options = panelOptions.filter((option) => option.id !== "overview" || overviewInTab);
   const visibleTabs = openTabs.filter((tab) => (tab.id !== "overview" || overviewInTab) && (hasSession || tab.id !== "browser"));
-  const hasNonOverviewTab = openTabs.some((tab) => tab.id !== "overview");
   const resolvedActiveTab = visibleTabs.some((tab) => tab.id === activeTab)
     ? activeTab
     : (visibleTabs[0]?.id ?? null);
@@ -379,35 +379,28 @@ export function RightPanel({
     if (index < 0) return;
     const next = openTabs.filter((tab) => tab.id !== tabId);
     setOpenTabs(next);
-    const remaining = next.filter((tab) => tab.id !== "overview" || overviewInTab);
+    const remaining = next.filter((tab) => (tab.id !== "overview" || overviewInTab) && (hasSession || tab.id !== "browser"));
     if (resolvedActiveTab === tabId) setActiveTab(remaining[index]?.id ?? remaining[index - 1]?.id ?? null);
   };
 
   useEffect(() => {
-    if (tabToOpen) openTab(tabToOpen.id);
+    if (!tabToOpen || lastTabRequestIdRef.current === tabToOpen.requestId) return;
+    lastTabRequestIdRef.current = tabToOpen.requestId;
+    openTab(tabToOpen.id);
   }, [openTab, tabToOpen]);
 
   useEffect(() => {
-    if (!fileToOpen) return;
+    if (!fileToOpen || lastFileRequestIdRef.current === fileToOpen.requestId) return;
+    lastFileRequestIdRef.current = fileToOpen.requestId;
     setLinkedFile(fileToOpen);
     openTab("files");
   }, [fileToOpen, openTab]);
 
   useEffect(() => {
-    if (!overviewInTab) return;
-    if (canInlineOverview && !hasNonOverviewTab) return;
-    const option = panelOptions.find((candidate) => candidate.id === "overview")!;
-    setOpenTabs((current) => current.some((tab) => tab.id === "overview")
-      ? current
-      : [{ id: option.id, kind: "static", label: option.label, icon: option.icon }, ...current]);
-    setActiveTab((current) => current ?? "overview");
-  }, [overviewInTab, canInlineOverview, hasNonOverviewTab]);
-
-  useEffect(() => {
-    if (!panelVisible && !overviewInTab && activeTab === "overview") {
-      setActiveTab(openTabs.find((tab) => tab.id !== "overview")?.id ?? null);
-    }
-  }, [panelVisible, overviewInTab, activeTab, openTabs]);
+    if (overviewInTab) return;
+    setOpenTabs((current) => pruneOverviewTabs(current, overviewInTab) as PanelTab[]);
+    setActiveTab((current) => (current === "overview" ? null : current));
+  }, [overviewInTab]);
 
   useEffect(() => {
     onActiveTabChange?.(resolvedActiveTab, visibleTabs.length);

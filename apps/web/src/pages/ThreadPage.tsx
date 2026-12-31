@@ -16,7 +16,11 @@ import { ThreadShareDialog } from "../components/ThreadShareDialog";
 import { WorkspaceSplitLayout } from "../components/WorkspaceSplitLayout";
 import { Button } from "@/components/ui/button";
 import { SessionOverview } from "../components/SessionOverview";
-import { inlineOverviewWidth, INLINE_OVERVIEW_INSET } from "../lib/sessionOverviewLayout";
+import {
+  inlineOverviewWidth,
+  INLINE_OVERVIEW_INSET,
+  shouldPromoteOverviewToInline,
+} from "../lib/sessionOverviewLayout";
 import type { ImagePreviewTarget } from "../lib/imagePreview";
 import type { HtmlRenderPreviewTarget } from "../components/HtmlRenderFrame";
 import { ReadAloudBar } from "../components/chat/ReadAloudBar";
@@ -111,7 +115,6 @@ export function ThreadPage() {
     thread?.runtime === "dsh" && (runtimeStats || contextUsage),
   );
 
-  const canInlineOverview = view === "chat" && inlineOverviewWidth(layoutSizes.layoutWidth) !== null;
   const overviewWidth = view === "chat" ? inlineOverviewWidth(
     panelOpen && (activePanelTab !== "overview" || panelTabCount > 1) ? layoutSizes.conversationWidth : layoutSizes.layoutWidth,
   ) : null;
@@ -310,7 +313,16 @@ export function ThreadPage() {
   }, [threadId]);
 
   useEffect(() => {
-    if (!inlineOverviewAvailable || !panelOpen || activePanelTab !== "overview" || panelTabCount > 1) return;
+    if (
+      !shouldPromoteOverviewToInline({
+        inlineOverviewAvailable,
+        panelOpen,
+        activePanelTab,
+        panelTabCount,
+      })
+    ) {
+      return;
+    }
     setOverviewOpen(true);
     try { localStorage.setItem("cca:session-overview", "1"); } catch {}
     setPanelOpen(false);
@@ -357,7 +369,6 @@ export function ThreadPage() {
             tabToOpen={tabToOpen}
             overview={overviewCallbacks}
             overviewInline={inlineOverviewAvailable}
-            canInlineOverview={canInlineOverview}
             onActiveTabChange={(tabId, tabCount) => {
               setActivePanelTab(tabId);
               setPanelTabCount(tabCount);
@@ -470,12 +481,12 @@ export function ThreadPage() {
                   type="button"
                   variant="ghost"
                   size="icon-sm"
-                  aria-label="打开工作区面板"
-                  title="打开工作区面板"
+                  aria-label={panelOpen ? "收起工作区面板" : "打开工作区面板"}
+                  title={panelOpen ? "收起工作区面板" : "打开工作区面板"}
                   aria-controls="thread-workspace-panel"
                   aria-expanded={panelOpen}
                   className={panelOpen ? "bg-accent text-foreground" : "text-muted-foreground"}
-                  onClick={() => setPanelOpen(true)}
+                  onClick={() => setPanelOpen(!panelOpen)}
                 >
                   <PanelRightOpen className="h-4 w-4" />
                 </Button>
